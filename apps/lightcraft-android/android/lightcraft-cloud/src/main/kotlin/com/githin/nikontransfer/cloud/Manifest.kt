@@ -1,0 +1,423 @@
+package com.githin.nikontransfer.cloud
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.util.TreeMap
+
+/** When and where an op was made: ordered by clock, then device id. */
+data class Stamp(val lamport: Long, val device: String) : Comparable<Stamp> {
+    override fun compareTo(other: Stamp): Int {
+        val c = java.lang.Long.compareUnsigned(lamport, other.lamport)
+        return if (c != 0) c else compareUtf8(device, other.device)
+    }
+
+    internal fun toJson(): JsonObject = buildJsonObject {
+        put("lamport", JsonPrimitive(lamport))
+        put("device", JsonPrimitive(device))
+    }
+
+    companion object {
+        val ZERO = Stamp(0, "")
+        internal fun fromJson(e: JsonElement): Stamp {
+            val o = e.jsonObject
+            return Stamp(o.long("lamport"), o.string("device"))
+        }
+    }
+}
+
+enum class EntryKind(val json: String) {
+    FILE("file"), FOLDER("folder");
+
+    companion object {
+        fun fromJson(s: String): EntryKind = entries.firstOrNull { it.json == s } ?: throw CloudException.Corrupt("unknown entry kind ${s.take(20)}")
+    }
+}
+
+/** A visible file or folder. [replicas]: account id → the provider's reference for the blob there. */
+data class Entry(
+    val id: String,
+    val kind: EntryKind,
+    val name: String,
+    val parent: String?,
+    val content: ContentId?,
+    val size: Long,
+    val availability: Availability,
+    val trashed: Boolean,
+    val replicas: Map<String, String>,
+) {
+    companion object {
+        fun file(id: String, name: String, parent: String?, content: ContentId, size: Long, availability: Availability = Availability.STANDARD) =
+            Entry(id, EntryKind.FILE, name, parent, content, size, availability, false, emptyMap())
+
+        fun folder(id: String, name: String, parent: String?) =
+            Entry(id, EntryKind.FOLDER, name, parent, null, 0, Availability.STANDARD, false, emptyMap())
+    }
+}
+
+/** The op kinds of the manifest's log. */
+sealed class OpKind {
+    abstract val target: String
+
+    data class Create(val entry: Entry) : OpKind() { override val target get() = entry.id }
+    data class Rename(val id: String, val name: String) : OpKind() { override val target get() = id }
+    data class Move(val id: String, val parent: String?) : OpKind() { override val target get() = id }
+    data class SetContent(val id: String, val content: ContentId, val size: Long) : OpKind() { override val target get() = id }
+    data class SetAvailability(val id: String, val availability: Availability) : OpKind() { override val target get() = id }
+    data class SetTrashed(val id: String, val trashed: Boolean) : OpKind() { override val target get() = id }
+    data class AddReplica(val id: String, val account: String, val key: String) : OpKind() { override val target get() = id }
+    data class RemoveReplica(val id: String, val account: String) : OpKind() { override val target get() = id }
+    data class Delete(val id: String) : OpKind() { override val target get() = id }
+}
+
+data class Op(val stamp: Stamp, val kind: OpKind) {
+    /** Refuse ids, names or keys a reader can't safely show or store. */
+    fun check() {
+        Manifest.checkId("device", stamp.device)
+        when (val k = kind) {
+            is OpKind.Create -> {
+                val e = k.entry
+                Manifest.checkId("entry", e.id)
+                Manifest.checkText("name", e.name, Manifest.MAX_NAME)
+                e.parent?.let { Manifest.checkId("parent", it) }
+                if (e.replicas.size > Manifest.MAX_REPLICAS) throw CloudException.Corrupt("more than ${Manifest.MAX_REPLICAS} replicas")
+                for ((a, key) in e.replicas) {
+                    Manifest.checkId("account", a)
+                    Manifest.checkText("key", key, Manifest.MAX_KEY)
+                }
+            }
+            is OpKind.Rename -> { Manifest.checkId("entry", k.id); Manifest.checkText("name", k.name, Manifest.MAX_NAME) }
+            is OpKind.Move -> { Manifest.checkId("entry", k.id); k.parent?.let { Manifest.checkId("parent", it) } }
+            is OpKind.AddReplica -> { Manifest.checkId("entry", k.id); Manifest.checkId("account", k.account); Manifest.checkText("key", k.key, Manifest.MAX_KEY) }
+            is OpKind.RemoveReplica -> { Manifest.checkId("entry", k.id); Manifest.checkId("account", k.account) }
+            is OpKind.SetContent -> Manifest.checkId("entry", k.id)
+            is OpKind.SetAvailability -> Manifest.checkId("entry", k.id)
+            is OpKind.SetTrashed -> Manifest.checkId("entry", k.id)
+            is OpKind.Delete -> Manifest.checkId("entry", k.id)
+        }
+    }
+}
+
+/** A field and the stamp of the op that last set it (last writer wins; equal stamps: the larger value). */
+internal class Lww<T>(var at: Stamp, var value: T) {
+    fun set(stamp: Stamp, v: T, cmp: Comparator<T>) {
+        val c = stamp.compareTo(at)
+        if (c > 0 || (c == 0 && cmp.compare(v, value) > 0)) {
+            at = stamp
+            value = v
+        }
+    }
+
+    fun copy(): Lww<T> = Lww(at, value)
+}
+
+private val BOOL: Comparator<Boolean> = Comparator { a, b -> a.compareTo(b) }
+private val KIND: Comparator<EntryKind> = Comparator { a, b -> a.ordinal.compareTo(b.ordinal) }
+private val TEXT: Comparator<String> = Comparator(::compareUtf8)
+private val AVAIL: Comparator<Availability> = Comparator { a, b -> a.ordinal.compareTo(b.ordinal) }
+private val OPT_TEXT: Comparator<String?> = Comparator { a, b ->
+    when {
+        a == null && b == null -> 0
+        a == null -> -1
+        b == null -> 1
+        else -> compareUtf8(a, b)
+    }
+}
+private val OPT_CONTENT: Comparator<Pair<ContentId, Long>?> = Comparator { a, b ->
+    when {
+        a == null && b == null -> 0
+        a == null -> -1
+        b == null -> 1
+        else -> a.first.compareTo(b.first).takeIf { it != 0 } ?: java.lang.Long.compareUnsigned(a.second, b.second)
+    }
+}
+
+/** Every field of one entry, each with the stamp that last set it. */
+internal class Record {
+    val exists = Lww(Stamp.ZERO, false)
+    val kind = Lww(Stamp.ZERO, EntryKind.FILE)
+    val name = Lww(Stamp.ZERO, "")
+    val parent = Lww<String?>(Stamp.ZERO, null)
+    val content = Lww<Pair<ContentId, Long>?>(Stamp.ZERO, null)
+    val availability = Lww(Stamp.ZERO, Availability.STANDARD)
+    val trashed = Lww(Stamp.ZERO, false)
+    val replicas = TreeMap<String, Lww<String?>>()
+
+    val visible get() = exists.value
+
+    fun entry(id: String) = Entry(
+        id = id,
+        kind = kind.value,
+        name = name.value,
+        parent = parent.value,
+        content = content.value?.first,
+        size = content.value?.second ?: 0,
+        availability = availability.value,
+        trashed = trashed.value,
+        replicas = replicas.entries.mapNotNull { (a, r) -> r.value?.let { a to it } }.toMap(),
+    )
+
+    fun setReplica(at: Stamp, account: String, key: String?) {
+        if (account !in replicas && replicas.size >= Manifest.MAX_REPLICAS) throw CloudException.Corrupt("more than ${Manifest.MAX_REPLICAS} replicas")
+        replicas.getOrPut(account) { Lww(Stamp.ZERO, null) }.set(at, key, OPT_TEXT)
+    }
+
+    fun merge(o: Record) {
+        exists.set(o.exists.at, o.exists.value, BOOL)
+        kind.set(o.kind.at, o.kind.value, KIND)
+        name.set(o.name.at, o.name.value, TEXT)
+        parent.set(o.parent.at, o.parent.value, OPT_TEXT)
+        content.set(o.content.at, o.content.value, OPT_CONTENT)
+        availability.set(o.availability.at, o.availability.value, AVAIL)
+        trashed.set(o.trashed.at, o.trashed.value, BOOL)
+        for ((a, r) in o.replicas) setReplica(r.at, a, r.value)
+    }
+
+    fun copy(): Record = Record().also { it.merge(this) }
+
+    fun toJson(): JsonObject {
+        fun <T> lww(l: Lww<T>, v: (T) -> JsonElement) = buildJsonObject {
+            put("at", l.at.toJson())
+            put("value", v(l.value))
+        }
+        return buildJsonObject {
+            put("exists", lww(exists) { JsonPrimitive(it) })
+            put("kind", lww(kind) { JsonPrimitive(it.json) })
+            put("name", lww(name) { JsonPrimitive(it) })
+            put("parent", lww(parent) { if (it == null) JsonNull else JsonPrimitive(it) })
+            put("content", lww(content) { if (it == null) JsonNull else JsonArray(listOf(JsonPrimitive(it.first.hex), JsonPrimitive(it.second))) })
+            put("availability", lww(availability) { JsonPrimitive(it.json) })
+            put("trashed", lww(trashed) { JsonPrimitive(it) })
+            put("replicas", JsonObject(replicas.mapValues { (_, r) -> lww(r) { if (it == null) JsonNull else JsonPrimitive(it) } }))
+        }
+    }
+
+    companion object {
+        fun fromJson(e: JsonElement): Record {
+            val o = e.jsonObject
+            fun lwwAt(f: String): Pair<Stamp, JsonElement> {
+                val l = o[f]?.jsonObject ?: throw CloudException.Corrupt("manifest record without $f")
+                return Stamp.fromJson(l["at"] ?: throw CloudException.Corrupt("no stamp")) to (l["value"] ?: JsonNull)
+            }
+            val r = Record()
+            lwwAt("exists").let { (at, v) -> r.exists.at = at; r.exists.value = v.jsonPrimitive.booleanOrNull ?: throw CloudException.Corrupt("exists") }
+            lwwAt("kind").let { (at, v) -> r.kind.at = at; r.kind.value = EntryKind.fromJson(v.jsonPrimitive.content) }
+            lwwAt("name").let { (at, v) -> r.name.at = at; r.name.value = v.jsonPrimitive.content }
+            lwwAt("parent").let { (at, v) -> r.parent.at = at; r.parent.value = v.optString() }
+            lwwAt("content").let { (at, v) ->
+                r.content.at = at
+                r.content.value = if (v is JsonNull) null else v.jsonArray.let { a ->
+                    ContentId.parse(a[0].jsonPrimitive.content) to (a[1].jsonPrimitive.longOrNull ?: parseUnsigned(a[1].jsonPrimitive.content))
+                }
+            }
+            lwwAt("availability").let { (at, v) -> r.availability.at = at; r.availability.value = Availability.fromJson(v.jsonPrimitive.content) }
+            lwwAt("trashed").let { (at, v) -> r.trashed.at = at; r.trashed.value = v.jsonPrimitive.booleanOrNull ?: throw CloudException.Corrupt("trashed") }
+            val reps = o["replicas"]?.jsonObject ?: throw CloudException.Corrupt("manifest record without replicas")
+            for ((a, l) in reps) {
+                val lo = l.jsonObject
+                r.replicas[a] = Lww(Stamp.fromJson(lo["at"]!!), (lo["value"] ?: JsonNull).optString())
+            }
+            return r
+        }
+    }
+}
+
+/**
+ * The manifest: which files and folders exist, their names, places and content, and which
+ * accounts hold each blob. Every field keeps the stamp of the op that last set it, so applying
+ * ops (or merging copies) in any order gives the same result. As LightCraft's
+ * `crates/cloud/src/manifest.rs`; snapshots are `{"format": "lightcraft-cloud-manifest", "version": 1, "manifest": …}`.
+ *
+ * Thread-safe: an upload records its ops while the user renames or moves things on another thread.
+ */
+class Manifest {
+    /** Highest Lamport clock seen. */
+    @Volatile
+    var clock: Long = 0
+        private set
+    internal val records = TreeMap<String, Record>()
+
+    fun copy(): Manifest = Manifest().also { it.merge(this) }
+
+    @Synchronized
+    fun nextStamp(device: String): Stamp {
+        clock += 1
+        return Stamp(clock, device)
+    }
+
+    /** Raise the clock (so the next snapshot gets a name no other copy used). */
+    @Synchronized
+    fun advanceClock(to: Long) {
+        if (java.lang.Long.compareUnsigned(to, clock) > 0) clock = to
+    }
+
+    @Synchronized
+    fun apply(op: Op) {
+        op.check()
+        if (java.lang.Long.compareUnsigned(op.stamp.lamport, clock) > 0) clock = op.stamp.lamport
+        val at = op.stamp
+        val r = records.getOrPut(op.kind.target) { Record() }
+        when (val k = op.kind) {
+            is OpKind.Create -> {
+                val e = k.entry
+                r.exists.set(at, true, BOOL)
+                r.kind.set(at, e.kind, KIND)
+                r.name.set(at, e.name, TEXT)
+                r.parent.set(at, e.parent, OPT_TEXT)
+                r.content.set(at, e.content?.let { it to e.size }, OPT_CONTENT)
+                r.availability.set(at, e.availability, AVAIL)
+                r.trashed.set(at, e.trashed, BOOL)
+                for ((a, key) in e.replicas) r.setReplica(at, a, key)
+            }
+            is OpKind.Rename -> r.name.set(at, k.name, TEXT)
+            is OpKind.Move -> r.parent.set(at, k.parent, OPT_TEXT)
+            is OpKind.SetContent -> r.content.set(at, k.content to k.size, OPT_CONTENT)
+            is OpKind.SetAvailability -> r.availability.set(at, k.availability, AVAIL)
+            is OpKind.SetTrashed -> r.trashed.set(at, k.trashed, BOOL)
+            is OpKind.AddReplica -> r.setReplica(at, k.account, k.key)
+            is OpKind.RemoveReplica -> r.setReplica(at, k.account, null)
+            is OpKind.Delete -> r.exists.set(at, false, BOOL)
+        }
+    }
+
+    /** Make an op stamped for [device] and apply it. */
+    @Synchronized
+    fun record(device: String, kind: OpKind): Op = Op(nextStamp(device), kind).also(::apply)
+
+    /** Fold in another copy (another device's, or the accounts'): as if both copies' ops were applied. */
+    fun merge(other: Manifest) {
+        if (other === this) return
+        // the other copy's state first (its lock only), then folded in under ours
+        val (otherClock, otherRecords) = synchronized(other) { other.clock to other.records.map { it.key to it.value.copy() } }
+        synchronized(this) { mergeRecords(otherClock, otherRecords) }
+    }
+
+    private fun mergeRecords(otherClock: Long, otherRecords: List<Pair<String, Record>>) {
+        if (java.lang.Long.compareUnsigned(otherClock, clock) > 0) clock = otherClock
+        for ((id, r) in otherRecords) {
+            val mine = records[id]
+            if (mine == null) records[id] = r else mine.merge(r)
+        }
+    }
+
+    @Synchronized
+    fun get(id: String): Entry? = records[id]?.takeIf { it.visible }?.entry(id)
+
+    /** The visible entries as of now (a copy: safe to go through while others change the manifest). */
+    @Synchronized
+    fun entries(): Sequence<Entry> = records.entries.filter { it.value.visible }.map { it.value.entry(it.key) }.asSequence()
+
+    /** The folder an entry shows in: its parent when that is a visible folder outside a cycle, else the top (null). */
+    @Synchronized
+    fun effectiveParent(id: String): String? {
+        fun folder(i: String) = records[i]?.takeIf { it.visible && it.kind.value == EntryKind.FOLDER }
+        val first = records[id]?.parent?.value ?: return null
+        folder(first) ?: return null
+        val seen = HashSet<String>()
+        var cur = first
+        repeat(MAX_DEPTH) {
+            if (cur == id) return null
+            if (!seen.add(cur)) return first
+            cur = folder(cur)?.parent?.value ?: return first
+        }
+        return first
+    }
+
+    /** Visible entries directly in [parent] (null = the top), by name then id. */
+    @Synchronized
+    fun children(parent: String?): List<Entry> =
+        entries().filter { effectiveParent(it.id) == parent }
+            .sortedWith { a, b -> compareUtf8(a.name, b.name).takeIf { it != 0 } ?: a.id.compareTo(b.id) }
+            .toList()
+
+    /** Names from the top level down to [id]. */
+    @Synchronized
+    fun path(id: String): List<String> {
+        val names = ArrayList<String>()
+        var cur: String? = id
+        while (cur != null && names.size < MAX_DEPTH) {
+            val e = get(cur) ?: break
+            names += e.name
+            cur = effectiveParent(cur)
+        }
+        return names.asReversed()
+    }
+
+    @Synchronized
+    fun toSnapshot(): ByteArray = buildJsonObject {
+        put("format", JsonPrimitive(FORMAT))
+        put("version", JsonPrimitive(VERSION))
+        put("manifest", buildJsonObject {
+            put("clock", JsonPrimitive(clock))
+            put("records", JsonObject(records.mapValues { it.value.toJson() }))
+        })
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    companion object {
+        const val FORMAT = "lightcraft-cloud-manifest"
+        const val VERSION = 1
+        const val MAX_ID = 128
+        const val MAX_NAME = 1024
+        const val MAX_KEY = 2048
+        const val MAX_REPLICAS = 64
+        const val MAX_DEPTH = 256
+        /** Largest snapshot read back (as LightCraft's backup). */
+        const val MAX_SNAPSHOT = 512L * 1024 * 1024
+
+        fun checkId(what: String, s: String) {
+            if (s.isEmpty() || s.length > MAX_ID || !s.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.' }) {
+                throw CloudException.Corrupt("bad $what id ${s.take(40)}")
+            }
+        }
+
+        fun checkText(what: String, s: String, max: Int) {
+            if (s.isEmpty() || s.toByteArray(Charsets.UTF_8).size > max || s.any { Character.isISOControl(it) }) {
+                throw CloudException.Corrupt("bad $what ${s.take(40)}")
+            }
+        }
+
+        fun fromSnapshot(data: ByteArray, maxLen: Long = MAX_SNAPSHOT): Manifest {
+            if (data.size > maxLen) throw CloudException.TooLarge(data.size.toLong(), maxLen)
+            val root = runCatching { Json.parseToJsonElement(data.toString(Charsets.UTF_8)).jsonObject }
+                .getOrElse { throw CloudException.Corrupt("manifest snapshot: ${it.message}") }
+            if (root["format"]?.jsonPrimitive?.content != FORMAT) throw CloudException.Corrupt("not a manifest snapshot")
+            val version = root["version"]?.jsonPrimitive?.longOrNull ?: throw CloudException.Corrupt("manifest snapshot without a version")
+            if (version > VERSION) throw CloudException.Unsupported("manifest version $version (newer LightCraft)")
+            val m = root["manifest"]?.jsonObject ?: throw CloudException.Corrupt("manifest snapshot without a manifest")
+            val out = Manifest()
+            out.clock = m["clock"]?.jsonPrimitive?.let { it.longOrNull ?: parseUnsigned(it.content) } ?: 0
+            for ((id, rec) in m["records"]?.jsonObject ?: JsonObject(emptyMap())) {
+                checkId("entry", id)
+                val r = runCatching { Record.fromJson(rec) }.getOrElse {
+                    throw it as? CloudException ?: CloudException.Corrupt("manifest record $id: ${it.message}")
+                }
+                if (r.visible) checkText("name", r.name.value, MAX_NAME)
+                if (r.replicas.size > MAX_REPLICAS) throw CloudException.Corrupt("more than $MAX_REPLICAS replicas")
+                for ((a, k) in r.replicas) {
+                    checkId("account", a)
+                    k.value?.let { checkText("key", it, MAX_KEY) }
+                }
+                out.records[id] = r
+            }
+            return out
+        }
+    }
+}
+
+private fun JsonElement.optString(): String? = if (this is JsonNull) null else jsonPrimitive.content
+
+internal fun parseUnsigned(s: String): Long = runCatching { java.lang.Long.parseUnsignedLong(s) }.getOrElse { throw CloudException.Corrupt("not a number: ${s.take(30)}") }
+
+internal fun JsonObject.long(k: String): Long =
+    this[k]?.jsonPrimitive?.let { it.longOrNull ?: parseUnsigned(it.content) } ?: throw CloudException.Corrupt("missing $k")
+
+internal fun JsonObject.string(k: String): String = this[k]?.jsonPrimitive?.content ?: throw CloudException.Corrupt("missing $k")

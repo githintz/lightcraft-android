@@ -23,3 +23,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "LightCraft"
 include(":app")
+// the shared storage library, for linking to Shutterkeep: a copy (see lightcraft-cloud/SHARED.txt)
+include(":lightcraft-cloud")

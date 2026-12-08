@@ -1,6 +1,8 @@
 package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.engineVersion
+import ai.storyteller.lightcraft.shutterkeep.LinkDialog
+import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,10 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -356,7 +362,7 @@ fun AboutPage(vm: AppViewModel, onBack: () -> Unit) {
                 Text("v${engineVersion()}", color = pageText, fontFamily = Inter, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
-            Text("Open source under the MIT or Apache-2.0 licence. Your photos stay on this phone: LightCraft sends nothing anywhere.", color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
+            Text("Open source under the MIT or Apache-2.0 licence. Your photos stay on this phone: LightCraft sends nothing anywhere, unless you link it to Shutterkeep (in the menu). Then only the photos you save to Shutterkeep go, encrypted, to your own storage accounts.", color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
             Spacer(Modifier.height(16.dp))
             Text(text, color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
             AboutLink("SOURCE CODE", HELP_URL) { runCatching { uri.openUri(HELP_URL) } }
@@ -377,5 +383,115 @@ private fun AboutLink(heading: String, link: String, onClick: () -> Unit) {
         fontFamily = Inter,
         fontSize = 13.sp,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
+    )
+}
+
+/**
+ * Shutterkeep: link LightCraft to the encrypted library Shutterkeep keeps on the user's own
+ * storage accounts, so the editor's Share can save edited photos there; then the link, what's
+ * waiting to go and the last run's outcome, and Unlink.
+ */
+@Composable
+fun ShutterkeepPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val state by remember { Shutterkeep.state(context) }.collectAsState()
+    val status by remember { Shutterkeep.status(context) }.collectAsState()
+    val running by remember { Shutterkeep.running(context) }.collectAsState(null)
+    var linking by remember { mutableStateOf(false) }
+    var confirmUnlink by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    var linkedMessage by remember { mutableStateOf<String?>(null) }
+    DrawerPage("Shutterkeep", onBack) {
+        Column(Modifier.padding(horizontal = 13.7.dp).widthIn(max = 500.dp).fillMaxWidth()) {
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Shutterkeep keeps an encrypted library on your own storage accounts (Google Drive). Linked to it, LightCraft can save edited photos there: Share › Save to Shutterkeep. There's no server in between, and nothing goes unless you save it.",
+                color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp,
+            )
+        }
+        PageGroup {
+            if (!state.linked) {
+                PageRow("Link to Shutterkeep", null) { linking = true }
+                PageNote("In Shutterkeep, open Settings › Linked apps › Link an app, then scan or paste the code it shows here.")
+            } else {
+                PageHeading("Linked library")
+                PageNote("Saves go to ${Shutterkeep.FOLDER}/year/day in the library, on ${state.accounts.joinToString().ifEmpty { "its storage accounts" }}.")
+                state.skipped.forEach { PageNote("Not used from this phone: $it") }
+                if (state.readOnly) PageNote("A newer Shutterkeep changed this library. LightCraft can't save to it until it's updated.", problem = true)
+                PageRow("Link with a new code", null) { linking = true }
+                PageRow("Unlink", null) { confirmUnlink = true }
+            }
+        }
+        if (state.waiting > 0 || state.saved > 0 || status.message.isNotEmpty() || running != null) {
+            PageGroup {
+                PageHeading("Saves")
+                val progress = running?.progress?.getString("text")
+                PageNote(
+                    when {
+                        progress != null -> progress
+                        running != null && state.waiting > 0 -> "Waiting for a network to send ${state.waiting}."
+                        else -> "${state.saved} saved, ${state.waiting} waiting."
+                    },
+                )
+                if (status.message.isNotEmpty()) PageNote(status.message, problem = status.problem)
+                if (state.waiting > 0 && state.linked) PageRow("Send now", null) { Shutterkeep.schedule(context) }
+                if (state.waiting > 0) PageRow("Discard waiting saves", null) { confirmDiscard = true }
+            }
+        }
+    }
+    if (linking) {
+        LinkDialog(onDismiss = { linking = false }, onLinked = {
+            linking = false
+            linkedMessage = it
+        })
+    }
+    linkedMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { linkedMessage = null },
+            title = { Text("Linked") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { linkedMessage = null }) { Text("OK") } },
+        )
+    }
+    if (confirmUnlink) {
+        AlertDialog(
+            onDismissRequest = { confirmUnlink = false },
+            title = { Text("Unlink from Shutterkeep?") },
+            text = { Text("LightCraft forgets the link on this phone; the library and what's in it stay. Saves that haven't gone are kept until you link again or discard them. To remove LightCraft from the library too, unlink it in Shutterkeep (Settings › Linked apps).") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUnlink = false
+                    Shutterkeep.unlink(context)
+                }) { Text("Unlink") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnlink = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard ${state.waiting} waiting?") },
+            text = { Text("They haven't reached the library. Your photos in LightCraft stay as they are; save them again at any time.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    Shutterkeep.discardWaiting(context)
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** A note in a group, under the row it explains (red for a problem). */
+@Composable
+private fun PageNote(text: String, problem: Boolean = false) {
+    Text(
+        text,
+        color = if (problem) Color(0xFFFF8A80) else pageNote,
+        fontFamily = Inter,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        modifier = Modifier.fillMaxWidth().padding(start = 13.7.dp, end = 12.7.dp, bottom = 10.dp),
     )
 }

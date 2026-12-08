@@ -1,0 +1,108 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import android.content.Context
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.githin.nikontransfer.cloud.AccountSecret
+import com.githin.nikontransfer.cloud.DriveSync
+import com.githin.nikontransfer.cloud.FolderProvider
+import com.githin.nikontransfer.cloud.Key
+import com.githin.nikontransfer.cloud.LinkCode
+import com.githin.nikontransfer.cloud.Links
+import com.githin.nikontransfer.cloud.Provider
+import com.githin.nikontransfer.cloud.StorageManagerApi
+import com.githin.nikontransfer.cloud.Vault
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.random.Random
+
+/**
+ * Save to Shutterkeep end to end, on a library of two folder "accounts" made here as Shutterkeep
+ * makes one: LightCraft links with the code, a saved photo reaches the library (and leaves the
+ * phone), and once Shutterkeep unlinks LightCraft, saving stops and the waiting photo is kept.
+ */
+@RunWith(AndroidJUnit4::class)
+@OptIn(StorageManagerApi::class)
+class SaveToShutterkeepTest {
+    private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val root = File(context.cacheDir, "shutterkeep-test")
+    private val folders: (AccountSecret) -> Provider? = { s -> if (s.provider == "folder") FolderProvider(File(root, s.id), s.label) else null }
+
+    private fun account(id: String) = AccountSecret(id, "folder", "Folder $id", buildJsonObject { put("token", JsonPrimitive("test-$id")) })
+
+    private fun waitFor(what: String, seconds: Int = 90, ok: () -> Boolean) {
+        val until = System.currentTimeMillis() + seconds * 1000L
+        while (!ok()) {
+            if (System.currentTimeMillis() > until) throw AssertionError("timed out: $what (status: ${Shutterkeep.status(context).value})")
+            Thread.sleep(250)
+        }
+    }
+
+    @Before
+    fun setUp() {
+        root.deleteRecursively()
+        Shutterkeep.unlink(context)
+        Shutterkeep.discardWaiting(context)
+        Shutterkeep.providers = folders
+    }
+
+    @After
+    fun tearDown() {
+        Shutterkeep.unlink(context)
+        Shutterkeep.discardWaiting(context)
+        Shutterkeep.providers = DriveSync.defaultProvider()
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun linkedLightCraftSavesIntoTheLibraryUntilUnlinked() {
+        // the library, as Shutterkeep has it, with a link for LightCraft
+        val ids = listOf("acct-a", "acct-b")
+        ids.forEach { File(root, it).mkdirs() }
+        val link = Links.create("LightCraft in a test", System.currentTimeMillis())
+        val library = Vault(Key(Random.nextBytes(32)), ids.map(::account)).withLink(link)
+        val files = Links.sealAll(library)
+        ids.forEach { Links.publish(FolderProvider(File(root, it)), files) }
+        val code = LinkCode(link.id, link.key, account("acct-a"))
+
+        // linking: from the code as text, as it is pasted
+        val message = runBlocking { Shutterkeep.link(context, code.encode()) }.getOrThrow()
+        assertTrue(message, message.startsWith("Linked to the library on"))
+        val state = Shutterkeep.state(context).value
+        assertTrue(state.linked)
+        assertFalse(state.readOnly)
+        assertEquals(listOf("Folder acct-a", "Folder acct-b"), state.accounts)
+
+        // a save goes in the background, into LightCraft/<year>/<day>, and leaves the phone
+        val photo = Random.nextBytes(200_000)
+        Shutterkeep.save(context, "IMG_0042.jpg", photo)
+        assertEquals(1, Shutterkeep.state(context).value.waiting)
+        waitFor("the save sent") { Shutterkeep.outbox(context).count() == 0 }
+        val drive = DriveSync.open(library, "dev-test", File(root, "check"), folders).also { it.pull() }
+        val saved = drive.filesIn(Shutterkeep.FOLDER).single()
+        assertEquals("IMG_0042.jpg", saved.path.last())
+        assertEquals(photo.size.toLong(), saved.size)
+        val back = File(root, "back.jpg")
+        drive.download(saved.id, back)
+        assertTrue("the library holds the same bytes", back.readBytes().contentEquals(photo))
+        waitFor("the run reported") { Shutterkeep.status(context).value.message.contains("saved to Shutterkeep") }
+
+        // Shutterkeep unlinks LightCraft: the next run stops, says so, and keeps the waiting save
+        val unlinked = Links.sealAll(library.withoutLink(link.id))
+        ids.forEach { Links.publish(FolderProvider(File(root, it)), unlinked) }
+        Shutterkeep.save(context, "IMG_0043.jpg", Random.nextBytes(1000))
+        waitFor("LightCraft told it's unlinked") { !Shutterkeep.state(context).value.linked }
+        waitFor("the reason shown") { Shutterkeep.status(context).value.problem }
+        assertTrue(Shutterkeep.status(context).value.message.contains("unlinked LightCraft"))
+        assertEquals("the waiting save is kept", 1, Shutterkeep.outbox(context).count())
+    }
+}

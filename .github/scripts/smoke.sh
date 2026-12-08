@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Emulator smoke test: installs the debug APK, opens the library, the menu's Shutterkeep page and
+# its link dialog, and sends LightCraft a link code that isn't one (as Shutterkeep's Send would);
+# then, with the test APK, runs the instrumented tests (Save to Shutterkeep end to end, on a
+# library of folders made in the test). Fails on a crash or when a screen doesn't show.
+#   .github/scripts/smoke.sh <apk> <output dir> [test apk]
+set -u
+APK=$1
+OUT=$2
+TEST_APK=${3:-}
+PKG=io.github.artcraftandroid.lightcraft.debug
+mkdir -p "$OUT"
+FAIL=0
+
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml "$OUT/ui.xml" >/dev/null 2>&1; }
+
+find_text() { # "x y" of the first element whose text or description is exactly $1
+  dump
+  python3 - "$1" "$OUT/ui.xml" <<'PY'
+import re, sys
+want, path = sys.argv[1], sys.argv[2]
+try:
+    xml = open(path, encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(0)
+for node in re.findall(r"<node [^>]*>", xml):
+    t = re.search(r' text="([^"]*)"', node); d = re.search(r' content-desc="([^"]*)"', node)
+    if want in ((t.group(1) if t else None), (d.group(1) if d else None)):
+        x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+        print((x1 + x2) // 2, (y1 + y2) // 2); break
+PY
+}
+
+has_text() { # some element's text holds $1
+  dump
+  grep -qF "$1" "$OUT/ui.xml" 2>/dev/null
+}
+
+wait_text() { # wait up to $2 seconds for an element whose text holds $1
+  for _ in $(seq 1 "$2"); do has_text "$1" && return 0; sleep 1; done
+  return 1
+}
+
+tap_text() {
+  local b
+  b=$(find_text "$1")
+  if [ -n "$b" ]; then echo "tap '$1' at $b"; adb shell input tap $b; else echo "could not find '$1' on screen"; fi
+  sleep "${2:-2}"
+}
+
+texts() { dump; grep -oE ' (text|content-desc)="[^"]+"' "$OUT/ui.xml" | head -40; }
+shot() { adb exec-out screencap -p > "$OUT/$1.png"; }
+alive() { adb shell pidof $PKG >/dev/null; }
+expect() { # $1 on screen within $2 seconds, else fail with what is there
+  if wait_text "$1" "$2"; then echo "ok: '$1'"; else echo "FAIL: '$1' not shown"; texts; FAIL=1; fi
+}
+
+adb install -r "$APK" || { echo "FAIL: install"; exit 1; }
+adb logcat -c
+adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+
+echo "===== the library ====="
+adb shell am start -n $PKG/ai.storyteller.lightcraft.MainActivity
+sleep 10
+# a first-run permission question, if any
+for b in "Allow" "Don’t allow" "Don't allow"; do [ -n "$(find_text "$b")" ] && tap_text "$b"; done
+shot 01-library
+alive || { echo "FAIL: LightCraft isn't running"; FAIL=1; }
+expect "Menu" 30
+
+echo "===== the menu's Shutterkeep page ====="
+tap_text "Menu"
+expect "Shutterkeep" 10
+shot 02-menu
+tap_text "Shutterkeep"
+expect "Link to Shutterkeep" 10
+expect "own storage accounts" 5
+shot 03-shutterkeep-page
+tap_text "Link to Shutterkeep"
+expect "Scan the QR code" 10
+expect "Or paste the link code" 5
+shot 04-link-dialog
+tap_text "Cancel"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+
+echo "===== a code sent from another app (as Shutterkeep's Send) ====="
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "shutterkeep-link:1:not-a-real-code" \
+  -n $PKG/ai.storyteller.lightcraft.shutterkeep.LinkActivity
+expect "Link to Shutterkeep" 15
+tap_text "Link" 5
+expect "isn't a link code from Shutterkeep" 15
+shot 05-not-a-code
+tap_text "Cancel"
+
+alive || { echo "FAIL: LightCraft stopped"; FAIL=1; }
+
+if [ -n "$TEST_APK" ]; then
+  echo "===== instrumented tests ====="
+  adb install -r "$TEST_APK"
+  adb shell am instrument -w $PKG.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/instrumented.txt" 2>&1
+  cat "$OUT/instrumented.txt"
+  grep -q "^OK (" "$OUT/instrumented.txt" || { echo "FAIL: instrumented tests"; FAIL=1; }
+  grep -q "OK (0 tests)" "$OUT/instrumented.txt" && { echo "FAIL: no instrumented test ran"; FAIL=1; }
+fi
+
+adb logcat -d > "$OUT/logcat.txt"
+if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
+  echo "FAIL: crash"
+  grep -A 30 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60
+  FAIL=1
+fi
+[ "$FAIL" = 0 ] && echo "SMOKE TEST PASSED"
+exit $FAIL

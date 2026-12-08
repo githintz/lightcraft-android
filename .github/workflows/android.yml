@@ -1,0 +1,164 @@
+# Every push: the unit tests (the app's and the shared storage library's), a check that the
+# shared library is an unchanged copy, the debug APK (arm64 phones and the x86_64 emulator) and a
+# release build (the R8 step the release workflow runs), a dev-N pre-release with the debug APK,
+# and an emulator smoke test with the instrumented tests. Releases are still release.yml's.
+name: Android CI
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - "apps/lightcraft-android/**"
+      - "crates/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - ".github/workflows/android.yml"
+      - ".github/scripts/smoke.sh"
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Publish the debug APK as a GitHub pre-release (dev-N)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: apps/lightcraft-android/android
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write # only used by the pre-release step
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shared storage library is unchanged
+        run: lightcraft-cloud/check-shared.sh
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Rust
+        working-directory: .
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-ci
+
+      - name: Install cargo-ndk and the Android NDK
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - id: v
+        name: Dev version
+        # the app keeps gradle.properties' version (its version code is checked against it); the
+        # dev build's number is in the APK's name and the pre-release's
+        run: |
+          base="$(sed -n 's/^lightcraft\.version=//p' gradle.properties)"
+          echo "version=${base}+dev.${{ github.run_number }}" >>"$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        run: ./gradlew --stacktrace :lightcraft-cloud:test :app:testDebugUnitTest
+
+      - name: Build debug APK and the instrumented tests
+        run: ./gradlew --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+
+      # the release workflow's R8 step, so a missing keep rule shows here (debug-signed, not published)
+      - name: Build release APK (64-bit ARM)
+        run: ./gradlew --stacktrace :app:assembleRelease "-Plightcraft.abis=arm64-v8a"
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: "apps/lightcraft-android/android/**/build/reports/tests/"
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: lightcraft-debug
+          path: |
+            apps/lightcraft-android/android/app/build/outputs/apk/debug/app-debug.apk
+            apps/lightcraft-android/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+
+      - name: Publish pre-release
+        if: github.event_name == 'push' || inputs.prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          apk="lightcraft-android-${VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          cat > notes.md <<NOTES
+          LightCraft for Android development build ${VERSION} from commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}). Not a release.
+
+          **Install on your phone:** tap \`${apk}\` below, open it, and allow installs from your browser if Android asks.
+          It installs next to a released LightCraft (as "LightCraft" with its own library), signed with a debug key.
+          NOTES
+          gh release create "dev-${{ github.run_number }}" "$apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "LightCraft for Android dev build ${VERSION}" \
+            --notes-file notes.md
+
+  smoke:
+    name: Emulator smoke test
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: lightcraft-debug
+          path: apps/lightcraft-android/android/smoke-input
+
+      - name: Enable KVM
+        working-directory: .
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          working-directory: apps/lightcraft-android/android
+          script: ../../../.github/scripts/smoke.sh smoke-input/debug/app-debug.apk smoke ./smoke-input/androidTest/debug/app-debug-androidTest.apk
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke
+          path: apps/lightcraft-android/android/smoke/

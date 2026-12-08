@@ -373,10 +373,11 @@ private val lineColor = Color(0xFF1A1A1A)
 /**
  * The editor's Share, as the reference's: a sheet of ways to send the photo. Share to… sends it at
  * the last export's settings through the phone's share menu; Export as… opens those settings first;
- * Save copy to device opens them to save. (The reference's row of recent apps is left out.)
+ * Save copy to device opens them to save; Save to Shutterkeep (when linked) sends it at the last
+ * export's settings to the user's own storage. (The reference's row of recent apps is left out.)
  */
 @Composable
-fun ShareSheet(onDismiss: () -> Unit, onShareTo: () -> Unit, onExportAs: () -> Unit, onSave: () -> Unit) {
+fun ShareSheet(onDismiss: () -> Unit, onShareTo: () -> Unit, onExportAs: () -> Unit, onSave: () -> Unit, onShutterkeep: (() -> Unit)? = null) {
     LcSheet(onDismiss) {
         SheetHeading("Share")
         SheetDivider()
@@ -391,6 +392,13 @@ fun ShareSheet(onDismiss: () -> Unit, onShareTo: () -> Unit, onExportAs: () -> U
         SheetRow(LcIcon.Download, "Save copy to device") {
             onDismiss()
             onSave()
+        }
+        // only once LightCraft is linked to Shutterkeep (the menu's Shutterkeep page)
+        onShutterkeep?.let { save ->
+            SheetRow(MdIcon.CloudUpload, "Save to Shutterkeep") {
+                onDismiss()
+                save()
+            }
         }
         Spacer(Modifier.height(8.dp))
     }

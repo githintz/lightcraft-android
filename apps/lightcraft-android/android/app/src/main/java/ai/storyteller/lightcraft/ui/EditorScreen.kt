@@ -2,6 +2,7 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.ImageSize
 import ai.storyteller.lightcraft.core.PhotoFlag
+import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,6 +86,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -122,6 +124,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
@@ -192,12 +195,15 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
         }
     }
     OverlayHost(exportFor) { share -> ExportSheet(vm, ed, share) { exportFor = null } }
+    val context = LocalContext.current
+    val shutterkeep by remember { Shutterkeep.state(context) }.collectAsState()
     if (sharing) {
         ShareSheet(
             onDismiss = { sharing = false },
             onShareTo = { vm.export(vm.exportChoice, share = true) },
             onExportAs = { exportFor = true },
             onSave = { exportFor = false },
+            onShutterkeep = if (shutterkeep.linked) vm::saveToShutterkeep else null,
         )
     }
     // the phone's files, for Import Profiles (kept while the picker is open, whatever the sheet does)

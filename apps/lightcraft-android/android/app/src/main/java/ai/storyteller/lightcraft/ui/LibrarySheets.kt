@@ -828,6 +828,7 @@ fun DrawerContent(onPick: (String) -> Unit) {
         listOf(
             Triple("preferences", MdIcon.Settings, "Preferences"),
             Triple("storage", MdIcon.PhoneIphone, "Local storage"),
+            Triple("shutterkeep", MdIcon.CloudUpload, "Shutterkeep"),
             Triple("about", MdIcon.Info, "About LightCraft"),
             Triple("help", MdIcon.Help, "Help"),
         ).forEach { (id, icon, label) ->

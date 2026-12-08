@@ -345,6 +345,7 @@ fun LibraryScreen(vm: AppViewModel, snackbar: SnackbarHostState, list: LazyListS
     when (page) {
         "preferences" -> PreferencesPage(vm) { page = null }
         "storage" -> StoragePage(vm) { page = null }
+        "shutterkeep" -> ShutterkeepPage { page = null }
         "about" -> AboutPage(vm) { page = null }
     }
 }

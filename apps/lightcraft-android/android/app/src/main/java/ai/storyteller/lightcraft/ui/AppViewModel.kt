@@ -29,6 +29,7 @@ import ai.storyteller.lightcraft.engine.DevicePhoto
 import ai.storyteller.lightcraft.engine.Engine
 import ai.storyteller.lightcraft.engine.PhotoFiles
 import ai.storyteller.lightcraft.engine.toImageBitmap
+import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import android.app.Application
 import android.net.Uri
 import android.os.StatFs
@@ -3507,6 +3508,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 .onFailure { say("Export failed: ${it.message}") }
+        }
+    }
+
+    /**
+     * Render the photo at the last export's settings (as Share to… does) and save it to the library
+     * Shutterkeep manages: kept on the phone until it's sent, in the background, into
+     * LightCraft/<year>/<day> there.
+     */
+    fun saveToShutterkeep() {
+        val ed = editor ?: return
+        val e = engine ?: return
+        if (ed.exporting) return
+        ed.exporting = true
+        val choice = exportChoice
+        val options = choice.json()
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val file = e.session.export(ed.photoId, options)
+                    Shutterkeep.save(getApplication(), file.fileName, file.bytes)
+                    file
+                }
+            }
+            ed.exporting = false
+            result
+                .onSuccess { file -> say("Saving ${file.fileName} to Shutterkeep") }
+                .onFailure { say("Couldn't save to Shutterkeep: ${it.message}") }
         }
     }
 
