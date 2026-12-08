@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.githin.nikontransfer.cloud.AccountSecret
+import com.githin.nikontransfer.cloud.AccountSettings
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.FolderProvider
 import com.githin.nikontransfer.cloud.Key
@@ -50,6 +51,7 @@ class SaveToShutterkeepTest {
     @Before
     fun setUp() {
         root.deleteRecursively()
+        File(context.cacheDir, "shutterkeep-test-manager").deleteRecursively()
         Shutterkeep.unlink(context)
         Shutterkeep.discardWaiting(context)
         Shutterkeep.providers = folders
@@ -61,6 +63,7 @@ class SaveToShutterkeepTest {
         Shutterkeep.discardWaiting(context)
         Shutterkeep.providers = DriveSync.defaultProvider()
         root.deleteRecursively()
+        File(context.cacheDir, "shutterkeep-test-manager").deleteRecursively()
     }
 
     @Test
@@ -72,6 +75,13 @@ class SaveToShutterkeepTest {
         val library = Vault(Key(Random.nextBytes(32)), ids.map(::account)).withLink(link)
         val files = Links.sealAll(library)
         ids.forEach { Links.publish(FolderProvider(File(root, it)), files) }
+        // a limit on each account, as set in Shutterkeep: a folder has no quota of its own, and an
+        // account with neither takes no files
+        DriveSync.open(library, DriveSync.newDeviceId(), File(context.cacheDir, "shutterkeep-test-manager"), folders).apply {
+            pull()
+            ids.forEach { setAccountSettings(it, AccountSettings(cap = 50L shl 20)) }
+            save()
+        }
         val code = LinkCode(link.id, link.key, account("acct-a"))
 
         // linking: from the code as text, as it is pasted
