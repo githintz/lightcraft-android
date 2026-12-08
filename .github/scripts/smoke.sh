@@ -12,11 +12,8 @@ PKG=io.github.artcraftandroid.lightcraft.debug
 mkdir -p "$OUT"
 FAIL=0
 
-dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml "$OUT/ui.xml" >/dev/null 2>&1; }
-
-find_text() { # "x y" of the first element whose text or description is exactly $1
-  dump
-  python3 - "$1" "$OUT/ui.xml" <<'PY'
+bounds_in() { # "x y" of the first element in $2 whose text or description is exactly $1
+  python3 - "$1" "$2" <<'PY'
 import re, sys
 want, path = sys.argv[1], sys.argv[2]
 try:
@@ -29,6 +26,23 @@ for node in re.findall(r"<node [^>]*>", xml):
         x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
         print((x1 + x2) // 2, (y1 + y2) // 2); break
 PY
+}
+
+raw_dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml "$OUT/ui.xml" >/dev/null 2>&1; }
+
+dump() { # the screen, after waiting out an "isn't responding" dialog of the emulator's own apps
+  raw_dump
+  for _ in 1 2 3; do
+    grep -qE "isn(&apos;|'|’)t responding" "$OUT/ui.xml" 2>/dev/null || return 0
+    local b; b=$(bounds_in "Wait" "$OUT/ui.xml")
+    [ -n "$b" ] || return 0
+    echo "(an app isn't responding: tap Wait)" >&2; adb shell input tap $b; sleep 3; raw_dump
+  done
+}
+
+find_text() { # "x y" of the first element whose text or description is exactly $1
+  dump
+  bounds_in "$1" "$OUT/ui.xml"
 }
 
 has_text() { # some element's text holds $1
