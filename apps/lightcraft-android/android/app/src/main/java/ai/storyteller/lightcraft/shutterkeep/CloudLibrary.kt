@@ -134,12 +134,29 @@ object CloudLibrary {
      * ones gone, remember the ones deleted in LightCraft. At most every ten minutes unless [force].
      * Without an [engine] (the background worker) only the previews of new photos are fetched, for
      * the app to add them quickly when it opens. [onChange] runs after each change to the library.
+     * Edits are shared too ([EditSync]): other devices' are taken, except of photos in [busy]
+     * (open in the editor).
      */
-    suspend fun refresh(context: Context, engine: Engine?, force: Boolean = false, onChange: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun refresh(
+        context: Context,
+        engine: Engine?,
+        force: Boolean = false,
+        busy: () -> Set<Long> = { emptySet() },
+        onChange: suspend () -> Unit = {},
+    ) = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         if (!Shutterkeep.linked(app)) return@withContext
         if (!force && System.currentTimeMillis() - status.value.lastMs < REFRESH_EVERY_MS) return@withContext
-        if (!refreshing.tryLock()) return@withContext
+        // the background worker's refresh (previews only) gives way; the app's waits for one running
+        if (engine == null) {
+            if (!refreshing.tryLock()) return@withContext
+        } else {
+            refreshing.lock()
+            if (!force && System.currentTimeMillis() - status.value.lastMs < REFRESH_EVERY_MS) {
+                refreshing.unlock()
+                return@withContext
+            }
+        }
         try {
             status.update { it.copy(refreshing = true, progress = "Reading the library", problem = null) }
             val sync = library(app, fresh = true)
@@ -163,11 +180,14 @@ object CloudLibrary {
             if (plan.drop.isNotEmpty()) {
                 engine.command { deletePermanently(plan.drop.map { it.photo.toULong() }) }
                 records.remove(plan.drop.map { it.entry })
+                EditSync.forget(app, plan.drop.map { it.entry })
                 plan.drop.forEach { previewFile(app, it.entry).delete() }
             }
             records.remove(plan.detach.map { it.entry })
+            EditSync.forget(app, plan.detach.map { it.entry })
             if (plan.forget.isNotEmpty()) {
                 records.put(plan.forget.map { it.copy(removed = true) })
+                EditSync.forget(app, plan.forget.map { it.entry })
                 plan.forget.forEach {
                     previewFile(app, it.entry).delete()
                     File(File(libraryDir, "Shutterkeep"), it.entry).deleteRecursively()
@@ -205,6 +225,9 @@ object CloudLibrary {
             val byId = items.associateBy { it.id }
             val retry = missing.mapNotNull { byId[it.entry] }
             if (retry.isNotEmpty() && previews(app, sync, retry).isNotEmpty()) onChange()
+            // edits: this device's queued, other devices' taken
+            status.update { it.copy(progress = "Reading edits from other devices") }
+            if (EditSync.pull(app, engine, sync, busy()) > 0) onChange()
             status.update { it.copy(lastMs = System.currentTimeMillis(), progress = "") }
         } catch (e: Shutterkeep.Unlinked) {
             open = null
