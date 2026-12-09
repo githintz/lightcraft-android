@@ -2,6 +2,7 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.engineVersion
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
+import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.LinkDialog
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
@@ -436,6 +437,15 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                 )
                 library.problem?.let { PageNote(it, problem = true) }
                 if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
+            }
+            PageGroup {
+                PageHeading("Edits on your other devices")
+                val waiting = remember(library) { EditSync.waiting(context) }
+                PageNote(
+                    "Edits, ratings, flags and labels of these photos reach LightCraft on your other devices linked to this library, and theirs come here " +
+                        "(each as a step in the photo's history; when both changed, the later edit wins and the other stays in the history). " +
+                        if (waiting > 0) "$waiting waiting for a network." else "All sent.",
+                )
             }
         }
         if (state.waiting > 0 || state.saved > 0 || status.message.isNotEmpty() || running != null) {

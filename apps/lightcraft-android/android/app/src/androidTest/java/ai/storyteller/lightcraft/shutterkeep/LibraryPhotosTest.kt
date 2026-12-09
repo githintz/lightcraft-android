@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import ai.storyteller.lightcraft.LightcraftApplication
+import ai.storyteller.lightcraft.core.PhotoFlag
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -29,6 +30,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -41,6 +43,7 @@ import kotlin.random.Random
  * folder "accounts" made here as Shutterkeep makes them) is listed in LightCraft with its preview
  * once linked; opening it downloads its original, the same bytes, which the engine then reads;
  * a photo LightCraft saved there itself isn't listed; and one taken out of the library leaves.
+ * Edits travel: another device's record is taken as a history step, and LightCraft's own reaches the library.
  */
 @RunWith(AndroidJUnit4::class)
 @OptIn(StorageManagerApi::class)
@@ -63,6 +66,8 @@ class LibraryPhotosTest {
         managerDir.deleteRecursively()
         Shutterkeep.unlink(context)
         CloudLibrary.records(context).clear()
+        EditSync.states(context).clear()
+        EditSync.outDir(context).deleteRecursively()
         Shutterkeep.providers = folders
     }
 
@@ -70,14 +75,15 @@ class LibraryPhotosTest {
     fun tearDown() {
         Shutterkeep.unlink(context)
         CloudLibrary.records(context).clear()
+        EditSync.states(context).clear()
+        EditSync.outDir(context).deleteRecursively()
         Shutterkeep.providers = DriveSync.defaultProvider()
         root.deleteRecursively()
         managerDir.deleteRecursively()
     }
 
-    @Test
-    fun libraryPhotosAreListedAndOpenWithTheirOriginals() = runBlocking {
-        // the library as Shutterkeep has it, with a link for LightCraft and a limit on each account
+    /** The library as Shutterkeep has it, with a link for LightCraft and a limit on each account: its manager's drive, and LightCraft's code. */
+    private fun library(): Pair<DriveSync, LinkCode> {
         val ids = listOf("acct-a", "acct-b")
         ids.forEach { File(root, it).mkdirs() }
         val link = Links.create("LightCraft in a test", System.currentTimeMillis())
@@ -88,13 +94,19 @@ class LibraryPhotosTest {
             ids.forEach { setAccountSettings(it, AccountSettings(cap = 50L shl 20)) }
             save()
         }
+        return manager to LinkCode(link.id, link.key, account("acct-a"))
+    }
+
+    @Test
+    fun libraryPhotosAreListedAndOpenWithTheirOriginals() = runBlocking {
+        val (manager, code) = library()
         // a photo from the camera, as Shutterlink saves one; and one LightCraft exported there
         val shot = jpeg(600, 400, Color.rgb(200, 80, 40))
         val sent = manager.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 1)), UploadOptions())
         manager.upload(PhotoFile("IMG_0042.jpg", ByteArraySource(jpeg(64, 64, Color.BLUE)), LocalDate.of(2026, 12, 1)), UploadOptions(folder = Shutterkeep.FOLDER))
         manager.save()
 
-        Shutterkeep.link(context, LinkCode(link.id, link.key, account("acct-a")).encode()).getOrThrow()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         assertNull(CloudLibrary.status(context).value.problem)
@@ -134,6 +146,60 @@ class LibraryPhotosTest {
         assertNull(engine.command { photo(r2!!.photo.toULong()) })
 
         engine.command { deletePermanently(listOf(r.photo.toULong())) }
+        Unit
+    }
+
+    @Test
+    fun editsTravelBetweenDevices() = runBlocking {
+        val (tablet, code) = library()
+        val shot = jpeg(600, 400, Color.rgb(40, 80, 200))
+        val sent = tablet.upload(PhotoFile("DSC_0100.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 3)), UploadOptions())
+        tablet.save()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+        CloudLibrary.refresh(context, engine, force = true)
+        val r = CloudLibrary.records(context).all().getValue(sent.entryId)
+        val id = r.photo.toULong()
+
+        // the "tablet" (another device on the library) edits it: brighter, three stars, a pick
+        val ours = engine.command { editOf(id) }
+        val develop = JSONObject(ours.develop).apply { getJSONObject("light").put("exposure", 0.8) }
+        val theirs = EditRecord(
+            sent.entryId, r.content, "dev-tablet", "Tablet", System.currentTimeMillis(),
+            EditFields(develop.toString(), 3, "pick", null, true), "0.20.0",
+        )
+        tablet.pull()
+        tablet.writeEditRecord(DriveSync.editRecordId(sent.entryId, "dev-tablet"), theirs.encode())
+        tablet.save()
+
+        // LightCraft takes it at its next refresh, as a step in the photo's history
+        CloudLibrary.refresh(context, engine, force = true)
+        val taken = engine.command { editOf(id) }
+        assertEquals(0.8, JSONObject(taken.develop).getJSONObject("light").getDouble("exposure"), 1e-9)
+        assertEquals(3, taken.rating.toInt())
+        assertEquals(PhotoFlag.PICK, taken.flag)
+        assertEquals("From Tablet", engine.command { history().undo })
+
+        // carrying on here: five stars; the record reaches the library for the tablet
+        engine.command { execute("photo.rate", JSONObject().put("ids", org.json.JSONArray().put(id.toLong())).put("rating", 5).toString()) }
+        assertEquals(1, EditSync.collect(context, engine))
+        // sent (by the worker the queueing started, or here)
+        EditSync.send(context, Shutterkeep.openLibrary(context, null))
+        assertEquals(0, EditSync.waiting(context))
+        tablet.pull()
+        val mine = tablet.editRecords().map { it.id }.single { it != DriveSync.editRecordId(sent.entryId, "dev-tablet") }
+        val back = EditRecord.decode(tablet.readEditRecord(mine))!!
+        assertEquals(sent.entryId, back.photo)
+        assertEquals(5, back.fields.rating)
+        assertEquals(0.8, JSONObject(back.fields.develop).getJSONObject("light").getDouble("exposure"), 1e-9)
+        assertTrue(back.modified >= theirs.modified)
+
+        // nothing more to send, and its own record isn't taken back
+        assertEquals(0, EditSync.collect(context, engine))
+        CloudLibrary.refresh(context, engine, force = true)
+        assertEquals(5, engine.command { editOf(id) }.rating.toInt())
+
+        engine.command { deletePermanently(listOf(id)) }
         Unit
     }
 }

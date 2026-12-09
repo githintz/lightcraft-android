@@ -30,6 +30,7 @@ import ai.storyteller.lightcraft.engine.Engine
 import ai.storyteller.lightcraft.engine.PhotoFiles
 import ai.storyteller.lightcraft.engine.toImageBitmap
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
+import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import android.graphics.BitmapFactory
@@ -58,6 +59,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -701,7 +703,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         if (!Shutterkeep.linked(app)) return
         viewModelScope.launch {
-            CloudLibrary.refresh(app, e, force) {
+            CloudLibrary.refresh(app, e, force, busy = { setOfNotNull(editor?.photoId?.toLong()) }) {
                 withContext(Dispatchers.Main) {
                     previewVersion++
                     refreshPhotos()
@@ -736,6 +738,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     then(photoInfo(p.id) ?: p)
                 }
                 .onFailure { if (it !is CancellationException) say("Can't open ${p.fileName}: ${it.message}") }
+        }
+    }
+
+    /**
+     * Queue the edits of library photos (among [only], null: all) that changed since they were
+     * last shared, for LightCraft on the user's other devices.
+     */
+    fun shareEdits(only: Collection<ULong>? = null) {
+        val e = engine ?: return
+        val app = getApplication<Application>()
+        if (!Shutterkeep.linked(app)) return
+        viewModelScope.launch { runCatching { EditSync.collect(app, e, only?.map { it.toLong() }) } }
+    }
+
+    private var editWatch: Job? = null
+
+    /** While [ed]'s photo, a library photo, is open: its edit is shared once it has settled for a few seconds. */
+    private fun watchEdits(ed: EditorState) {
+        editWatch?.cancel()
+        val e = engine ?: return
+        val app = getApplication<Application>()
+        if (!Shutterkeep.linked(app) || CloudLibrary.records(app).forPhoto(ed.photoId.toLong()) == null) return
+        editWatch = viewModelScope.launch {
+            var last: ULong? = null
+            while (editor === ed) {
+                delay(4_000)
+                if (editor !== ed) break
+                val hash = photoInfo(ed.photoId)?.settingsHash
+                // unchanged for a whole tick: settled
+                if (hash != null && hash == last) runCatching { EditSync.collect(app, e, listOf(ed.photoId.toLong())) }
+                last = hash
+            }
         }
     }
 
@@ -1928,6 +1962,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         ed.image = thumbnails.peek(thumbnailKey(p)) // a stand-in until the view is rendered
         editor = ed
+        watchEdits(ed)
         // what the desktop loupe shows meanwhile: the last view render, a raw's embedded JPEG or a thumbnail
         viewModelScope.launch {
             val metrics = getApplication<Application>().resources.displayMetrics
@@ -1996,6 +2031,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             discardUntouched(ed)
             refreshPhotos()
+            shareEdits(listOf(ed.photoId))
         }
     }
 

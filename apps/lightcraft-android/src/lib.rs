@@ -421,6 +421,19 @@ pub struct ImportReport {
     pub failed: Vec<String>,
 }
 
+/// A photo's edit as another device takes it ([`MobileSession::edit_of`],
+/// [`MobileSession::apply_edit`]): never pixels, only what LightCraft would redo.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PhotoEdit {
+    /// Its develop settings: the library's JSON of them, whole.
+    pub develop: String,
+    /// 0–5 stars.
+    pub rating: u8,
+    pub flag: PhotoFlag,
+    /// Its colour label (`red`, `yellow`, `green`, `blue`, `purple`), if any.
+    pub label: Option<String>,
+}
+
 /// A photo of the Shutterkeep library, added to LightCraft's library before its original is on the
 /// phone ([`MobileSession::add_cloud_photos`]).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -989,6 +1002,65 @@ impl MobileSession {
             }
         }
         Ok(())
+    }
+
+    /// Photo `id`'s edit as an edit record carries it to the user's other devices.
+    pub fn edit_of(&self, id: u64) -> Result<PhotoEdit, MobileError> {
+        let s = self.lock();
+        let p = s.catalog.photo(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+        let develop = serde_json::to_string(&*p.develop).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+        Ok(PhotoEdit {
+            develop,
+            rating: p.rating,
+            flag: match p.flag {
+                Flag::None => PhotoFlag::Unflagged,
+                Flag::Pick => PhotoFlag::Pick,
+                Flag::Reject => PhotoFlag::Reject,
+            },
+            label: p.label.map(|l| format!("{l:?}").to_lowercase()),
+        })
+    }
+
+    /// Take `edit`, from another device, as photo `id`'s: one undo step and one History entry
+    /// named `step` ("From Pixel 8"), so what was here before stays a step back. Settings fields
+    /// this engine doesn't know are ignored, missing ones take their defaults. False when it changes
+    /// nothing (the photo has that edit already).
+    pub fn apply_edit(&self, id: u64, edit: PhotoEdit, step: String) -> Result<bool, MobileError> {
+        let develop: lightcraft_engine::develop::DevelopSettings = serde_json::from_str(&edit.develop).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+        let flag = match edit.flag {
+            PhotoFlag::Unflagged => Flag::None,
+            PhotoFlag::Pick => Flag::Pick,
+            PhotoFlag::Reject => Flag::Reject,
+        };
+        let label = match edit.label.as_deref() {
+            None | Some("") => None,
+            Some(l) => Some(catalog::ColorLabel::parse(l).ok_or_else(|| MobileError::Command(format!("colour label `{l}`")))?),
+        };
+        let rating = edit.rating.min(5);
+        let mut s = self.lock();
+        let p = s.catalog.photo(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?.clone();
+        let mut ops = Vec::new();
+        if *p.develop != develop {
+            match s.develop_op(PhotoId(id), develop, &step) {
+                Some(op) => ops.push(op),
+                None => return Err(MobileError::NoPhoto(id)),
+            }
+        }
+        if p.rating != rating {
+            ops.push(catalog::Op::SetRating { id: PhotoId(id), rating });
+        }
+        if p.flag != flag {
+            ops.push(catalog::Op::SetFlag { id: PhotoId(id), flag });
+        }
+        if p.label != label {
+            ops.push(catalog::Op::SetLabel { id: PhotoId(id), label });
+        }
+        if ops.is_empty() {
+            return Ok(false);
+        }
+        s.commit(&step, catalog::Op::Batch { ops })?;
+        s.persist()?;
+        Ok(true)
     }
 
     /// Take photo `id` out of the library for good, and delete its file when the library holds it

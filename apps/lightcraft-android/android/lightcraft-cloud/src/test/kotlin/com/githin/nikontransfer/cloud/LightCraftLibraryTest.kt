@@ -9,6 +9,7 @@ import java.io.File
 import java.time.LocalDate
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -95,6 +96,16 @@ class LightCraftLibraryTest {
             .withLink(Links.create("Shutterlink", 0))
             .requiring(Requires(write = LibraryLevel.SUPPORTED + 1))
         File(dir, "phone-vault.enc").writeBytes(phoneVault.seal(passphrase))
+        // LightCraft Android's edit record of a photo: written twice, the first copy goes with the save
+        val editId = DriveSync.editRecordId(results[0].entryId, device)
+        assertTrue(editId.startsWith(DriveSync.editRecordPrefix(results[0].entryId)))
+        assertNotEquals(editId, DriveSync.editRecordId(results[0].entryId, "dev-other"), "one record per device")
+        sync.writeEditRecord(editId, """{"format":"lightcraft-edit","version":1,"develop":{"light":{"exposure":0.5}}}""".toByteArray())
+        val firstEdit = sync.manifest.get(editId)!!.content!!
+        val edit = """{"format":"lightcraft-edit","version":1,"develop":{"light":{"exposure":1.0}}}""".toByteArray()
+        sync.writeEditRecord(editId, edit)
+        assertEquals(listOf(editId), sync.editRecords().map { it.id })
+        assertContentEquals(edit, sync.readEditRecord(editId))
         sync.save()
 
         val today = LocalDate.now()
@@ -131,6 +142,11 @@ class LightCraftLibraryTest {
             })
             put("settings", buildJsonObject { put("acct-a", acctA.toJson()) })
             put("phone_vault", JsonArray(phoneVault.accounts.map { JsonPrimitive(it.id) }))
+            put("edit_record", buildJsonObject {
+                put("id", JsonPrimitive(editId))
+                put("sha256", JsonPrimitive(ContentId.of(edit).hex))
+                put("replaced_sha256", JsonPrimitive(firstEdit.hex))
+            })
         }.toString())
 
         // what the library view lists: the four, not LightCraft's own Trips folder
@@ -148,6 +164,7 @@ class LightCraftLibraryTest {
             assertTrue(other.meta.items.getValue(r.entryId).added > 0)
         }
         assertTrue(other.meta.items.getValue("drive.00000000000000aa").starred, "LightCraft's metadata kept")
+        assertContentEquals(edit, other.readEditRecord(editId))
         assertTrue(File(dir, "acct-a/manifest").list()!!.size <= 2, "old snapshots removed")
     }
 

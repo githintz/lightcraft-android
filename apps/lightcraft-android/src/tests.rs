@@ -697,3 +697,41 @@ fn a_cloud_photo_is_listed_first_and_read_when_its_original_arrives() {
     assert!(s.render_thumbnail(id, 128).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_edit_from_another_device_is_one_step_back_to_what_was_here() {
+    let dir = temp_dir("edit-record");
+    let s = MobileSession::open(dir.join("library").to_string_lossy().to_string(), true).unwrap();
+    let id = s.photos()[0].id;
+    let before = s.edit_of(id).unwrap();
+    let before_rating = s.photo(id).unwrap().rating;
+
+    // the other device's edit: brighter, four stars, a pick, red; plus a field from a newer engine
+    let mut develop: Value = serde_json::from_str(&before.develop).unwrap();
+    develop["light"]["exposure"] = json!(1.25);
+    develop["fromANewerEngine"] = json!({"x": 1});
+    let theirs = PhotoEdit { develop: develop.to_string(), rating: 4, flag: PhotoFlag::Pick, label: Some("red".into()) };
+    assert!(s.apply_edit(id, theirs.clone(), "From Pixel 8".into()).unwrap());
+    assert_eq!(s.history().undo.as_deref(), Some("From Pixel 8"));
+    let now = s.edit_of(id).unwrap();
+    let d: Value = serde_json::from_str(&now.develop).unwrap();
+    assert_eq!(d["light"]["exposure"], json!(1.25));
+    assert!(d.get("fromANewerEngine").is_none(), "unknown fields aren't kept");
+    assert_eq!((now.rating, now.flag, now.label.as_deref()), (4, PhotoFlag::Pick, Some("red")));
+    assert!(s.photo(id).unwrap().edited);
+
+    // the same edit again changes nothing
+    assert!(!s.apply_edit(id, theirs, "From Pixel 8".into()).unwrap());
+
+    // Undo brings back what was here before
+    s.undo().unwrap();
+    let back = s.edit_of(id).unwrap();
+    assert_eq!(back.develop, before.develop);
+    assert_eq!((back.rating, back.label.clone()), (before_rating, before.label.clone()));
+
+    // a label it doesn't know is an error, and nothing changes
+    let bad = PhotoEdit { label: Some("orange".into()), ..back.clone() };
+    assert!(s.apply_edit(id, bad, "From Pixel 8".into()).is_err());
+    assert_eq!(s.edit_of(id).unwrap().develop, before.develop);
+    let _ = std::fs::remove_dir_all(&dir);
+}

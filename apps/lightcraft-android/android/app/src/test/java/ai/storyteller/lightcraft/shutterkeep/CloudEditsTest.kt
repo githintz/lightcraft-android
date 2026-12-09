@@ -1,0 +1,105 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class CloudEditsTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private val content = "ab".repeat(32)
+
+    private fun fields(exposure: Double = 0.0, rating: Int = 0, edited: Boolean = true) =
+        EditFields("""{"light":{"exposure":$exposure}}""", rating, "none", null, edited)
+
+    private fun record(modified: Long, device: String = "dev-b", f: EditFields = fields(1.0), content: String = this.content) =
+        EditRecord("drive.00000000000000aa", content, device, "Pixel 8", modified, f, "0.20.0")
+
+    @Test
+    fun aRecordReadsBackAsWritten() {
+        val r = record(1234).copy(thumbnail = "AAAA", fields = EditFields("""{"light":{"exposure":1.5}}""", 4, "pick", "red", true))
+        assertEquals(r, EditRecord.decode(r.encode()))
+        val text = r.encode().decodeToString()
+        assertTrue(text, text.contains("\"format\":\"lightcraft-edit\"") && text.contains("\"version\":1"))
+    }
+
+    @Test
+    fun recordsOfAnotherFormatOrVersionOrDamagedAreNotRead() {
+        val good = record(1).encode().decodeToString()
+        assertNull(EditRecord.decode(good.replace("\"version\":1", "\"version\":2").toByteArray()))
+        assertNull(EditRecord.decode(good.replace("lightcraft-edit", "something-else").toByteArray()))
+        assertNull(EditRecord.decode(good.replace("\"flag\":\"none\"", "\"flag\":\"maybe\"").toByteArray()))
+        assertNull(EditRecord.decode("not json".toByteArray()))
+        assertNull(EditRecord.decode(good.replace("\"modified\":1,", "").toByteArray()))
+    }
+
+    @Test
+    fun aPhotoNeverEditedCountsByRatingFlagAndLabelOnly() {
+        // settings LightCraft gives it itself (an import's) aren't a change
+        assertEquals(fields(0.0, edited = false).signature(), fields(0.7, edited = false).signature())
+        assertNotEquals(fields(0.0, edited = false).signature(), fields(0.0, rating = 3, edited = false).signature())
+        assertNotEquals(fields(0.0).signature(), fields(0.7).signature())
+        assertTrue(fields(edited = false).untouched)
+        assertTrue(!fields(rating = 1, edited = false).untouched)
+    }
+
+    @Test
+    fun theNewestRecordOfAnotherDeviceIsTaken() {
+        val state = EditState(fields(0.0).signature(), 100)
+        val older = record(50)
+        val newer = record(200, f = fields(2.0))
+        assertEquals(EditStep.Keep, EditPlanner.decide(content, state, false, listOf(older)))
+        assertEquals(EditStep.Take(newer), EditPlanner.decide(content, state, false, listOf(older, newer)))
+        // same time: the larger device id, so every device picks the same
+        val tieA = record(200, "dev-a")
+        val tieC = record(200, "dev-c", fields(3.0))
+        assertEquals(EditStep.Take(tieC), EditPlanner.decide(content, state, false, listOf(tieA, tieC)))
+        // already what is here
+        assertEquals(EditStep.Keep, EditPlanner.decide(content, EditState(newer.fields.signature(), 100), false, listOf(newer)))
+    }
+
+    @Test
+    fun aRecordMadeOnOtherContentIsIgnored() {
+        assertEquals(EditStep.Keep, EditPlanner.decide(content, null, false, listOf(record(500, content = "cd".repeat(32)))))
+    }
+
+    @Test
+    fun aPhotoSeenForTheFirstTimeTakesTheRecordedEdit() {
+        val r = record(10)
+        assertEquals(EditStep.Take(r), EditPlanner.decide(content, null, false, listOf(r)))
+    }
+
+    @Test
+    fun whenBothChangedTheLaterEditWins() {
+        // the edit last shared was made at 100; this device's unsent edit at 200 or 400
+        val sig = fields(0.5).signature()
+        val theirs = record(300)
+        // ours made before theirs: theirs is taken (ours stays in the history)
+        assertEquals(EditStep.Take(theirs), EditPlanner.decide(content, EditState(sig, 200, base = 100), true, listOf(theirs)))
+        // ours made after theirs: ours is kept on top, theirs goes into the history
+        assertEquals(EditStep.KeepOurs(theirs), EditPlanner.decide(content, EditState(sig, 400, base = 100), true, listOf(theirs)))
+        // theirs older than the edit ours replaced: it lost already, ours is sent
+        assertEquals(EditStep.Keep, EditPlanner.decide(content, EditState(sig, 400, base = 350), true, listOf(theirs)))
+    }
+
+    @Test
+    fun statesAndSeenRecordsAreKept() {
+        val file = temp.newFile("edits.json").also { it.delete() }
+        EditStates(file).apply {
+            put("drive.1", EditState("sig1", 5, base = 3))
+            put("drive.2", EditState("sig2", 6))
+            markSeen("lcedit.x.y", "c1")
+            forget(listOf("drive.2"))
+        }
+        val back = EditStates(file)
+        assertEquals(EditState("sig1", 5, base = 3), back.get("drive.1"))
+        assertNull(back.get("drive.2"))
+        assertEquals("c1", back.seen("lcedit.x.y"))
+        back.clear()
+        assertNull(EditStates(file).get("drive.1"))
+    }
+}

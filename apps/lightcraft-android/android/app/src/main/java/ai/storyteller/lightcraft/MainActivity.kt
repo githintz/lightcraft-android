@@ -63,6 +63,12 @@ class MainActivity : ComponentActivity() {
         vm.refreshShutterkeep()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // ratings, flags and edits of library photos, for LightCraft on the user's other devices
+        vm.shareEdits()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         shot?.let { outState.putString(SHOT, it.path) }

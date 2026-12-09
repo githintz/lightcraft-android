@@ -431,6 +431,41 @@ class DriveSync private constructor(
         persist()
     }
 
+    // ---- LightCraft's edit records (`lcedit.*`): one small file per photo and device, beside the
+    // library's photos, holding the photo's develop settings (LIGHTCRAFT_ANDROID_PLAN.md, step 2)
+
+    /** The edit records in the library that can be read (not in the trash, stored somewhere). */
+    fun editRecords(): List<Entry> =
+        manifest.entries().filter { it.id.startsWith(EDIT_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+
+    /** Edit record [id], checked against its content id. */
+    fun readEditRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(EDIT_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no edit record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("edit record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /**
+     * Store [data] as edit record [id], replacing what it held, on up to two accounts. The copies
+     * of what it held before are deleted with the next [save].
+     */
+    fun writeEditRecord(id: String, data: ByteArray) {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        require(id.startsWith(EDIT_PREFIX)) { "not an edit record: $id" }
+        require(data.size <= EDIT_MAX) { "an edit record of ${data.size} bytes" }
+        val content = ContentId.of(data)
+        val gone = synchronized(edits) {
+            val before = manifest.get(id)
+            if (before != null && before.content == content && !before.trashed && before.replicas.isNotEmpty()) return
+            val old = before?.content?.takeIf { it != content }?.let { c -> before.replicas.map { (a, k) -> Triple(a, k, c) } }.orEmpty()
+            fleet.storeFile(Entry.file(id, EDIT_NAME, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
+            old
+        }
+        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+        changed()
+    }
+
     /** The account settings changed here, written over the newest `cloud.settings` read. */
     private fun saveSettings() {
         val pending = synchronized(settingsChanges) { LinkedHashMap(settingsChanges) }
@@ -712,6 +747,19 @@ class DriveSync private constructor(
 
     companion object {
         const val PREFIX = "drive."
+
+        /** LightCraft's edit records: `lcedit.<photo>.<device>` ([editRecordId]). */
+        const val EDIT_PREFIX = "lcedit."
+        const val EDIT_NAME = "lightcraft edit"
+        const val EDIT_MAX = 2 shl 20
+        private const val EDIT_COPIES = 2
+
+        /** The edit records of the photo stored as [photoEntry] start with this. */
+        fun editRecordPrefix(photoEntry: String): String = EDIT_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."
+
+        /** The edit record device [device] keeps for the photo stored as [photoEntry]. */
+        fun editRecordId(photoEntry: String, device: String): String =
+            editRecordPrefix(photoEntry) + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
         const val MANIFEST_FILE = "manifest.enc"
         private const val DIRTY_FILE = "unsaved"
         private const val PURGE_FILE = "purge.enc"

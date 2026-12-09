@@ -1,0 +1,266 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import ai.storyteller.lightcraft.core.PhotoEdit
+import ai.storyteller.lightcraft.core.PhotoFlag
+import ai.storyteller.lightcraft.core.PhotoInfo
+import ai.storyteller.lightcraft.core.engineVersion
+import ai.storyteller.lightcraft.engine.Engine
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Build
+import android.util.Base64
+import android.util.Log
+import com.githin.nikontransfer.cloud.CloudException
+import com.githin.nikontransfer.cloud.DriveSync
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/**
+ * Edits shared between the devices linked to one Shutterkeep library (LIGHTCRAFT_ANDROID_PLAN.md,
+ * phase 2 step 2). Each library photo's edit here is written, as an [EditRecord], to this device's
+ * record of it in the library; other devices' records are read at each refresh and the newest
+ * edit taken, as one step in the photo's history.
+ *
+ * - [collect] notices photos whose edit, rating, flag or label changed and queues their records
+ *   (`filesDir/shutterkeep/edits-out`); [EditWorker] sends them once there is a network, also with
+ *   LightCraft closed.
+ * - [pull] reads the records that changed in the library and applies them ([EditPlanner]).
+ */
+object EditSync {
+    private const val TAG = "ShutterkeepEdits"
+    private const val THUMB_EDGE = 512
+
+    private val lock = Mutex()
+
+    @Volatile private var statesInstance: EditStates? = null
+
+    fun states(context: Context): EditStates =
+        statesInstance ?: synchronized(this) { statesInstance ?: EditStates(File(Shutterkeep.dir(context), "edits.json")).also { statesInstance = it } }
+
+    internal fun outDir(context: Context) = File(Shutterkeep.dir(context), "edits-out")
+
+    /** Edits waiting to be sent. */
+    fun waiting(context: Context): Int = outDir(context).listFiles { f -> f.name.endsWith(".json") }?.size ?: 0
+
+    private fun outFile(context: Context, recordId: String) = File(outDir(context), "$recordId.json")
+
+    private fun myRecord(context: Context, entry: String) = DriveSync.editRecordId(entry, Shutterkeep.device(context))
+
+    /** This phone's name in other devices' history ("From Pixel 8"). */
+    private val deviceName: String get() = Build.MODEL?.takeIf { it.isNotBlank() } ?: "an Android device"
+
+    private fun fieldsOf(e: PhotoEdit, info: PhotoInfo) = EditFields(
+        develop = e.develop,
+        rating = e.rating.toInt(),
+        flag = when (e.flag) {
+            PhotoFlag.PICK -> "pick"
+            PhotoFlag.REJECT -> "reject"
+            PhotoFlag.UNFLAGGED -> "none"
+        },
+        label = e.label,
+        edited = info.edited,
+    )
+
+    private fun EditFields.toEdit() = PhotoEdit(
+        develop = develop,
+        rating = rating.coerceIn(0, 5).toUByte(),
+        flag = when (flag) {
+            "pick" -> PhotoFlag.PICK
+            "reject" -> PhotoFlag.REJECT
+            else -> PhotoFlag.UNFLAGGED
+        },
+        label = label,
+    )
+
+    /** When photo [info]'s develop settings last changed (ms), when known. */
+    private fun developModified(info: PhotoInfo): Long? = info.modified?.let { s ->
+        runCatching { LocalDateTime.parse(s.take(19)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
+    }
+
+    /**
+     * Queue a record for each library photo (among [only], null: all) whose edit, rating, flag or
+     * label changed since it was last sent or taken. A photo seen for the first time and never
+     * touched is only remembered. Returns how many were queued.
+     */
+    suspend fun collect(context: Context, engine: Engine, only: Collection<Long>? = null): Int = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (!Shutterkeep.linked(app)) return@withContext 0
+        lock.withLock { collectLocked(app, engine, only) }
+    }
+
+    private suspend fun collectLocked(app: Context, engine: Engine, only: Collection<Long>?): Int {
+        val states = states(app)
+        val wanted = only?.toSet()
+        val photos = CloudLibrary.records(app).all().values.filter { !it.removed && (wanted == null || it.photo in wanted) }
+        var queued = 0
+        for (r in photos) {
+            val id = r.photo.toULong()
+            val (info, edit) = engine.command { photo(id)?.let { p -> runCatching { p to editOf(id) }.getOrNull() } } ?: continue
+            val fields = fieldsOf(edit, info)
+            val sig = fields.signature()
+            val st = states.get(r.entry)
+            if (st != null && st.signature == sig) continue
+            if (st == null && fields.untouched) {
+                states.put(r.entry, EditState(sig, 0))
+                continue
+            }
+            val now = System.currentTimeMillis()
+            // when the settings changed, if that is known and after what was in effect; else now
+            val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
+            val thumbnail = if (r.local) thumbnail(engine, id) else null
+            val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, fields, engineVersion(), thumbnail)
+            val out = outFile(app, myRecord(app, r.entry))
+            // what this edit replaces: the last one sent or taken (an earlier one queued wasn't sent)
+            val base = if (out.isFile) st?.base ?: 0 else st?.modified ?: 0
+            out.parentFile?.mkdirs()
+            val tmp = File(out.parentFile, out.name + ".tmp")
+            tmp.writeBytes(record.encode())
+            if (!tmp.renameTo(out)) {
+                out.delete()
+                tmp.renameTo(out)
+            }
+            states.put(r.entry, EditState(sig, modified, base))
+            queued++
+        }
+        if (queued > 0) EditWorker.schedule(app)
+        return queued
+    }
+
+    /** The photo as edited, [THUMB_EDGE] px, as a base64 JPEG; null when it can't be rendered. */
+    private suspend fun thumbnail(engine: Engine, id: ULong): String? = runCatching {
+        val r = withContext(engine.thumbnails) { engine.session.renderThumbnail(id, THUMB_EDGE.toUInt()) }
+        val bitmap = Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888)
+        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(r.rgba))
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    /**
+     * Read the other devices' records that changed in the library ([sync], just pulled) and take
+     * their edits, but not of the photos in [busy] (open in the editor: they wait for the next
+     * refresh). Returns how many photos changed here.
+     */
+    suspend fun pull(context: Context, engine: Engine, sync: DriveSync, busy: Set<Long>): Int = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        lock.withLock {
+            // what changed here first, so it is weighed against what came in
+            collectLocked(app, engine, null)
+            pullLocked(app, engine, sync, busy)
+        }
+    }
+
+    private suspend fun pullLocked(app: Context, engine: Engine, sync: DriveSync, busy: Set<Long>): Int {
+        val states = states(app)
+        val photos = CloudLibrary.records(app).all().values.filter { !it.removed }.associateBy { DriveSync.editRecordPrefix(it.entry) }
+        val prefixLength = DriveSync.EDIT_PREFIX.length + 17
+        val changed = sync.editRecords()
+            .filter { e -> e.id.length > prefixLength && states.seen(e.id) != e.content?.hex }
+            .groupBy { it.id.take(prefixLength) }
+        var applied = 0
+        for ((prefix, entries) in changed) {
+            val r = photos[prefix] ?: continue
+            if (r.photo in busy) continue
+            val mine = myRecord(app, r.entry)
+            val read = ArrayList<Pair<String, String>>()
+            val records = entries.filter { it.id != mine }.mapNotNull { e ->
+                val bytes = try {
+                    sync.readEditRecord(e.id)
+                } catch (x: CloudException.Corrupt) {
+                    Log.w(TAG, "edit record ${e.id} is damaged", x)
+                    read += e.id to e.content!!.hex
+                    return@mapNotNull null
+                } catch (x: CloudException) {
+                    Log.i(TAG, "edit record ${e.id} not read: $x")
+                    return@mapNotNull null
+                }
+                read += e.id to e.content!!.hex
+                EditRecord.decode(bytes)?.takeIf { it.photo == r.entry && it.device != Shutterkeep.device(app) }
+            }
+            entries.firstOrNull { it.id == mine }?.let { read += it.id to it.content!!.hex }
+            val state = states.get(r.entry)
+            val pending = outFile(app, mine).isFile
+            when (val step = EditPlanner.decide(r.content, state, pending, records)) {
+                EditStep.Keep -> Unit
+                is EditStep.Take -> {
+                    val id = r.photo.toULong()
+                    val ok = runCatching { engine.command { applyEdit(id, step.record.fields.toEdit(), "From ${step.record.deviceName}") } }
+                        .onFailure { Log.w(TAG, "edit from ${step.record.device} not taken", it) }
+                        .isSuccess
+                    if (ok) {
+                        outFile(app, mine).delete()
+                        val now = engine.command { photo(id)?.let { p -> fieldsOf(editOf(id), p) } }
+                        states.put(r.entry, EditState(now?.signature() ?: step.record.fields.signature(), step.record.modified))
+                        if (!r.local) step.record.thumbnail?.let { showLook(app, r.entry, it) }
+                        applied++
+                    }
+                }
+                is EditStep.KeepOurs -> {
+                    val id = r.photo.toULong()
+                    runCatching {
+                        engine.command {
+                            val ours = editOf(id)
+                            applyEdit(id, step.record.fields.toEdit(), "From ${step.record.deviceName}")
+                            applyEdit(id, ours, "Newer edit from this device")
+                        }
+                    }.onFailure { Log.w(TAG, "edit from ${step.record.device} not kept in the history", it) }
+                    applied++
+                }
+            }
+            for ((id, content) in read) states.markSeen(id, content)
+        }
+        return applied
+    }
+
+    /** The grid's picture of a photo not on the phone becomes [base64]'s JPEG of its edited look. */
+    private fun showLook(context: Context, entry: String, base64: String) {
+        runCatching {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            val target = CloudLibrary.previewFile(context, entry)
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
+            }
+        }
+    }
+
+    /** Forget what was known of photos [entries] (taken out of LightCraft). */
+    fun forget(context: Context, entries: Collection<String>) {
+        states(context).forget(entries)
+        for (e in entries) outFile(context, myRecord(context, e)).delete()
+    }
+
+    /** Send the waiting records through [sync] and save; returns how many were sent. */
+    internal fun send(context: Context, sync: DriveSync): Int {
+        var sent = 0
+        repeat(5) {
+            val files = outDir(context).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            if (files.isEmpty()) return sent
+            val written = files.mapNotNull { f ->
+                val id = f.name.removeSuffix(".json")
+                if (!id.startsWith(DriveSync.EDIT_PREFIX)) {
+                    f.delete()
+                    return@mapNotNull null
+                }
+                val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null
+                sync.writeEditRecord(id, bytes)
+                f to bytes
+            }
+            sync.save()
+            // a record written again meanwhile stays for the next round
+            for ((f, bytes) in written) if (runCatching { f.readBytes() }.getOrNull()?.contentEquals(bytes) == true) f.delete()
+            sent += written.size
+        }
+        return sent
+    }
+}

@@ -20,6 +20,13 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   background job fetches the previews of new photos every few hours, even with LightCraft closed.
 - **Photos taken out of the library** leave LightCraft too, unless you opened them here: those stay.
   A library photo you delete in LightCraft isn't added back.
+- **Edits on all your devices.** The edits, ratings, flags and colour labels of the library's
+  photos reach LightCraft on your other phones and tablets linked to the same library, and theirs
+  come here. Only the list of settings travels, never a new image. An edit from another device is
+  one step in the photo's history ("From Pixel 8"), so Undo goes back. If both devices changed
+  the same photo, the later edit wins and the other stays a step back in the history. Edits made
+  offline wait on the phone and go once there is a network, even with LightCraft closed. A photo
+  open in the editor takes other devices' edits once you leave it.
 - **Share › Save to Shutterkeep** in the editor. It renders the photo at your last export
   settings and sends it, encrypted, into `LightCraft/<year>/<day>` in the library. Shutterkeep
   shows it there.
@@ -50,6 +57,14 @@ Before each run, LightCraft reads its link again.
 - **Newer Shutterkeep:** if a newer Shutterkeep changed the library, LightCraft keeps the waiting
   saves and asks you to update it.
 - **Unlinking here:** Menu › Shutterkeep › Unlink only forgets the link on this phone.
+
+## What is stored in the library
+
+For each photo you change, each device keeps one small encrypted file in the library: its develop
+settings, rating, flag and colour label as JSON, and a small picture of the edited look so other
+devices can show it before downloading the original. Shutterkeep keeps these like any other file;
+they don't show in My files. The format is in Shutterkeep's
+`android/docs/LIGHTCRAFT_ANDROID_PLAN.md` (phase 2, step 2).
 
 ## How it's built
 
