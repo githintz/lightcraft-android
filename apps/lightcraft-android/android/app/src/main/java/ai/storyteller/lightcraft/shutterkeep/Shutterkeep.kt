@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -11,6 +12,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.githin.nikontransfer.cloud.Account
 import com.githin.nikontransfer.cloud.AccountSecret
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.DriveSync
@@ -70,7 +72,7 @@ data class SaveStatus(val atMs: Long = 0, val message: String = "", val problem:
  */
 object Shutterkeep {
     /** The top folder of LightCraft's saves in the library. */
-    const val FOLDER = "LightCraft"
+    const val FOLDER = CloudPlanner.EXPORTS
     private const val WORK = "shutterkeep-save"
     private const val KEY_ALIAS = "lightcraft-shutterkeep-link"
 
@@ -193,6 +195,7 @@ object Shutterkeep {
             }
             report(context, "Linked.")
             schedule(context)
+            LibraryWorker.schedule(context)
             val readOnly = if (sync.writable) "" else " A newer Shutterkeep changed this library: update LightCraft to save to it."
             "Linked to the library on ${state.value.accounts.joinToString()}.$note$readOnly"
         }
@@ -214,6 +217,7 @@ object Shutterkeep {
 
     /** Shutterkeep unlinked LightCraft (or the user did here): the link goes, saves stop. */
     internal fun forgetLink(context: Context) {
+        LibraryWorker.cancel(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         prefs(context).edit().remove("linkCode").apply()
@@ -241,6 +245,47 @@ object Shutterkeep {
     }
 
     internal fun currentLink(context: Context): ByteArray? = linkFile(context).takeIf { it.isFile }?.readBytes()
+
+    /** Shutterkeep removed LightCraft's link (found when the link file was read again). */
+    class Unlinked : Exception("Shutterkeep unlinked LightCraft from the library")
+
+    /**
+     * The library's drive, up to date with the link file as Shutterkeep last wrote it: a library
+     * Shutterkeep changed is followed, an unlinked LightCraft throws [Unlinked]. [stateDir] keeps
+     * the drive's state between runs (null: in memory, for reading only).
+     */
+    internal fun openLibrary(context: Context, stateDir: File?): DriveSync {
+        val app = context.applicationContext
+        val (vault, code) = openVault(app)
+        val device = device(app)
+        var sync = DriveSync.open(vault, device, stateDir, providers)
+        val mine = currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
+        // its own accounts, and the account the code names in case none of those can be reached
+        val accounts = sync.fleet.accounts.toMutableList()
+        if (accounts.none { it.id == code.account.id }) {
+            runCatching { providers(code.account) }.getOrNull()?.let { accounts += Account(code.account.id, it) }
+        }
+        when (val r = LinkedLibrary.refresh(accounts, code.linkId, code.key, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
+            is LinkedLibrary.Refresh.Same -> {}
+            is LinkedLibrary.Refresh.Unlinked -> {
+                forgetLink(app)
+                throw Unlinked()
+            }
+            is LinkedLibrary.Refresh.Newer -> {
+                replaceLink(app, r.bytes)
+                sync = DriveSync.open(r.vault, device, stateDir, providers)
+            }
+        }
+        update(app) { s ->
+            s.copy(
+                accounts = sync.fleet.accounts.map { it.provider.info.label },
+                skipped = sync.skipped.map { (a, why) -> "${a.label}: $why" },
+                readOnly = !sync.writable,
+            )
+        }
+        sync.pull()
+        return sync
+    }
 
     /**
      * Keep an export ([name], [bytes]) for the library and start sending it. Throws when LightCraft

@@ -421,6 +421,25 @@ pub struct ImportReport {
     pub failed: Vec<String>,
 }
 
+/// A photo of the Shutterkeep library, added to LightCraft's library before its original is on the
+/// phone ([`MobileSession::add_cloud_photos`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudPhoto {
+    /// Where the original goes once it is downloaded; nothing is there until then.
+    pub path: String,
+    /// Its name in the library (`DSC_0042.NEF`).
+    pub file_name: String,
+    /// A camera raw (by its name).
+    pub raw: bool,
+    /// Width and height as shown (turned by the file's orientation), from its embedded preview: the
+    /// file's own are read when it arrives.
+    pub width: u32,
+    pub height: u32,
+    /// Capture time (ISO 8601), when the file says.
+    pub captured: Option<String>,
+    pub file_size: u64,
+}
+
 /// The engine version (`0.4.0`).
 #[uniffi::export]
 pub fn engine_version() -> String {
@@ -921,6 +940,55 @@ impl MobileSession {
                 })
                 .unwrap_or_default(),
         })
+    }
+
+    /// Add photos of the Shutterkeep library whose originals aren't on the phone yet. They are
+    /// ordinary library photos (albums, ratings, flags and edits work on them) with the settings an
+    /// import gives, their files at `path` once downloaded ([`Self::cloud_original_arrived`]).
+    /// Housekeeping, not an undo step. Returns the new photos' ids, in order.
+    pub fn add_cloud_photos(&self, photos: Vec<CloudPhoto>) -> Result<Vec<u64>, MobileError> {
+        if photos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut s = self.lock();
+        let now = (s.clock)();
+        let mut ops = Vec::with_capacity(photos.len());
+        let mut ids = Vec::with_capacity(photos.len());
+        for c in photos {
+            let id = s.catalog.alloc_photo_id();
+            let format = std::path::Path::new(&c.file_name).extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+            let mut p = Photo::new(id, catalog::Source::File { path: c.path }, &c.file_name, &format, c.width.max(1), c.height.max(1), &now);
+            p.kind = if c.raw { MediaKind::Raw } else { MediaKind::Image };
+            p.file_size = c.file_size;
+            p.captured = c.captured;
+            lightcraft_engine::import::apply_import_defaults(&s, &mut p);
+            ops.push(catalog::Op::AddPhoto { photo: Box::new(p) });
+            ids.push(id.0);
+        }
+        s.apply_unrecorded(catalog::Op::Batch { ops })?;
+        Ok(ids)
+    }
+
+    /// Photo `id`'s original has been downloaded to its place: the engine reads it (its own size,
+    /// camera, lens and white balance replace what was known from its preview), and a photo still
+    /// untouched gets the settings an import of this file would have given it. Not an undo step.
+    pub fn cloud_original_arrived(&self, id: u64) -> Result<(), MobileError> {
+        let before = self.lock().undo.len();
+        self.run("photo.reload", json!({"ids": [id]}))?;
+        let mut s = self.lock();
+        // the reload is housekeeping here, not a step of the user's
+        if s.undo.len() > before && s.undo.last().is_some_and(|u| u.label == "Reload Changed Files") {
+            s.undo.pop();
+        }
+        let p = s.catalog.photo(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?.clone();
+        if !p.is_edited() && p.history.is_empty() {
+            let mut fresh = (*p).clone();
+            lightcraft_engine::import::apply_import_defaults(&s, &mut fresh);
+            if fresh.develop != p.develop {
+                s.apply_unrecorded(catalog::Op::SetDevelop { id: PhotoId(id), settings: fresh.develop.clone(), label: "Import".into(), edited: p.edited.clone() })?;
+            }
+        }
+        Ok(())
     }
 
     /// Take photo `id` out of the library for good, and delete its file when the library holds it

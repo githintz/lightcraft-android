@@ -41,5 +41,6 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
             if (ed == null) LibraryScreen(vm, snackbar, grid, onPickPhotos, onPickFiles, onCamera) else EditorScreen(vm, ed, snackbar)
         }
         if (vm.slideshow != null) Slideshow(vm)
+        CloudDownloadDialog(vm)
     }
 }

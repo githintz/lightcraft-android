@@ -57,6 +57,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // photos saved to the Shutterkeep library meanwhile (at most every few minutes)
+        vm.refreshShutterkeep()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         shot?.let { outState.putString(SHOT, it.path) }

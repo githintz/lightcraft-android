@@ -1,0 +1,165 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import com.githin.nikontransfer.cloud.MediaItem
+import com.githin.nikontransfer.cloud.MediaKind
+import com.githin.nikontransfer.cloud.MediaSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.io.File
+
+/** A photo of the Shutterkeep library that LightCraft added to its own library. */
+data class CloudRecord(
+    /** The library's entry id (`drive.<16 hex>`, `original.<id>`). */
+    val entry: String,
+    /** The photo's id in LightCraft's library. */
+    val photo: Long,
+    /** The content id (SHA-256 hex) of the file when it was added. */
+    val content: String,
+    val name: String,
+    /** Its original has been downloaded to the phone (it opened in the editor). */
+    val local: Boolean = false,
+    /** Deleted in LightCraft: it isn't added again. */
+    val removed: Boolean = false,
+)
+
+/**
+ * The library photos LightCraft added (`filesDir/shutterkeep/photos.json`), kept in memory once
+ * read. Written whole through a temporary file, so a crash leaves the old list or the new one.
+ */
+class CloudRecords(private val file: File) {
+    private var byEntry: Map<String, CloudRecord>? = null
+    private var byPhoto: Map<Long, CloudRecord> = emptyMap()
+
+    @Synchronized
+    fun all(): Map<String, CloudRecord> = byEntry ?: read().also(::keep)
+
+    @Synchronized
+    fun forPhoto(photo: Long): CloudRecord? {
+        all()
+        return byPhoto[photo]?.takeIf { !it.removed }
+    }
+
+    /** Add or replace [records] (by entry). */
+    @Synchronized
+    fun put(records: Collection<CloudRecord>) {
+        if (records.isEmpty()) return
+        write(all() + records.associateBy { it.entry })
+    }
+
+    @Synchronized
+    fun remove(entries: Collection<String>) {
+        if (entries.isEmpty()) return
+        write(all() - entries.toSet())
+    }
+
+    @Synchronized
+    fun clear() {
+        file.delete()
+        keep(emptyMap())
+    }
+
+    private fun keep(m: Map<String, CloudRecord>) {
+        byEntry = m
+        byPhoto = m.values.associateBy { it.photo }
+    }
+
+    private fun read(): Map<String, CloudRecord> {
+        if (!file.isFile) return emptyMap()
+        val root = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull() ?: return emptyMap()
+        return root["photos"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val entry = o["entry"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val photo = o["photo"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            CloudRecord(
+                entry,
+                photo,
+                o["content"]?.jsonPrimitive?.content.orEmpty(),
+                o["name"]?.jsonPrimitive?.content.orEmpty(),
+                o["local"]?.jsonPrimitive?.booleanOrNull ?: false,
+                o["removed"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }.associateBy { it.entry }
+    }
+
+    private fun write(m: Map<String, CloudRecord>) {
+        val photos = m.values.sortedBy { it.photo }.map { r ->
+            JsonObject(
+                buildMap {
+                    put("entry", JsonPrimitive(r.entry))
+                    put("photo", JsonPrimitive(r.photo))
+                    put("content", JsonPrimitive(r.content))
+                    put("name", JsonPrimitive(r.name))
+                    if (r.local) put("local", JsonPrimitive(true))
+                    if (r.removed) put("removed", JsonPrimitive(true))
+                },
+            )
+        }
+        val text = JsonObject(mapOf("format" to JsonPrimitive("lightcraft-shutterkeep-photos"), "version" to JsonPrimitive(1), "photos" to JsonArray(photos))).toString()
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            if (!tmp.renameTo(file)) throw java.io.IOException("can't write $file")
+        }
+        keep(m)
+    }
+}
+
+/** What a refresh changes in LightCraft's library. */
+data class CloudPlan(
+    /** New in the library: they join LightCraft's. */
+    val add: List<MediaItem> = emptyList(),
+    /** Gone from the library (or replaced by other content) and never opened here: they leave LightCraft. */
+    val drop: List<CloudRecord> = emptyList(),
+    /** Gone from the library but opened here: they stay as ordinary photos, no longer followed. */
+    val detach: List<CloudRecord> = emptyList(),
+    /** Deleted in LightCraft (no longer in its library): remembered, so they aren't added again. */
+    val forget: List<CloudRecord> = emptyList(),
+)
+
+object CloudPlanner {
+    /** The folder Save to Shutterkeep writes exports to ([Shutterkeep.FOLDER]). */
+    const val EXPORTS = "LightCraft"
+
+    /**
+     * Whether LightCraft shows [item]: a photo or raw file (LightCraft edits no videos), not in the
+     * `LightCraft` folder Save to Shutterkeep writes (exports of photos LightCraft already has).
+     */
+    fun shows(item: MediaItem): Boolean =
+        (item.kind == MediaKind.PHOTO || item.kind == MediaKind.RAW) &&
+            !(item.source == MediaSource.DRIVE && item.path.substringBefore('/') == EXPORTS)
+
+    /**
+     * What a refresh does with the library's [items] (already filtered by [shows]), what was added
+     * before ([records]), and which of those photos LightCraft's library still has ([inLibrary]).
+     */
+    fun plan(items: List<MediaItem>, records: Map<String, CloudRecord>, inLibrary: (Long) -> Boolean): CloudPlan {
+        val now = items.associateBy { it.id }
+        val add = ArrayList<MediaItem>()
+        val drop = ArrayList<CloudRecord>()
+        val detach = ArrayList<CloudRecord>()
+        val forget = ArrayList<CloudRecord>()
+        for (r in records.values) {
+            if (r.removed) continue
+            val item = now[r.entry]
+            when {
+                !inLibrary(r.photo) -> forget += r
+                item == null -> if (r.local) detach += r else drop += r
+                item.content != r.content && !r.local -> {
+                    drop += r
+                    add += item
+                }
+            }
+        }
+        for (item in items) if (item.id !in records) add += item
+        return CloudPlan(add.distinctBy { it.id }, drop, detach, forget)
+    }
+}

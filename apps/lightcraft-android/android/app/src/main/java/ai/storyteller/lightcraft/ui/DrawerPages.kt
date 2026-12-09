@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.engineVersion
+import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.LinkDialog
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
@@ -392,9 +393,10 @@ private fun AboutLink(heading: String, link: String, onClick: () -> Unit) {
  * waiting to go and the last run's outcome, and Unlink.
  */
 @Composable
-fun ShutterkeepPage(onBack: () -> Unit) {
+fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val state by remember { Shutterkeep.state(context) }.collectAsState()
+    val library by remember { CloudLibrary.status(context) }.collectAsState()
     val status by remember { Shutterkeep.status(context) }.collectAsState()
     val running by remember { Shutterkeep.running(context) }.collectAsState(null)
     var linking by remember { mutableStateOf(false) }
@@ -405,7 +407,7 @@ fun ShutterkeepPage(onBack: () -> Unit) {
         Column(Modifier.padding(horizontal = 13.7.dp).widthIn(max = 500.dp).fillMaxWidth()) {
             Spacer(Modifier.height(16.dp))
             Text(
-                "Shutterkeep keeps an encrypted library on your own storage accounts (Google Drive). Linked to it, LightCraft can save edited photos there: Share › Save to Shutterkeep. There's no server in between, and nothing goes unless you save it.",
+                "Shutterkeep keeps an encrypted library on your own storage accounts (Google Drive). Linked to it, LightCraft shows the library's photos (a photo's original downloads when you open it) and can save edited photos there: Share › Save to Shutterkeep. There's no server in between.",
                 color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp,
             )
         }
@@ -420,6 +422,20 @@ fun ShutterkeepPage(onBack: () -> Unit) {
                 if (state.readOnly) PageNote("A newer Shutterkeep changed this library. LightCraft can't save to it until it's updated.", problem = true)
                 PageRow("Link with a new code", null) { linking = true }
                 PageRow("Unlink", null) { confirmUnlink = true }
+            }
+        }
+        if (state.linked || library.photos > 0) {
+            PageGroup {
+                PageHeading("Photos from the library")
+                PageNote(
+                    when {
+                        library.refreshing -> library.progress.ifEmpty { "Reading the library…" }
+                        library.photos == 0 -> "None yet. New photos in the library show up here on their own."
+                        else -> "${library.photos} in LightCraft, ${library.onPhone} of them on this phone. Opening one downloads its original; new photos in the library show up on their own."
+                    },
+                )
+                library.problem?.let { PageNote(it, problem = true) }
+                if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
             }
         }
         if (state.waiting > 0 || state.saved > 0 || status.message.isNotEmpty() || running != null) {
@@ -443,6 +459,7 @@ fun ShutterkeepPage(onBack: () -> Unit) {
         LinkDialog(onDismiss = { linking = false }, onLinked = {
             linking = false
             linkedMessage = it
+            onRefresh()
         })
     }
     linkedMessage?.let { message ->

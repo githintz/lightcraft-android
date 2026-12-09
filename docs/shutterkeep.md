@@ -1,4 +1,4 @@
-# Save to Shutterkeep (optional)
+# Shutterkeep library (optional)
 
 LightCraft is a local app: your photos stay on the phone and it sends nothing anywhere, unless you
 link it to **Shutterkeep**.
@@ -8,6 +8,18 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
 
 ## What linking gives you
 
+- **The library's photos in LightCraft.** Every photo and raw file in the Shutterkeep library
+  appears in LightCraft's library, with the ones Shutterlink sends from the camera. That includes
+  every folder except `LightCraft/`, where LightCraft's own saves go. The grid shows each one's
+  preview. Only that preview is fetched until you open the photo.
+- **Opening a library photo** downloads its original, checked against the library's content id,
+  and then it opens to edit as usual. Only the photos you open are downloaded. They stay on the
+  phone in `LightCraft Library/Shutterkeep/`.
+- **New photos arrive by themselves.** LightCraft checks the library when it opens and comes back
+  to the front (at most every ten minutes), and Menu › Shutterkeep › Refresh checks now. A
+  background job fetches the previews of new photos every few hours, even with LightCraft closed.
+- **Photos taken out of the library** leave LightCraft too, unless you opened them here: those stay.
+  A library photo you delete in LightCraft isn't added back.
 - **Share › Save to Shutterkeep** in the editor. It renders the photo at your last export
   settings and sends it, encrypted, into `LightCraft/<year>/<day>` in the library. Shutterkeep
   shows it there.
@@ -34,6 +46,7 @@ Before each run, LightCraft reads its link again.
 - **Accounts:** accounts that Shutterkeep adds or removes are followed.
 - **Unlinking:** if Shutterkeep unlinks LightCraft (Settings › Linked apps), saving stops and
   LightCraft says so. Saves that were waiting are kept until you link again or discard them.
+  Library photos stay in LightCraft. The ones not downloaded can't be opened until you link again.
 - **Newer Shutterkeep:** if a newer Shutterkeep changed the library, LightCraft keeps the waiting
   saves and asks you to update it.
 - **Unlinking here:** Menu › Shutterkeep › Unlink only forgets the link on this phone.
@@ -49,4 +62,4 @@ LightCraft uses a copy of Shutterkeep's shared storage library: the module
   `android/tools/shared-library/sync.sh`. CI fails if the copy was edited.
 
 The app's code for this is in `app/src/main/java/ai/storyteller/lightcraft/shutterkeep/`, and its
-end-to-end test is `SaveToShutterkeepTest`.
+end-to-end tests are `SaveToShutterkeepTest` and `LibraryPhotosTest`.

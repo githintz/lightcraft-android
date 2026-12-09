@@ -1,0 +1,358 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import ai.storyteller.lightcraft.core.CloudPhoto
+import ai.storyteller.lightcraft.engine.Engine
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.util.Log
+import com.githin.nikontransfer.cloud.CloudException
+import com.githin.nikontransfer.cloud.DriveSync
+import com.githin.nikontransfer.cloud.MediaInspector
+import com.githin.nikontransfer.cloud.MediaItem
+import com.githin.nikontransfer.cloud.MediaKind
+import com.githin.nikontransfer.cloud.MediaLibrary
+import com.githin.nikontransfer.cloud.reader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.io.File
+import java.security.MessageDigest
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import kotlin.coroutines.coroutineContext
+
+/**
+ * The Shutterkeep library's photos in LightCraft's library: every photo and raw file there
+ * ([CloudPlanner.shows]) becomes a LightCraft photo whose original is downloaded when it is opened.
+ *
+ * - A refresh lists the library, adds the new photos (their name, date and shape from a few small
+ *   reads of each file, and the preview embedded in it for the grid), and takes out the ones gone
+ *   from the library that were never opened here ([CloudPlanner.plan]).
+ * - [download] fetches a photo's original into `LightCraft Library/Shutterkeep/<entry>/<name>`,
+ *   checked against its content id, and has the engine read it.
+ *
+ * The library is read through a drive opened in memory (no state on disk), so this never touches
+ * the state Save to Shutterkeep keeps.
+ */
+object CloudLibrary {
+    data class Status(
+        /** Library photos in LightCraft. */
+        val photos: Int = 0,
+        /** Of those, the ones whose original is on the phone. */
+        val onPhone: Int = 0,
+        val refreshing: Boolean = false,
+        /** What a refresh is doing, for the Shutterkeep page. */
+        val progress: String = "",
+        /** When the last refresh finished (ms), 0: not in this run of the app. */
+        val lastMs: Long = 0,
+        val problem: String? = null,
+    )
+
+    /** What [refreshPreview] learnt of a photo: its shape as shown, and when it was taken. */
+    data class PreviewInfo(val width: Int, val height: Int, val taken: Long?)
+
+    private const val TAG = "ShutterkeepLibrary"
+    private const val REFRESH_EVERY_MS = 10 * 60_000L
+    private const val BATCH = 24
+    private const val PARALLEL = 4
+    const val PREVIEW_EDGE = 512
+
+    /** A photo file read whole for its preview when it embeds none (a PNG, a HEIC): at most this big. */
+    private const val WHOLE_MAX = 30L shl 20
+
+    private val status = MutableStateFlow(Status())
+    private val refreshing = Mutex()
+    private val opening = Mutex()
+
+    /** The drive as last opened, with the link file it was opened with. */
+    @Volatile private var open: Pair<ByteArray, DriveSync>? = null
+
+    @Volatile private var recordsInstance: CloudRecords? = null
+
+    fun status(context: Context): StateFlow<Status> {
+        if (status.value.photos == 0) counts(context)
+        return status.asStateFlow()
+    }
+
+    fun records(context: Context): CloudRecords =
+        recordsInstance ?: synchronized(this) { recordsInstance ?: CloudRecords(File(Shutterkeep.dir(context), "photos.json")).also { recordsInstance = it } }
+
+    /** Photo [photo] is a library photo whose original isn't on the phone. */
+    fun cloudOnly(context: Context, photo: Long): Boolean = records(context).forPhoto(photo)?.local == false
+
+    private fun previewDir(context: Context) = File(Shutterkeep.dir(context), "previews")
+
+    private fun key(entry: String) = MessageDigest.getInstance("SHA-256").digest(entry.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+
+    /** The grid's picture of a library photo, when it was fetched. */
+    fun previewFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".jpg")
+
+    private fun infoFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".json")
+
+    /** Where the original of library entry [entry] named [name] goes in LightCraft's library folder. */
+    fun originalFile(libraryDir: File, entry: String, name: String): File =
+        File(File(File(libraryDir, "Shutterkeep"), entry), name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").ifBlank { "photo" })
+
+    private fun counts(context: Context) {
+        val all = records(context).all().values.filter { !it.removed }
+        status.update { it.copy(photos = all.size, onPhone = all.count { r -> r.local }) }
+    }
+
+    /** The library's drive: opened again (link file read, index pulled) when [fresh] or the link changed. */
+    private suspend fun library(context: Context, fresh: Boolean): DriveSync = opening.withLock {
+        val link = Shutterkeep.currentLink(context) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
+        open?.let { (bytes, sync) -> if (!fresh && bytes.contentEquals(link)) return sync }
+        val sync = Shutterkeep.openLibrary(context, null)
+        open = (Shutterkeep.currentLink(context) ?: link) to sync
+        sync
+    }
+
+    /**
+     * Bring LightCraft's library up to date with Shutterkeep's: add the new photos, take out the
+     * ones gone, remember the ones deleted in LightCraft. At most every ten minutes unless [force].
+     * Without an [engine] (the background worker) only the previews of new photos are fetched, for
+     * the app to add them quickly when it opens. [onChange] runs after each change to the library.
+     */
+    suspend fun refresh(context: Context, engine: Engine?, force: Boolean = false, onChange: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (!Shutterkeep.linked(app)) return@withContext
+        if (!force && System.currentTimeMillis() - status.value.lastMs < REFRESH_EVERY_MS) return@withContext
+        if (!refreshing.tryLock()) return@withContext
+        try {
+            status.update { it.copy(refreshing = true, progress = "Reading the library", problem = null) }
+            val sync = library(app, fresh = true)
+            val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
+            val records = records(app)
+            val libraryDir = engine?.libraryDir
+            if (engine == null || libraryDir == null) {
+                val known = records.all()
+                val wanted = items.filter { it.id !in known && !previewFile(app, it.id).isFile }
+                if (wanted.isNotEmpty()) {
+                    status.update { it.copy(progress = "Fetching previews of ${wanted.size} new photos") }
+                    previews(app, sync, wanted)
+                }
+                status.update { it.copy(progress = "") }
+                return@withContext
+            }
+            val known = records.all()
+            val followed = known.values.filter { !it.removed }
+            val present = engine.command { followed.associate { it.photo to (photo(it.photo.toULong()) != null) } }
+            val plan = CloudPlanner.plan(items, known) { present[it] ?: false }
+            if (plan.drop.isNotEmpty()) {
+                engine.command { deletePermanently(plan.drop.map { it.photo.toULong() }) }
+                records.remove(plan.drop.map { it.entry })
+                plan.drop.forEach { previewFile(app, it.entry).delete() }
+            }
+            records.remove(plan.detach.map { it.entry })
+            if (plan.forget.isNotEmpty()) {
+                records.put(plan.forget.map { it.copy(removed = true) })
+                plan.forget.forEach {
+                    previewFile(app, it.entry).delete()
+                    File(File(libraryDir, "Shutterkeep"), it.entry).deleteRecursively()
+                }
+            }
+            if (plan.drop.isNotEmpty() || plan.forget.isNotEmpty() || plan.detach.isNotEmpty()) {
+                counts(app)
+                onChange()
+            }
+            var added = 0
+            for (batch in plan.add.chunked(BATCH)) {
+                status.update { it.copy(progress = "Adding photos from Shutterkeep: $added of ${plan.add.size}") }
+                val info = previews(app, sync, batch)
+                val photos = batch.map { item ->
+                    val p = info[item.id]
+                    // no preview: a 3:2 tile until the original is read
+                    CloudPhoto(
+                        path = originalFile(libraryDir, item.id, item.name).path,
+                        fileName = item.name,
+                        raw = item.kind == MediaKind.RAW,
+                        width = (p?.width ?: 1500).toUInt(),
+                        height = (p?.height ?: 1000).toUInt(),
+                        captured = p?.taken?.let(::iso),
+                        fileSize = item.size.toULong(),
+                    )
+                }
+                val ids = engine.command { addCloudPhotos(photos) }
+                records.put(batch.zip(ids).map { (item, id) -> CloudRecord(item.id, id.toLong(), item.content, item.name) })
+                added += batch.size
+                counts(app)
+                onChange()
+            }
+            // previews that couldn't be fetched before (offline, an account out of reach)
+            val missing = records.all().values.filter { !it.removed && !it.local && !previewFile(app, it.entry).isFile }.take(200)
+            val byId = items.associateBy { it.id }
+            val retry = missing.mapNotNull { byId[it.entry] }
+            if (retry.isNotEmpty() && previews(app, sync, retry).isNotEmpty()) onChange()
+            status.update { it.copy(lastMs = System.currentTimeMillis(), progress = "") }
+        } catch (e: Shutterkeep.Unlinked) {
+            open = null
+            status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }
+        } catch (e: CloudException) {
+            Log.w(TAG, "refresh", e)
+            status.update { it.copy(problem = "Couldn't read the library: ${e.message}") }
+        } catch (e: IllegalStateException) {
+            status.update { it.copy(problem = e.message) }
+        } finally {
+            status.update { it.copy(refreshing = false, progress = "") }
+            refreshing.unlock()
+        }
+    }
+
+    /** Previews of [items] (fetched when not already on the phone), by entry; failures are left out. */
+    private suspend fun previews(context: Context, sync: DriveSync, items: List<MediaItem>): Map<String, PreviewInfo> = coroutineScope {
+        val gate = Semaphore(PARALLEL)
+        items.map { item ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    val info = readInfo(context, item.id) ?: try {
+                        refreshPreview(context, sync, item)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.i(TAG, "no preview of ${item.name}: $e")
+                        null
+                    }
+                    info?.let { item.id to it }
+                }
+            }
+        }.awaitAll().filterNotNull().toMap()
+    }
+
+    private fun readInfo(context: Context, entry: String): PreviewInfo? {
+        val f = infoFile(context, entry)
+        if (!f.isFile || !previewFile(context, entry).isFile) return null
+        val o = runCatching { Json.parseToJsonElement(f.readText()).jsonObject }.getOrNull() ?: return null
+        val w = o["width"]?.jsonPrimitive?.intOrNull ?: return null
+        val h = o["height"]?.jsonPrimitive?.intOrNull ?: return null
+        return PreviewInfo(w, h, o["taken"]?.jsonPrimitive?.longOrNull)
+    }
+
+    /**
+     * Fetch [item]'s preview: the JPEG its file embeds (a raw's, a JPEG's EXIF thumbnail), read
+     * with a few ranged reads, else the whole file when it is a small photo; turned upright,
+     * scaled to [PREVIEW_EDGE] and kept as a JPEG with its shape and capture time.
+     */
+    private fun refreshPreview(context: Context, sync: DriveSync, item: MediaItem): PreviewInfo? {
+        val entry = sync.manifest.get(item.id) ?: return null
+        val (_, reader) = sync.fleet.reader(entry)
+        val info = MediaInspector.inspect(reader, item.name)
+        var jpeg = info.thumbnail()?.let { MediaInspector.readJpeg(reader, it) }
+        if (jpeg == null && item.kind == MediaKind.PHOTO && item.size <= WHOLE_MAX) {
+            jpeg = ByteArray(item.size.toInt()).also { reader.read(0, it, 0, it.size) }
+        }
+        val bitmap = decodeScaled(jpeg ?: return null, PREVIEW_EDGE) ?: return null
+        val upright = upright(bitmap, info.orientation)
+        val dir = previewDir(context).apply { mkdirs() }
+        val target = previewFile(context, item.id)
+        val tmp = File(dir, target.name + ".tmp")
+        tmp.outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            return null
+        }
+        val p = PreviewInfo(upright.width, upright.height, info.taken)
+        val json = JsonObject(
+            buildMap {
+                put("width", JsonPrimitive(p.width))
+                put("height", JsonPrimitive(p.height))
+                p.taken?.let { put("taken", JsonPrimitive(it)) }
+            },
+        )
+        infoFile(context, item.id).writeText(json.toString())
+        return p
+    }
+
+    private fun decodeScaled(bytes: ByteArray, edge: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= edge) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val long = maxOf(decoded.width, decoded.height)
+        if (long <= edge) return decoded
+        val scale = edge.toFloat() / long
+        return Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true)
+    }
+
+    /** [b] turned as EXIF orientation [o] (1–8) says. */
+    private fun upright(b: Bitmap, o: Int): Bitmap {
+        val m = Matrix()
+        when (o) {
+            2 -> m.setScale(-1f, 1f)
+            3 -> m.setRotate(180f)
+            4 -> m.setScale(1f, -1f)
+            5 -> { m.setRotate(90f); m.postScale(-1f, 1f) }
+            6 -> m.setRotate(90f)
+            7 -> { m.setRotate(-90f); m.postScale(-1f, 1f) }
+            8 -> m.setRotate(-90f)
+            else -> return b
+        }
+        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+    }
+
+    private val isoFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+
+    /** A capture time as MediaInspector gives it (camera local time read as UTC) → ISO 8601 local time. */
+    fun iso(ms: Long): String = LocalDateTime.ofEpochSecond(Math.floorDiv(ms, 1000L), 0, ZoneOffset.UTC).format(isoFormat)
+
+    /**
+     * Download photo [photo]'s original into its place in LightCraft's library, checked against its
+     * content id, and have the engine read it. [onProgress] gets bytes done and the total.
+     */
+    suspend fun download(context: Context, engine: Engine, photo: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val dir = engine.libraryDir ?: throw IllegalStateException("LightCraft's library isn't open")
+        val r = records(app).forPhoto(photo) ?: throw IllegalStateException("not a photo from Shutterkeep")
+        if (r.local) return@withContext
+        val sync = try {
+            library(app, fresh = false)
+        } catch (e: Shutterkeep.Unlinked) {
+            throw IllegalStateException("Shutterkeep unlinked LightCraft from the library: link again to open this photo")
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("Link LightCraft to Shutterkeep again to open this photo")
+        }
+        val target = originalFile(dir, r.entry, r.name)
+        target.parentFile?.mkdirs()
+        val part = File(target.parentFile, target.name + ".part")
+        val job = coroutineContext[Job]
+        try {
+            sync.download(r.entry, part) { done, total ->
+                if (job?.isActive == false) throw CancellationException("download cancelled")
+                onProgress(done, total)
+            }
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
+        }
+        if (!part.renameTo(target)) {
+            target.delete()
+            if (!part.renameTo(target)) throw java.io.IOException("can't write ${target.name}")
+        }
+        engine.command { cloudOriginalArrived(photo.toULong()) }
+        records(app).put(listOf(r.copy(local = true)))
+        counts(app)
+    }
+}

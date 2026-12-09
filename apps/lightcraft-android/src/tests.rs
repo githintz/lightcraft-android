@@ -649,3 +649,51 @@ fn a_view_window_is_that_part_of_the_whole_frame() {
     assert_eq!((edge.width, edge.height), (50, 40));
     assert!(matches!(s.render_view_window(u64::MAX, w, h, 0, 0, 10, 10, false, None), Err(MobileError::NoPhoto(_))));
 }
+
+/// A Shutterkeep photo joins the library before its original is on the phone: listed with what its
+/// preview told, no undo step, kept on reopening, not renderable yet; once the file arrives the
+/// engine reads it and renders it.
+#[test]
+fn a_cloud_photo_is_listed_first_and_read_when_its_original_arrives() {
+    let dir = temp_dir("cloud");
+    let lib = dir.join("library").to_string_lossy().to_string();
+    let place = dir.join("library").join("Shutterkeep").join("drive.00000000000000aa").join("IMG_0042.JPG");
+    let id = {
+        let s = MobileSession::open(lib.clone(), true).unwrap();
+        let undo_before = s.history().undo.clone();
+        let ids = s
+            .add_cloud_photos(vec![CloudPhoto {
+                path: place.to_string_lossy().to_string(),
+                file_name: "IMG_0042.JPG".into(),
+                raw: false,
+                width: 300,
+                height: 200,
+                captured: Some("2026-12-01T10:20:30".into()),
+                file_size: 1234,
+            }])
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        let p = s.photo(ids[0]).unwrap();
+        assert_eq!((p.file_name.as_str(), p.format.as_str(), p.raw, p.edited), ("IMG_0042.JPG", "JPG", false, false));
+        assert!((p.aspect - 1.5).abs() < 1e-6, "{}", p.aspect);
+        assert_eq!(p.captured.as_deref(), Some("2026-12-01T10:20:30"));
+        assert_eq!(s.history().undo, undo_before, "not an undo step");
+        assert!(s.render_thumbnail(ids[0], 128).is_err(), "nothing to render before the original arrives");
+        ids[0]
+    };
+    let s = MobileSession::open(lib, false).unwrap();
+    assert!(s.photo(id).is_some(), "kept in the library");
+    // the original arrives: one of the demo photos as a JPEG, 48 px long
+    let demo = s.photos().into_iter().find(|p| p.id != id).unwrap().id;
+    let jpeg = s.export(demo, r#"{"format": "jpeg", "longEdge": 48}"#.into()).unwrap();
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, &jpeg.bytes).unwrap();
+    let undo_before = s.history().undo.clone();
+    s.cloud_original_arrived(id).unwrap();
+    let p = s.photo(id).unwrap();
+    assert_eq!(p.width.max(p.height), 48, "its own size now: {}x{}", p.width, p.height);
+    assert!(!p.edited);
+    assert_eq!(s.history().undo, undo_before, "not an undo step");
+    assert!(s.render_thumbnail(id, 128).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

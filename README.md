@@ -149,7 +149,7 @@ LightCraft for Android is in beta.
 | Save or share: JPG, TIF, AVIF (DNG for raws) or the original; small, full or custom size; quality, naming, sharpening, colour space, metadata, watermark and border | ✅ |
 | Upright and sideways layouts | ✅ |
 | Lens blur | ⬜ (the engine doesn't render it yet) |
-| Save to your own cloud storage | ✅ optional: link LightCraft to [Shutterkeep](docs/shutterkeep.md) (off until you do) · Community 🚫 |
+| Your own cloud storage | ✅ optional: link LightCraft to [Shutterkeep](docs/shutterkeep.md) to see its library's photos and save to it (off until you do) · Community 🚫 |
 
 <sub>✅ works today · 🚧 in progress · ⬜ not started · 🚫 not planned</sub>
 

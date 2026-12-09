@@ -12,11 +12,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.githin.nikontransfer.cloud.Account
 import com.githin.nikontransfer.cloud.CloudException
-import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.FileSource
-import com.githin.nikontransfer.cloud.LinkedLibrary
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.UploadResult
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +48,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.w(TAG, "will retry", e)
             Shutterkeep.report(app, "Waiting to try again: ${e.message}")
             if (runAttemptCount < 8) Result.retry() else Result.failure()
-        } catch (e: Unlinked) {
+        } catch (e: Shutterkeep.Unlinked) {
             stop("Shutterkeep unlinked LightCraft from the library, so saving there stopped. The waiting saves are kept: link LightCraft again with a new code from Shutterkeep (Settings › Linked apps) to send them.")
         } catch (e: CloudException.NeedsUpdate) {
             Shutterkeep.update(app) { it.copy(readOnly = true) }
@@ -74,44 +71,8 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.failure()
     }
 
-    /** Shutterkeep removed LightCraft's link. */
-    private class Unlinked : Exception()
-
-    /** The library's drive, up to date with the link file as Shutterkeep last wrote it. */
-    private fun openSync(): DriveSync {
-        val (vault, code) = Shutterkeep.openVault(app)
-        val device = Shutterkeep.device(app)
-        var sync = DriveSync.open(vault, device, Shutterkeep.stateDir(app), Shutterkeep.providers)
-        val mine = Shutterkeep.currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
-        // its own accounts, and the account the code names in case none of those can be reached
-        val accounts = sync.fleet.accounts.toMutableList()
-        if (accounts.none { it.id == code.account.id }) {
-            runCatching { Shutterkeep.providers(code.account) }.getOrNull()?.let { accounts += Account(code.account.id, it) }
-        }
-        when (val r = LinkedLibrary.refresh(accounts, code.linkId, code.key, mine) { id, e -> Log.i(TAG, "link file on $id: $e") }) {
-            is LinkedLibrary.Refresh.Same -> {}
-            is LinkedLibrary.Refresh.Unlinked -> {
-                Shutterkeep.forgetLink(app)
-                throw Unlinked()
-            }
-            is LinkedLibrary.Refresh.Newer -> {
-                Shutterkeep.replaceLink(app, r.bytes)
-                sync = DriveSync.open(r.vault, device, Shutterkeep.stateDir(app), Shutterkeep.providers)
-            }
-        }
-        Shutterkeep.update(app) { s ->
-            s.copy(
-                accounts = sync.fleet.accounts.map { it.provider.info.label },
-                skipped = sync.skipped.map { (a, why) -> "${a.label}: $why" },
-                readOnly = !sync.writable,
-            )
-        }
-        sync.pull()
-        return sync
-    }
-
     private fun run(outbox: Outbox) {
-        val sync = openSync()
+        val sync = Shutterkeep.openLibrary(app, Shutterkeep.stateDir(app))
         if (!sync.writable) throw CloudException.NeedsUpdate("A newer Shutterkeep changed the library: update LightCraft to save to it.")
         val queue = outbox.pending()
         var saved = 0

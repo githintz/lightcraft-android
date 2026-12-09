@@ -345,7 +345,7 @@ fun LibraryScreen(vm: AppViewModel, snackbar: SnackbarHostState, list: LazyListS
     when (page) {
         "preferences" -> PreferencesPage(vm) { page = null }
         "storage" -> StoragePage(vm) { page = null }
-        "shutterkeep" -> ShutterkeepPage { page = null }
+        "shutterkeep" -> ShutterkeepPage(onRefresh = { vm.refreshShutterkeep(force = true) }) { page = null }
         "about" -> AboutPage(vm) { page = null }
     }
 }
@@ -719,7 +719,7 @@ const val CELL_ASPECT = 125.5f / 121.6f
 @Composable
 private fun PhotoCell(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier) {
     val key = vm.thumbnailKey(photo)
-    val thumb by produceState(vm.thumbnails.peek(key), key) { vm.thumbnail(photo)?.let { value = it } }
+    val thumb by produceState(vm.thumbnails.peek(key), key, vm.previewVersion) { vm.thumbnail(photo)?.let { value = it } }
     val selected = vm.selecting && photo.id in vm.selected
     Box(
         modifier

@@ -29,7 +29,10 @@ import ai.storyteller.lightcraft.engine.DevicePhoto
 import ai.storyteller.lightcraft.engine.Engine
 import ai.storyteller.lightcraft.engine.PhotoFiles
 import ai.storyteller.lightcraft.engine.toImageBitmap
+import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
+import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
+import android.graphics.BitmapFactory
 import android.app.Application
 import android.net.Uri
 import android.os.StatFs
@@ -52,7 +55,9 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -313,8 +318,15 @@ class BitmapCache(bytes: Int) {
 
     suspend fun load(key: String, render: suspend () -> ImageBitmap?): ImageBitmap? = peek(key) ?: render()?.also { cache.put(key, it) }
 
+    fun remove(key: String) {
+        cache.remove(key)
+    }
+
     fun clear() = cache.evictAll()
 }
+
+/** A library photo's original on its way from Shutterkeep: [done] of [total] bytes (total 0: not known yet). */
+data class CloudDownload(val photo: ULong, val name: String, val done: Long, val total: Long)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val lightcraft = app as LightcraftApplication
@@ -594,6 +606,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         sortKey = it.optString("key", "captureDate").takeIf { k -> sortKeys.any { (id, _) -> id == k } } ?: "captureDate"
                     }
                     refreshPhotos()
+                    if (Shutterkeep.linked(getApplication())) {
+                        LibraryWorker.schedule(getApplication())
+                        refreshShutterkeep(force = true)
+                    }
                     runCatching { e.command { presets() to profiles() } }.onSuccess { (pr, pf) ->
                         presets = pr
                         profiles = pf
@@ -652,9 +668,87 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return null
         return thumbnails.load(thumbnailKey(photo)) {
             withContext(e.thumbnails) {
-                runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
+                cloudPreview(photo) ?: runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
             }
         }
+    }
+
+    /** A Shutterkeep photo whose original isn't on the phone: its preview from the library, as the grid shows it. */
+    private fun cloudPreview(photo: PhotoInfo): ImageBitmap? {
+        val app = getApplication<Application>()
+        val r = CloudLibrary.records(app).forPhoto(photo.id.toLong())?.takeIf { !it.local } ?: return null
+        val f = CloudLibrary.previewFile(app, r.entry)
+        return runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull()
+    }
+
+    // ------------------------------------------------------------------ Shutterkeep library
+
+    /** The original being fetched from Shutterkeep before its photo opens (null: none). */
+    var cloudDownload by mutableStateOf<CloudDownload?>(null)
+        private set
+
+    /** Bumped when Shutterkeep previews arrive: grid cells without a picture ask again. */
+    var previewVersion by mutableIntStateOf(0)
+        private set
+    private var cloudJob: Job? = null
+
+    /**
+     * Bring the photos of the library Shutterkeep manages into LightCraft's (new ones listed with
+     * their previews, gone ones taken out): at most every few minutes unless [force]d.
+     */
+    fun refreshShutterkeep(force: Boolean = false) {
+        val e = engine ?: return
+        val app = getApplication<Application>()
+        if (!Shutterkeep.linked(app)) return
+        viewModelScope.launch {
+            CloudLibrary.refresh(app, e, force) {
+                withContext(Dispatchers.Main) {
+                    previewVersion++
+                    refreshPhotos()
+                }
+            }
+        }
+    }
+
+    /** Fetch [p]'s original from Shutterkeep, then [then] with its info as the engine now has it. */
+    private fun downloadThen(e: Engine, p: PhotoInfo, then: (PhotoInfo) -> Unit) {
+        if (cloudJob?.isActive == true) return
+        val app = getApplication<Application>()
+        cloudDownload = CloudDownload(p.id, p.fileName, 0, 0)
+        cloudJob = viewModelScope.launch {
+            var shown = 0L
+            val result = runCatching {
+                CloudLibrary.download(app, e, p.id.toLong()) { done, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - shown >= 150 || done == total) {
+                        shown = now
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (cloudDownload?.photo == p.id) cloudDownload = CloudDownload(p.id, p.fileName, done, total)
+                        }
+                    }
+                }
+            }
+            cloudDownload = null
+            result
+                .onSuccess {
+                    thumbnails.remove(thumbnailKey(p))
+                    refreshPhotos()
+                    then(photoInfo(p.id) ?: p)
+                }
+                .onFailure { if (it !is CancellationException) say("Can't open ${p.fileName}: ${it.message}") }
+        }
+    }
+
+    fun cancelCloudDownload() {
+        cloudJob?.cancel()
+        cloudJob = null
+        cloudDownload = null
+    }
+
+    /** Photos among [ids] whose originals are still in Shutterkeep, not on the phone. */
+    private fun cloudOnly(ids: Collection<ULong>): List<ULong> {
+        val app = getApplication<Application>()
+        return ids.filter { CloudLibrary.cloudOnly(app, it.toLong()) }
     }
 
     fun presetKey(p: PhotoInfo, preset: String) = "preset:${p.id}:${p.settingsHash}:$preset"
@@ -1620,6 +1714,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return
         val ids = selected.toList()
         if (ids.isEmpty() || sharingSelected) return
+        // a photo from Shutterkeep exports from its original: fetched first, one by one
+        cloudOnly(ids).firstOrNull()?.let { id ->
+            val p = photos.firstOrNull { it.id == id } ?: return
+            downloadThen(e, p) { shareSelected() }
+            return
+        }
         sharingSelected = true
         val options = exportChoice.json()
         viewModelScope.launch {
@@ -1809,6 +1909,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
         val e = engine ?: return
+        // a photo from Shutterkeep opens once its original is on the phone
+        if (device == null && CloudLibrary.cloudOnly(getApplication(), p.id.toLong())) {
+            downloadThen(e, p) { openEditor(it) }
+            return
+        }
         val ed = EditorState(p.id, p, device)
         // stepping from photo to photo: same view, same tool and section
         editor?.let {

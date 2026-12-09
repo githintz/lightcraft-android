@@ -1,0 +1,82 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import com.githin.nikontransfer.cloud.MediaItem
+import com.githin.nikontransfer.cloud.MediaKind
+import com.githin.nikontransfer.cloud.MediaSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class CloudPhotosTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private fun item(id: String, name: String, path: String = "Shutterlink/2026/2026-12-08/$name", content: String = "c-$id", source: MediaSource = MediaSource.DRIVE) =
+        MediaItem(id, name, MediaKind.of(name), source, 1000, content, "album", path, null, false, 1)
+
+    private fun record(entry: String, photo: Long, content: String = "c-$entry", local: Boolean = false, removed: Boolean = false) =
+        CloudRecord(entry, photo, content, "x.jpg", local, removed)
+
+    @Test
+    fun `photos and raws show, videos and LightCraft's own exports don't`() {
+        assertTrue(CloudPlanner.shows(item("drive.1", "DSC_0001.NEF")))
+        assertTrue(CloudPlanner.shows(item("drive.2", "IMG_0002.JPG")))
+        assertFalse(CloudPlanner.shows(item("drive.3", "MOV_0003.MP4")))
+        assertFalse(CloudPlanner.shows(item("drive.4", "IMG_0004.jpg", path = "LightCraft/2026/2026-12-08/IMG_0004.jpg")))
+        // desktop LightCraft's originals are photos of the library, whatever their folder
+        assertTrue(CloudPlanner.shows(item("original.5", "IMG_0005.CR3", path = "C:/Photos/LightCraft/IMG_0005.CR3", source = MediaSource.LIBRARY)))
+    }
+
+    @Test
+    fun `new photos are added, known ones left alone`() {
+        val plan = CloudPlanner.plan(listOf(item("drive.1", "a.jpg"), item("drive.2", "b.jpg")), mapOf("drive.1" to record("drive.1", 7)), { true })
+        assertEquals(listOf("drive.2"), plan.add.map { it.id })
+        assertTrue(plan.drop.isEmpty() && plan.detach.isEmpty() && plan.forget.isEmpty())
+    }
+
+    @Test
+    fun `a photo gone from the library leaves LightCraft unless it was opened here`() {
+        val records = mapOf("drive.1" to record("drive.1", 7), "drive.2" to record("drive.2", 8, local = true))
+        val plan = CloudPlanner.plan(emptyList(), records, { true })
+        assertEquals(listOf(7L), plan.drop.map { it.photo })
+        assertEquals(listOf(8L), plan.detach.map { it.photo })
+        assertTrue(plan.add.isEmpty())
+    }
+
+    @Test
+    fun `a photo deleted in LightCraft is remembered and never added again`() {
+        val first = CloudPlanner.plan(listOf(item("drive.1", "a.jpg")), mapOf("drive.1" to record("drive.1", 7)), { it != 7L })
+        assertEquals(listOf(7L), first.forget.map { it.photo })
+        assertTrue(first.add.isEmpty())
+        val later = CloudPlanner.plan(listOf(item("drive.1", "a.jpg")), mapOf("drive.1" to record("drive.1", 7, removed = true)), { false })
+        assertEquals(CloudPlan(), later)
+    }
+
+    @Test
+    fun `a file replaced in the library comes in again unless it was opened here`() {
+        val items = listOf(item("drive.1", "a.jpg", content = "new"), item("drive.2", "b.jpg", content = "new"))
+        val records = mapOf("drive.1" to record("drive.1", 7, content = "old"), "drive.2" to record("drive.2", 8, content = "old", local = true))
+        val plan = CloudPlanner.plan(items, records, { true })
+        assertEquals(listOf(7L), plan.drop.map { it.photo })
+        assertEquals(listOf("drive.1"), plan.add.map { it.id })
+    }
+
+    @Test
+    fun `the records are kept across a restart`() {
+        val file = File(temp.root, "photos.json")
+        val a = CloudRecords(file)
+        a.put(listOf(record("drive.1", 7), record("drive.2", 8, local = true)))
+        a.put(listOf(record("drive.1", 7, removed = true)))
+        val b = CloudRecords(file)
+        assertEquals(setOf("drive.1", "drive.2"), b.all().keys)
+        assertTrue(b.all().getValue("drive.1").removed)
+        assertNull("a removed photo isn't followed", b.forPhoto(7))
+        assertTrue(b.forPhoto(8)!!.local)
+        b.remove(listOf("drive.2"))
+        assertEquals(setOf("drive.1"), CloudRecords(file).all().keys)
+    }
+}

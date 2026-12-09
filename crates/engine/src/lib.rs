@@ -680,6 +680,16 @@ impl Session {
         Ok(())
     }
 
+    /// Apply `op` and save it without an undo step: housekeeping the user doesn't take back, such
+    /// as photos a phone adds from the user's cloud storage. What the session cached of the photos
+    /// it replaces is dropped, as for a commit.
+    pub fn apply_unrecorded(&mut self, op: Op) -> Result<()> {
+        let fwd = op.clone();
+        self.apply_through(op, Catalog::apply_new)?;
+        self.pending_log.push(fwd);
+        self.persist()
+    }
+
     /// [`Catalog::apply`] for what brings back what was (an undo or a redo).
     fn apply_catalog(&mut self, op: Op) -> Result<Op> {
         self.apply_through(op, Catalog::apply)
