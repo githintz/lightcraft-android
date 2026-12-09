@@ -36,7 +36,10 @@ dump() { # the screen, after waiting out an "isn't responding" dialog of the emu
     grep -qE "isn(&apos;|'|’)t responding" "$OUT/ui.xml" 2>/dev/null || return 0
     local b; b=$(bounds_in "Wait" "$OUT/ui.xml")
     [ -n "$b" ] || return 0
-    echo "(an app isn't responding: tap Wait)" >&2; adb shell input tap $b; sleep 3; raw_dump
+    local who; who=$(grep -o 'text="[^"]*responding[^"]*"' "$OUT/ui.xml" | head -1)
+    echo "(${who:-an app is not responding}: tap Wait)" >&2
+    case "$who" in *LightCraft*) touch "$OUT/lightcraft-anr" ;; esac
+    adb shell input tap $b; sleep 3; raw_dump
   done
 }
 
@@ -125,5 +128,7 @@ if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
   grep -A 30 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60
   FAIL=1
 fi
+grep -E "ANR in|Input dispatching timed out" "$OUT/logcat.txt" | head -5
+[ -f "$OUT/lightcraft-anr" ] && { echo "FAIL: LightCraft wasn't responding"; FAIL=1; }
 [ "$FAIL" = 0 ] && echo "SMOKE TEST PASSED"
 exit $FAIL
