@@ -12,9 +12,17 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   appears in LightCraft's library, with the ones Shutterlink sends from the camera. That includes
   every folder except `LightCraft/`, where LightCraft's own saves go. The grid shows each one's
   preview. Only that preview is fetched until you open the photo.
-- **Opening a library photo** downloads its original, checked against the library's content id,
-  and then it opens to edit as usual. Only the photos you open are downloaded. They stay on the
-  phone in `LightCraft Library/Shutterkeep/`.
+- **Opening a library photo** is immediate. You edit it from its preview: first the grid's, then
+  within a few seconds the largest preview the file embeds (a raw's full-size camera JPEG, read
+  without the raw data). Meanwhile the original downloads, checked against the library's content
+  id. A ring in the editor's top bar shows how far it is. Your edits move to the original when you
+  zoom in, tap **Preview** to switch to **Full quality**, or export the photo; until then the
+  preview is what you see. Only the photos you open are downloaded. They stay on the phone in
+  `LightCraft Library/Shutterkeep/`. Leaving a photo before its download finishes stops it; it
+  starts again next time you open the photo.
+- **What the preview changes.** It is the camera's rendering, so the photo may look a little
+  different once the original is used. Edits are kept as they are. A white balance set on the
+  preview becomes the Kelvin value that looks the same on the raw.
 - **New photos arrive by themselves.** LightCraft checks the library when it opens and comes back
   to the front (at most every ten minutes), and Menu › Shutterkeep › Refresh checks now. A
   background job fetches the previews of new photos every few hours, even with LightCraft closed.
