@@ -152,6 +152,15 @@ android {
     }
 
     signingConfigs {
+        // A fixed, committed debug key (the standard "android" passwords, not a secret), so every
+        // CI dev build is signed the same way and installs over the one before. Release keys are
+        // never committed.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = file(releaseKeystore)
@@ -165,6 +174,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = true

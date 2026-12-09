@@ -115,7 +115,8 @@ jobs:
           LightCraft for Android development build ${VERSION} from commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}). Not a release.
 
           **Install on your phone:** tap \`${apk}\` below, open it, and allow installs from your browser if Android asks.
-          It installs next to a released LightCraft (as "LightCraft" with its own library), signed with a debug key.
+          It installs next to a released LightCraft (as "LightCraft" with its own library), signed with the repository's fixed debug key,
+          so it updates any development build from dev-7 on. An older one (dev-6 or before) has to be uninstalled first.
           NOTES
           gh release create "dev-${{ github.run_number }}" "$apk" \
             --repo "$GITHUB_REPOSITORY" \
