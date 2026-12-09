@@ -37,6 +37,7 @@ import android.graphics.BitmapFactory
 import android.app.Application
 import android.net.Uri
 import android.os.StatFs
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -283,6 +285,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     var history by mutableStateOf(EditHistory(null, null))
     var exporting by mutableStateOf(false)
     var rendering by mutableStateOf(false)
+
+    /** A Shutterkeep photo edited from its preview while its original downloads (null: the original is here). */
+    var cloud by mutableStateOf<CloudOriginal?>(null)
     internal var viewport = IntSize.Zero
     internal var zoom = 1f
 
@@ -329,6 +334,26 @@ class BitmapCache(bytes: Int) {
 
 /** A library photo's original on its way from Shutterkeep: [done] of [total] bytes (total 0: not known yet). */
 data class CloudDownload(val photo: ULong, val name: String, val done: Long, val total: Long)
+
+/**
+ * The original of a Shutterkeep photo open in the editor, downloading while the photo is edited
+ * from its preview: [done] of [total] bytes (total 0: not known yet), [ready] once it is all
+ * here. The edits move to the original when the view zooms in or [full] quality is asked for.
+ */
+@Stable
+class CloudOriginal {
+    var done by mutableStateOf(0L)
+    var total by mutableStateOf(0L)
+    var ready by mutableStateOf(false)
+    var failed by mutableStateOf<String?>(null)
+
+    /** Full quality is asked for (the switch, a zoom, an export): the original is used as soon as it is here. */
+    var full by mutableStateOf(false)
+    internal var job: Job? = null
+    internal val installing = kotlinx.coroutines.sync.Mutex()
+
+    val fraction: Float? get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val lightcraft = app as LightcraftApplication
@@ -670,7 +695,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return null
         return thumbnails.load(thumbnailKey(photo)) {
             withContext(e.thumbnails) {
-                cloudPreview(photo) ?: runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
+                val render = { runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull() }
+                // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
+                if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render()
             }
         }
     }
@@ -777,6 +804,116 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cloudJob?.cancel()
         cloudJob = null
         cloudDownload = null
+    }
+
+    /**
+     * [ed]'s photo is edited from its preview: fetch the largest preview its file embeds (a few
+     * seconds), then its original (the progress ring), used once it is here and full quality is
+     * asked for.
+     */
+    private fun startCloud(e: Engine, ed: EditorState) {
+        val app = getApplication<Application>()
+        val id = ed.photoId.toLong()
+        val c = CloudOriginal()
+        ed.cloud = c
+        c.job = viewModelScope.launch {
+            val larger = runCatching { CloudLibrary.largeProxy(app, e, id) }
+                .onFailure { if (it !is CancellationException) Log.w(TAG, "no larger preview of ${ed.info.fileName}", it) }
+                .getOrDefault(false)
+            if (larger && editor === ed && ed.cloud === c) {
+                photoInfo(ed.photoId)?.let { ed.info = it }
+                requestView()
+                requestDetail()
+            }
+            var shown = 0L
+            runCatching {
+                CloudLibrary.fetch(app, e, id) { done, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - shown >= 150 || done == total) {
+                        shown = now
+                        viewModelScope.launch(Dispatchers.Main) {
+                            c.done = done
+                            c.total = total
+                        }
+                    }
+                }
+            }
+                .onSuccess {
+                    c.ready = true
+                    c.done = c.total
+                    if (c.full && editor === ed) viewModelScope.launch { runCatching { installOriginal(e, ed) } }
+                }
+                .onFailure { if (it !is CancellationException) c.failed = it.message ?: "download failed" }
+        }
+    }
+
+    /**
+     * The switch between [ed]'s preview and full quality (its original: downloaded, then read once,
+     * a moment for a large raw). Off again before the original is here keeps the preview.
+     */
+    fun setFullQuality(on: Boolean) {
+        val ed = editor ?: return
+        val c = ed.cloud ?: return
+        val e = engine ?: return
+        c.full = on
+        if (!on) return
+        if (c.failed != null && c.job?.isActive != true) {
+            // try the download again
+            ed.cloud = null
+            startCloud(e, ed)
+            ed.cloud?.full = true
+            return
+        }
+        if (c.ready) viewModelScope.launch { runCatching { installOriginal(e, ed) }.onFailure { say("Can't read ${ed.info.fileName}: ${it.message}") } }
+    }
+
+    /** [ed]'s downloaded original takes its preview's place: the view shows the original with the same edits. */
+    private suspend fun installOriginal(e: Engine, ed: EditorState) {
+        val c = ed.cloud ?: return
+        c.installing.withLock {
+            if (ed.cloud !== c) return
+            CloudLibrary.install(getApplication(), e, ed.photoId.toLong())
+            ed.cloud = null
+            val snap = runCatching { e.command { snapshot(ed.photoId) } }.getOrNull()
+            if (editor === ed) {
+                snap?.let { ed.update(it) }
+                ed.detail = null
+                requestView()
+                requestDetail()
+            }
+            refreshPhotos()
+        }
+    }
+
+    /** Before an export of [ed]'s photo: its original, waited for (the ring shows how far it is). */
+    private suspend fun awaitOriginal(e: Engine, ed: EditorState) {
+        val c = ed.cloud ?: return
+        c.full = true
+        if (!c.ready && c.job?.isActive != true) {
+            setFullQuality(true)
+        }
+        (ed.cloud ?: return).job?.join()
+        val now = ed.cloud ?: return
+        if (!now.ready) throw IllegalStateException(now.failed ?: "the original isn't downloaded")
+        installOriginal(e, ed)
+    }
+
+    /**
+     * The editor leaves [ed]'s photo: an original already downloaded is used from now on (in the
+     * background); one still downloading is let go, to start again when the photo is opened again.
+     */
+    private fun leaveCloud(e: Engine, ed: EditorState) {
+        val c = ed.cloud ?: return
+        if (c.ready) {
+            viewModelScope.launch {
+                runCatching { installOriginal(e, ed) }
+                thumbnails.remove(thumbnailKey(ed.info))
+                refreshPhotos()
+            }
+        } else {
+            c.job?.cancel()
+            ed.cloud = null
+        }
     }
 
     /** Photos among [ids] whose originals are still in Shutterkeep, not on the phone. */
@@ -1943,14 +2080,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
         val e = engine ?: return
-        // a photo from Shutterkeep opens once its original is on the phone
+        // a photo from Shutterkeep opens at once from its preview; its original downloads meanwhile
         if (device == null && CloudLibrary.cloudOnly(getApplication(), p.id.toLong())) {
-            downloadThen(e, p) { openEditor(it) }
+            val app = getApplication<Application>()
+            viewModelScope.launch {
+                val ok = runCatching { CloudLibrary.quickProxy(app, e, p.id.toLong()) }
+                    .onFailure { Log.w(TAG, "no preview to edit ${p.fileName} from", it) }
+                    .getOrDefault(false)
+                // no preview at all: only the original will do
+                if (!ok) downloadThen(e, p) { openEditor(it) } else openEditorNow(e, photoInfo(p.id) ?: p, null, cloud = true)
+            }
             return
         }
+        openEditorNow(e, p, device, cloud = false)
+    }
+
+    private fun openEditorNow(e: Engine, p: PhotoInfo, device: DeviceOrigin?, cloud: Boolean) {
         val ed = EditorState(p.id, p, device)
         // stepping from photo to photo: same view, same tool and section
         editor?.let {
+            leaveCloud(e, it)
             if (it.photoId != p.id) viewModelScope.launch { discardUntouched(it) }
             ed.viewport = it.viewport
             ed.tool = it.tool.takeIf { t -> t != MainTool.CROP }
@@ -1963,6 +2112,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ed.image = thumbnails.peek(thumbnailKey(p)) // a stand-in until the view is rendered
         editor = ed
         watchEdits(ed)
+        if (cloud) startCloud(e, ed)
         // what the desktop loupe shows meanwhile: the last view render, a raw's embedded JPEG or a thumbnail
         viewModelScope.launch {
             val metrics = getApplication<Application>().resources.displayMetrics
@@ -2020,6 +2170,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return
         editor = null
         val e = engine ?: return
+        leaveCloud(e, ed)
         viewModelScope.launch {
             runCatching {
                 e.command {
@@ -2051,6 +2202,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return
         ed.zoom = zoom.coerceAtLeast(1f)
         ed.pan = pan
+        // zoomed in on a photo edited from its preview: the original, as soon as it is here
+        ed.cloud?.takeIf { ed.zoom > 1.01f && !it.full }?.let { setFullQuality(true) }
         requestDetail()
     }
 
@@ -3631,6 +3784,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val options = choice.json()
         viewModelScope.launch {
             val result = runCatching {
+                awaitOriginal(e, ed)
                 withContext(Dispatchers.IO) {
                     val file = e.session.export(ed.photoId, options)
                     val app = getApplication<Application>()
@@ -3666,6 +3820,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val options = choice.json()
         viewModelScope.launch {
             val result = runCatching {
+                awaitOriginal(e, ed)
                 withContext(Dispatchers.IO) {
                     val file = e.session.export(ed.photoId, options)
                     Shutterkeep.save(getApplication(), file.fileName, file.bytes)
@@ -3691,5 +3846,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Long edge of preset and profile previews. */
         const val LOOK_EDGE = 256
+
+        private const val TAG = "LightCraft"
     }
 }

@@ -20,6 +20,8 @@ lightcraft-engine = { workspace = true }
 lightcraft-geom = { workspace = true }
 # the point curves' spline, for the Curve tool to draw them as the engine applies them
 lightcraft-color = { workspace = true }
+# a cloud photo's embedded preview, read for the smart preview it is edited from until its original arrives
+lightcraft-codecs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

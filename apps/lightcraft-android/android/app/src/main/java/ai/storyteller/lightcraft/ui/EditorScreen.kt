@@ -644,6 +644,47 @@ private fun EditorTopBar(vm: AppViewModel, ed: EditorState, onCreatePreset: () -
     }
 }
 
+/**
+ * A photo from Shutterkeep, edited from its preview while its original downloads: a ring for how far
+ * the download is, and the switch between the preview ("Preview", quick) and the original ("Full
+ * quality", used as soon as it is here). Never in the way: the photo stays editable meanwhile.
+ */
+@Composable
+private fun CloudQuality(vm: AppViewModel, c: CloudOriginal) {
+    val failed = c.failed != null
+    val label = when {
+        failed -> "Retry"
+        c.full -> "Full quality"
+        else -> "Preview"
+    }
+    val percent = c.fraction?.let { "${(it * 100).roundToInt()} %" } ?: "starting"
+    val state = when {
+        failed -> "Original not downloaded: ${c.failed}"
+        c.ready -> "Original downloaded"
+        else -> "Downloading original, $percent"
+    }
+    Row(
+        Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (c.full && !failed) Lc.pill else Color.Transparent)
+            .clickable(role = Role.Switch) { vm.setFullQuality(!c.full || failed) }
+            .semantics { contentDescription = "$label. $state" }
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val f = c.fraction
+        when {
+            failed -> {}
+            c.ready -> CircularProgressIndicator(progress = { 1f }, modifier = Modifier.size(18.dp), color = Lc.barIcon, strokeWidth = 2.dp)
+            f == null -> CircularProgressIndicator(Modifier.size(18.dp), color = Lc.barIcon, strokeWidth = 2.dp)
+            else -> CircularProgressIndicator(progress = { f }, modifier = Modifier.size(18.dp), color = Lc.barIcon, strokeWidth = 2.dp, trackColor = Lc.barIcon.copy(alpha = 0.25f))
+        }
+        if (!failed) Spacer(Modifier.width(6.dp))
+        Text(label, color = Lc.barIcon, fontFamily = Inter, fontSize = 13.sp, maxLines = 1)
+    }
+}
+
 /** The reference's pill: 16 sp white on its grey at 95 %, 25 dp corners (a moving slider's value, Before). */
 @Composable
 fun Pill(text: String, modifier: Modifier = Modifier) {
@@ -715,6 +756,11 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
             }
             BarButton(MdIcon.ArrowBack, "Back", size = 40.dp, tint = Lc.barIcon, onClick = vm::closeEditor)
             Spacer(Modifier.weight(1f))
+            // a photo from Shutterkeep edited from its preview: its original's download, and the switch to it
+            ed.cloud?.let {
+                CloudQuality(vm, it)
+                Spacer(Modifier.width(3.9.dp))
+            }
             // there once there's a step to take back, or edits to reset (a photo edited on an earlier visit)
             if (ed.history.undo != null || ed.history.redo != null || ed.info.edited) {
                 UndoButton(vm, ed)

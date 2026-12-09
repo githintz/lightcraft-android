@@ -122,9 +122,17 @@ class LibraryPhotosTest {
         assertNotNull(listed)
         assertEquals(1.5, listed!!.aspect, 0.01)
 
-        // opened: the original arrives, the same bytes, and the engine reads and renders it
-        CloudLibrary.download(context, engine, r.photo)
+        // opened: at once from its preview, edited there while the original downloads
+        assertTrue("edited from its preview", CloudLibrary.quickProxy(context, engine, r.photo))
+        assertTrue(engine.command { renderThumbnail(r.photo.toULong(), 128u) }.width > 0u)
+        engine.command { execute("photo.rate", """{"ids":[${r.photo}],"rating":4}""") }
+        CloudLibrary.fetch(context, engine, r.photo)
+        assertTrue("downloaded, not used yet", CloudLibrary.fetched(context, engine, r.photo))
+        assertTrue(CloudLibrary.cloudOnly(context, r.photo))
+        // full quality: the original arrives, the same bytes, and the engine reads and renders it
+        CloudLibrary.install(context, engine, r.photo)
         assertFalse(CloudLibrary.cloudOnly(context, r.photo))
+        assertEquals("the edit made on the preview stays", 4.toUByte(), engine.command { photo(r.photo.toULong()) }!!.rating)
         val original = CloudLibrary.originalFile(engine.libraryDir!!, r.entry, r.name)
         assertTrue("the same bytes", original.readBytes().contentEquals(shot))
         val read = engine.command { photo(r.photo.toULong()) }!!

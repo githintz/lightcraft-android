@@ -48,6 +48,24 @@ impl From<EngineError> for MobileError {
     }
 }
 
+/// The white balance of settings `d`, written on the relative scale of a rendered picture (a cloud
+/// photo's preview: 6500 K / 0 is as shot), as the Kelvin and tint that render the same on a source
+/// edited in Kelvin (`info`, the original's); `None` when there is nothing to carry over (as shot, a
+/// value already in Kelvin, a source still edited on the relative scale).
+fn kelvin_from_preview(d: &lightcraft_engine::develop::DevelopSettings, info: &lightcraft_engine::pipeline::SourceInfo) -> Option<lightcraft_engine::develop::DevelopSettings> {
+    use lightcraft_engine::develop::WbScale;
+    if !info.raw || info.relative_wb || d.wb.scale != WbScale::Legacy || d.wb.mode == WbMode::AsShot {
+        return None;
+    }
+    let (temp, tint) = lightcraft_engine::pipeline::local::legacy_to_kelvin(d.wb.temp, d.wb.tint, (info.as_shot_temp, info.as_shot_tint));
+    let mut d = d.clone();
+    d.wb.temp = temp;
+    d.wb.tint = tint;
+    d.wb.mode = WbMode::Custom;
+    d.wb.scale = WbScale::Kelvin;
+    Some(d)
+}
+
 /// A command of the engine's registry (the menus of a frontend are built from these).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CommandEntry {
@@ -516,6 +534,14 @@ impl MobileSession {
         if before { stages.before.clone() } else { stages.after.clone() }
     }
 
+    /// Let go of the editor's cached render stages when they are photo `photo`'s (its source changed).
+    fn release_stages_of(&self, photo: PhotoId) {
+        let mut v = self.view_stages.lock().unwrap_or_else(PoisonError::into_inner);
+        if v.as_ref().is_some_and(|s| s.photo == photo) {
+            *v = None;
+        }
+    }
+
     fn floor(&self) -> MutexGuard<'_, Option<usize>> {
         self.edit_floor.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -982,10 +1008,69 @@ impl MobileSession {
         Ok(ids)
     }
 
+    /// Let photo `id`, whose original isn't on the phone yet, be opened and edited at once: `jpeg`, a
+    /// preview of it (the largest its file embeds), becomes its smart preview, which the engine renders
+    /// while the original is missing, as for any offline original. `orientation` (EXIF 1–8) is the
+    /// file's, for a preview that has none of its own (a raw's). A rendered picture: its white balance
+    /// is edited on the relative scale until the original arrives ([`Self::cloud_original_arrived`]).
+    /// Replaces an earlier one; the photo's renders are made again.
+    pub fn cloud_preview(&self, id: u64, jpeg: Vec<u8>, orientation: u16) -> Result<(), MobileError> {
+        let path = {
+            let s = self.lock();
+            let dir = s.media.smart_dir.clone().ok_or_else(|| MobileError::Library("smart previews need a library on disk".into()))?;
+            let p = s.catalog.photo(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+            lightcraft_engine::smart::sharded_file_path(&dir, p)
+        };
+        // (decoded and encoded outside the lock: a large camera preview takes a moment)
+        let edge = lightcraft_engine::SourceLevel::Preview.max_edge();
+        let (img, _) = lightcraft_engine::files::load_bytes(&jpeg, edge).map_err(MobileError::Render)?;
+        let own = lightcraft_codecs::read_header(&jpeg).map(|h| h.orientation).unwrap_or(1);
+        let img = if own > 1 { img } else { img.into_oriented(lightcraft_geom::Orientation::from_exif(orientation)) };
+        let bytes = lightcraft_engine::smart::encode(&img, Some(&lightcraft_engine::pipeline::SourceInfo::default())).map_err(MobileError::Render)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| MobileError::Library(format!("{}: {e}", parent.display())))?;
+        }
+        lightcraft_engine::catalog::safe_file::write_atomic(&path, &bytes).map_err(|e| MobileError::Library(format!("{}: {e}", path.display())))?;
+        let mut s = self.lock();
+        // the photo's size was its grid preview's: the larger preview's lets the view zoom as far as it has pixels
+        // (the content key, which names the smart preview, is the path and file size: unchanged)
+        if let Some(p) = s.catalog.photo(PhotoId(id)).filter(|p| p.content_hash.is_none() && img.width.max(img.height) as u32 > p.width.max(p.height)).cloned() {
+            s.apply_unrecorded(catalog::Op::SetContent {
+                id: PhotoId(id),
+                width: img.width as u32,
+                height: img.height as u32,
+                file_size: p.file_size,
+                content_hash: None,
+                preview_only: p.preview_only.clone(),
+                preview_checked: p.preview_checked.clone(),
+            })?;
+        }
+        s.media.forget(PhotoId(id));
+        drop(s);
+        self.release_stages_of(PhotoId(id));
+        Ok(())
+    }
+
     /// Photo `id`'s original has been downloaded to its place: the engine reads it (its own size,
     /// camera, lens and white balance replace what was known from its preview), and a photo still
-    /// untouched gets the settings an import of this file would have given it. Not an undo step.
+    /// untouched gets the settings an import of this file would have given it. A white balance set
+    /// on its preview ([`Self::cloud_preview`], the relative scale) becomes the Kelvin and tint that
+    /// look the same on a raw edited in Kelvin. The preview's smart preview is removed. Not an undo
+    /// step.
     pub fn cloud_original_arrived(&self, id: u64) -> Result<(), MobileError> {
+        let proxy = {
+            let s = self.lock();
+            match (&s.media.smart_dir, s.catalog.photo(PhotoId(id))) {
+                (Some(dir), Some(p)) => Some(lightcraft_engine::smart::sharded_file_path(dir, p)),
+                _ => None,
+            }
+        };
+        if let Some(proxy) = proxy {
+            // gone before the reload, so nothing renders the preview for the original from here on
+            let _ = std::fs::remove_file(&proxy);
+            self.lock().media.forget(PhotoId(id));
+            self.release_stages_of(PhotoId(id));
+        }
         let before = self.lock().undo.len();
         self.run("photo.reload", json!({"ids": [id]}))?;
         let mut s = self.lock();
@@ -1000,6 +1085,8 @@ impl MobileSession {
             if fresh.develop != p.develop {
                 s.apply_unrecorded(catalog::Op::SetDevelop { id: PhotoId(id), settings: fresh.develop.clone(), label: "Import".into(), edited: p.edited.clone() })?;
             }
+        } else if let Some(d) = kelvin_from_preview(&p.develop, &lightcraft_engine::media::source_info(&p)) {
+            s.apply_unrecorded(catalog::Op::SetDevelop { id: PhotoId(id), settings: d.into(), label: "White Balance".into(), edited: p.edited.clone() })?;
         }
         Ok(())
     }

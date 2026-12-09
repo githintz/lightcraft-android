@@ -181,7 +181,10 @@ object CloudLibrary {
                 engine.command { deletePermanently(plan.drop.map { it.photo.toULong() }) }
                 records.remove(plan.drop.map { it.entry })
                 EditSync.forget(app, plan.drop.map { it.entry })
-                plan.drop.forEach { previewFile(app, it.entry).delete() }
+                plan.drop.forEach {
+                    previewFile(app, it.entry).delete()
+                    largeMark(app, it.entry).delete()
+                }
             }
             records.remove(plan.detach.map { it.entry })
             EditSync.forget(app, plan.detach.map { it.entry })
@@ -190,6 +193,7 @@ object CloudLibrary {
                 EditSync.forget(app, plan.forget.map { it.entry })
                 plan.forget.forEach {
                     previewFile(app, it.entry).delete()
+                    largeMark(app, it.entry).delete()
                     File(File(libraryDir, "Shutterkeep"), it.entry).deleteRecursively()
                 }
             }
@@ -341,41 +345,127 @@ object CloudLibrary {
     /** A capture time as MediaInspector gives it (camera local time read as UTC) → ISO 8601 local time. */
     fun iso(ms: Long): String = LocalDateTime.ofEpochSecond(Math.floorDiv(ms, 1000L), 0, ZoneOffset.UTC).format(isoFormat)
 
+    /** Marks photo [entry]'s smart preview as made from the largest preview its file embeds. */
+    private fun largeMark(context: Context, entry: String) = File(previewDir(context), key(entry) + ".large")
+
     /**
-     * Download photo [photo]'s original into its place in LightCraft's library, checked against its
-     * content id, and have the engine read it. [onProgress] gets bytes done and the total.
+     * Let photo [photo], whose original isn't on the phone, open and be edited at once: its grid
+     * preview becomes the smart preview the engine renders from, unless a larger one already is.
+     * False when there is no preview to edit from.
      */
-    suspend fun download(context: Context, engine: Engine, photo: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
+    suspend fun quickProxy(context: Context, engine: Engine, photo: Long): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
+        if (largeMark(app, r.entry).isFile) return@withContext true
+        val f = previewFile(app, r.entry).takeIf { it.isFile } ?: return@withContext false
+        // (kept upright when it was fetched)
+        engine.command { cloudPreview(photo.toULong(), f.readBytes(), 1u) }
+        true
+    }
+
+    /**
+     * Read the largest preview photo [photo]'s file embeds (a few ranged reads: a camera's
+     * full-size JPEG, not the raw data) and make it the photo's smart preview. False when the file
+     * embeds none larger than the grid's.
+     */
+    suspend fun largeProxy(context: Context, engine: Engine, photo: Long): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
+        if (largeMark(app, r.entry).isFile) return@withContext false
+        val sync = library(app, fresh = false)
+        val entry = sync.manifest.get(r.entry) ?: return@withContext false
+        val (_, reader) = sync.fleet.reader(entry)
+        val info = MediaInspector.inspect(reader, r.name)
+        val big = info.largest()?.takeIf { it.length >= LARGE_MIN } ?: return@withContext false
+        val jpeg = MediaInspector.readJpeg(reader, big) ?: return@withContext false
+        if (records(app).forPhoto(photo)?.local != false) return@withContext false
+        engine.command { cloudPreview(photo.toULong(), jpeg, info.orientation.toUShort()) }
+        largeMark(app, r.entry).writeText("")
+        true
+    }
+
+    /** An embedded preview at least this big (bytes) is worth more than the grid's 512 px one. */
+    private const val LARGE_MIN = 150 * 1024
+
+    private val fetching = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private fun staged(target: File) = File(target.parentFile, target.name + ".download")
+
+    /** Photo [photo]'s original is downloaded and waiting to be read ([install]). */
+    fun fetched(context: Context, engine: Engine, photo: Long): Boolean {
+        val dir = engine.libraryDir ?: return false
+        val r = records(context.applicationContext).forPhoto(photo)?.takeIf { !it.local } ?: return false
+        return staged(originalFile(dir, r.entry, r.name)).isFile
+    }
+
+    /**
+     * Download photo [photo]'s original next to its place in LightCraft's library, checked against
+     * its content id; the engine goes on rendering its preview until [install]. [onProgress] gets
+     * bytes done and the total. Nothing to do when it is there already.
+     */
+    suspend fun fetch(context: Context, engine: Engine, photo: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }) = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val dir = engine.libraryDir ?: throw IllegalStateException("LightCraft's library isn't open")
         val r = records(app).forPhoto(photo) ?: throw IllegalStateException("not a photo from Shutterkeep")
         if (r.local) return@withContext
-        val sync = try {
-            library(app, fresh = false)
-        } catch (e: Shutterkeep.Unlinked) {
-            throw IllegalStateException("Shutterkeep unlinked LightCraft from the library: link again to open this photo")
-        } catch (e: IllegalStateException) {
-            throw IllegalStateException("Link LightCraft to Shutterkeep again to open this photo")
-        }
-        val target = originalFile(dir, r.entry, r.name)
-        target.parentFile?.mkdirs()
-        val part = File(target.parentFile, target.name + ".part")
-        val job = coroutineContext[Job]
-        try {
-            sync.download(r.entry, part) { done, total ->
-                if (job?.isActive == false) throw CancellationException("download cancelled")
-                onProgress(done, total)
+        fetching.getOrPut(r.entry) { Mutex() }.withLock {
+            val target = originalFile(dir, r.entry, r.name)
+            val ready = staged(target)
+            if (ready.isFile || records(app).forPhoto(photo)?.local == true) return@withLock
+            val sync = try {
+                library(app, fresh = false)
+            } catch (e: Shutterkeep.Unlinked) {
+                throw IllegalStateException("Shutterkeep unlinked LightCraft from the library: link again to open this photo")
+            } catch (e: IllegalStateException) {
+                throw IllegalStateException("Link LightCraft to Shutterkeep again to open this photo")
             }
-        } catch (e: Throwable) {
-            part.delete()
-            throw e
+            target.parentFile?.mkdirs()
+            val part = File(target.parentFile, target.name + ".part")
+            val job = coroutineContext[Job]
+            try {
+                sync.download(r.entry, part) { done, total ->
+                    if (job?.isActive == false) throw CancellationException("download cancelled")
+                    onProgress(done, total)
+                }
+            } catch (e: Throwable) {
+                part.delete()
+                throw e
+            }
+            if (!part.renameTo(ready)) {
+                part.delete()
+                throw java.io.IOException("can't write ${target.name}")
+            }
         }
-        if (!part.renameTo(target)) {
-            target.delete()
-            if (!part.renameTo(target)) throw java.io.IOException("can't write ${target.name}")
+    }
+
+    /**
+     * Put photo [photo]'s downloaded original ([fetch]) in its place and have the engine read it:
+     * from here on its edits apply to the original, not its preview.
+     */
+    suspend fun install(context: Context, engine: Engine, photo: Long) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val dir = engine.libraryDir ?: throw IllegalStateException("LightCraft's library isn't open")
+        val r = records(app).forPhoto(photo) ?: throw IllegalStateException("not a photo from Shutterkeep")
+        if (r.local) return@withContext
+        fetching.getOrPut(r.entry) { Mutex() }.withLock {
+            if (records(app).forPhoto(photo)?.local == true) return@withLock
+            val target = originalFile(dir, r.entry, r.name)
+            val ready = staged(target)
+            if (!ready.isFile) throw IllegalStateException("${r.name} isn't downloaded yet")
+            if (!ready.renameTo(target)) {
+                target.delete()
+                if (!ready.renameTo(target)) throw java.io.IOException("can't write ${target.name}")
+            }
+            engine.command { cloudOriginalArrived(photo.toULong()) }
+            records(app).put(listOf(r.copy(local = true)))
+            largeMark(app, r.entry).delete()
+            counts(app)
         }
-        engine.command { cloudOriginalArrived(photo.toULong()) }
-        records(app).put(listOf(r.copy(local = true)))
-        counts(app)
+    }
+
+    /** [fetch] and [install] photo [photo]'s original. */
+    suspend fun download(context: Context, engine: Engine, photo: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        fetch(context, engine, photo, onProgress)
+        install(context, engine, photo)
     }
 }

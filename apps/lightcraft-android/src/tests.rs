@@ -698,6 +698,89 @@ fn a_cloud_photo_is_listed_first_and_read_when_its_original_arrives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A cloud photo opens before its original arrives: its preview becomes a smart preview the
+/// engine renders and edits from; when the original arrives, the edit stays and the original is
+/// rendered, with the preview's smart preview gone.
+#[test]
+fn a_cloud_photo_is_edited_from_its_preview_until_its_original_arrives() {
+    let dir = temp_dir("cloud-preview");
+    let lib = dir.join("library").to_string_lossy().to_string();
+    let place = dir.join("library").join("Shutterkeep").join("drive.00000000000000bb").join("IMG_0043.JPG");
+    let s = MobileSession::open(lib, true).unwrap();
+    let demo = s.photos()[0].id;
+    let preview = s.export(demo, r#"{"format": "jpeg", "longEdge": 64}"#.into()).unwrap();
+    let id = s
+        .add_cloud_photos(vec![CloudPhoto {
+            path: place.to_string_lossy().to_string(),
+            file_name: "IMG_0043.JPG".into(),
+            raw: false,
+            width: preview.width / 2,
+            height: preview.height / 2,
+            captured: None,
+            file_size: 4321,
+        }])
+        .unwrap()[0];
+    assert!(s.render_thumbnail(id, 64).is_err(), "nothing to render yet");
+    s.cloud_preview(id, preview.bytes.clone(), 1).unwrap();
+    let proxy = {
+        let g = s.lock();
+        let p = g.catalog.photo(PhotoId(id)).unwrap().clone();
+        lightcraft_engine::smart::sharded_file_path(g.media.smart_dir.as_ref().unwrap(), &p)
+    };
+    assert!(proxy.is_file(), "the preview is the photo's smart preview");
+    let p = s.photo(id).unwrap();
+    assert_eq!(p.width.max(p.height), 64, "the preview's size, as large as it gets");
+    s.cloud_preview(id, s.export(demo, r#"{"format": "jpeg", "longEdge": 32}"#.into()).unwrap().bytes, 1).unwrap();
+    assert_eq!(s.photo(id).unwrap().width.max(s.photo(id).unwrap().height), 64, "a smaller preview doesn't shrink it");
+    s.cloud_preview(id, preview.bytes.clone(), 1).unwrap();
+    assert!(s.render_thumbnail(id, 64).is_ok(), "rendered from its preview");
+
+    // edited before the original is there
+    let mut develop: Value = serde_json::from_str(&s.edit_of(id).unwrap().develop).unwrap();
+    develop["light"]["exposure"] = json!(0.75);
+    let edit = PhotoEdit { develop: develop.to_string(), rating: 3, flag: PhotoFlag::Unflagged, label: None };
+    assert!(s.apply_edit(id, edit, "Exposure".into()).unwrap());
+    assert!(s.render_thumbnail(id, 64).is_ok());
+
+    // the original arrives (48 px long): the edit is kept, the original is rendered
+    let original = s.export(demo, r#"{"format": "jpeg", "longEdge": 48}"#.into()).unwrap();
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, &original.bytes).unwrap();
+    s.cloud_original_arrived(id).unwrap();
+    assert!(!proxy.exists(), "the preview's smart preview is removed");
+    let p = s.photo(id).unwrap();
+    assert_eq!(p.width.max(p.height), 48, "its own size now");
+    let d: Value = serde_json::from_str(&s.edit_of(id).unwrap().develop).unwrap();
+    assert_eq!(d["light"]["exposure"], json!(0.75), "the edit made on the preview stays");
+    assert_eq!(s.photo(id).unwrap().rating, 3);
+    assert!(s.render_thumbnail(id, 64).is_ok());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A white balance set on a cloud photo's preview (relative: 6500 K / 0 is as shot) becomes the
+/// Kelvin value that looks the same on its raw; as shot, Kelvin values and relative raws are left.
+#[test]
+fn a_white_balance_set_on_the_preview_becomes_kelvin_on_the_raw() {
+    use lightcraft_engine::develop::{DevelopSettings, WbScale};
+    use lightcraft_engine::pipeline::SourceInfo;
+    let raw = SourceInfo { raw: true, as_shot_temp: 5200.0, as_shot_tint: 4.0, ..Default::default() };
+    let mut d = DevelopSettings::default();
+    assert!(kelvin_from_preview(&d, &raw).is_none(), "as shot stays as shot");
+    d.wb.mode = WbMode::Custom;
+    d.wb.temp = 6500.0;
+    d.wb.tint = 0.0;
+    let k = kelvin_from_preview(&d, &raw).unwrap();
+    assert_eq!((k.wb.mode, k.wb.scale), (WbMode::Custom, WbScale::Kelvin));
+    assert!((k.wb.temp - 5200.0).abs() < 25.0 && (k.wb.tint - 4.0).abs() < 1.0, "the preview's as shot is the raw's: {} {}", k.wb.temp, k.wb.tint);
+    d.wb.temp = 8000.0;
+    assert!(kelvin_from_preview(&d, &raw).unwrap().wb.temp > 5200.0, "warmer stays warmer");
+    assert!(kelvin_from_preview(&d, &SourceInfo { relative_wb: true, ..raw.clone() }).is_none(), "a raw edited relative keeps the value");
+    assert!(kelvin_from_preview(&d, &SourceInfo::default()).is_none(), "a rendered original keeps the value");
+    d.wb.scale = WbScale::Kelvin;
+    assert!(kelvin_from_preview(&d, &raw).is_none(), "already Kelvin");
+}
+
 #[test]
 fn an_edit_from_another_device_is_one_step_back_to_what_was_here() {
     let dir = temp_dir("edit-record");

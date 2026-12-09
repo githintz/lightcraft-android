@@ -2164,6 +2164,7 @@ name = "lightcraft-android"
 version = "0.20.0"
 dependencies = [
  "android_logger",
+ "lightcraft-codecs",
  "lightcraft-color",
  "lightcraft-engine",
  "lightcraft-geom",
