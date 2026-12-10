@@ -144,7 +144,7 @@ class LibraryLevelTest {
         val file = Links.seal(v, link.id, link.key).also { it[4] = 2 }
         assertFailsWith<CloudException.NeedsUpdate> { Links.open(file, link.id, link.key) }
         val code = LinkCode.of(link, account("a")).encode()
-        assertFailsWith<CloudException.NeedsUpdate> { LinkCode.parse(code.replace("shutterkeep-link:1:", "shutterkeep-link:2:")) }
+        assertFailsWith<CloudException.NeedsUpdate> { LinkCode.parse(code.replace("shutterkeep-link:1:", "shutterkeep-link:3:")) }
         assertEquals(link.id, LinkCode.parse(code).linkId)
     }
 }

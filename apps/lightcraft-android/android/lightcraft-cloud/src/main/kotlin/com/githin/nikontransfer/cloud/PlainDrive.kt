@@ -50,6 +50,7 @@ class PlainDrive(
         val parent = folder(path)
         val there = children(parent)
         there.firstOrNull { !it.folder && it.name == name && it.size == size }?.let {
+            it.md5?.let { m -> md5s[ID_PREFIX + it.id] = m }
             return UploadResult.AlreadyThere(ID_PREFIX + it.id, path + name, trashed = false)
         }
         val id = drive.plainUpload(parent, name, mimeType(name), photo.source) { done -> progress("Uploading", done, size) }

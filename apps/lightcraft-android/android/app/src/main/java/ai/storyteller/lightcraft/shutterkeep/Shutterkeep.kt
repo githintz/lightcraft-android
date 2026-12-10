@@ -160,13 +160,14 @@ object Shutterkeep {
             } catch (e: CloudException) {
                 throw IllegalArgumentException("That isn't a link code from Shutterkeep. In Shutterkeep, open Settings › Linked apps › Link an app.")
             }
-            val (vault, bytes) = try {
-                LinkedLibrary.join(code, providers)
+            val joined = try {
+                LinkedLibrary.join(code, providers, "LightCraft on ${android.os.Build.MODEL}".take(80))
             } catch (e: CloudException.Transient) {
                 throw IllegalArgumentException("${code.account.label} couldn't be reached (${e.message}). Try again when you're online.")
             } catch (e: CloudException) {
                 throw IllegalArgumentException(e.message ?: "That code doesn't open the library")
             }
+            val (vault, bytes) = joined
             // a fresh start for this library: the phone's copy of another library's index must not mix in
             WorkManager.getInstance(context).cancelUniqueWork(WORK)
             stateDir(context).deleteRecursively()
@@ -184,7 +185,8 @@ object Shutterkeep {
                 throw IllegalArgumentException("The storage refused: ${e.message}")
             }
             replaceLink(context, bytes)
-            prefs(context).edit().putString("linkCode", seal(code.encode())).apply()
+            // the code that was shown works once: keep the one with this phone's own key
+            prefs(context).edit().putString("linkCode", seal(joined.code.encode())).apply()
             update(context) {
                 it.copy(
                     linked = true,
@@ -230,7 +232,7 @@ object Shutterkeep {
         val bytes = linkFile(context).takeIf { it.isFile }?.readBytes() ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
         val code = prefs(context).getString("linkCode", null)?.let(::open)?.let { runCatching { LinkCode.parse(it) }.getOrNull() }
             ?: throw CloudException.Denied("The saved link can't be read on this phone any more. Link LightCraft to Shutterkeep again.")
-        return Links.open(bytes, code.linkId, code.key) to code
+        return code.open(bytes) to code
     }
 
     /** The library's link file as Shutterkeep last wrote it (after it changed the library). */
@@ -265,7 +267,7 @@ object Shutterkeep {
         if (accounts.none { it.id == code.account.id }) {
             runCatching { providers(code.account) }.getOrNull()?.let { accounts += Account(code.account.id, it) }
         }
-        when (val r = LinkedLibrary.refresh(accounts, code.linkId, code.key, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
+        when (val r = LinkedLibrary.refresh(accounts, code, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
             is LinkedLibrary.Refresh.Same -> {}
             is LinkedLibrary.Refresh.Unlinked -> {
                 forgetLink(app)

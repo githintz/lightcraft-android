@@ -100,6 +100,42 @@ class ConverterTest {
     }
 
     @Test
+    fun `a copy in the library's trash is brought back before the plain original goes`() {
+        // audit #14: the library already has the photo, but in its trash
+        val bytes = photos.getValue("DSC_0001.JPG")
+        val s0 = sync()
+        val stored = s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"))
+        s0.trash(listOf(stored.entryId))
+        s0.save()
+        assertEquals(0, sync().filesIn("Shutterlink").size)
+        PlainDrive(google()).upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions())
+
+        val s = sync()
+        val o = Converter.Options(Converter.Direction.TO_ENCRYPTED, "Shutterlink", UploadOptions(), removeOriginals = true)
+        val r = Converter(s, PlainDrive(google()), File(tmp, "a")).run(o, checkpoint = { s.save() })
+        assertEquals(1, r.already, r.summary())
+        assertEquals(1, r.trashed)
+        assertEquals(listOf("DSC_0001.JPG"), sync().filesIn("Shutterlink").map { it.path.last() }, "out of the library's trash")
+    }
+
+    @Test
+    fun `a different plain file of the same name and size keeps the library's original`() {
+        val bytes = photos.getValue("DSC_0001.JPG")
+        val s0 = sync()
+        s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"))
+        s0.save()
+        // another card's DSC_0001.JPG, by chance the same size
+        PlainDrive(google()).upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes.copyOf().also { it[9] = (it[9] + 1).toByte() }), day), UploadOptions())
+
+        val s = sync()
+        val o = Converter.Options(Converter.Direction.TO_PLAIN, "Shutterlink", UploadOptions(), removeOriginals = true)
+        val r = Converter(s, PlainDrive(google()), File(tmp, "b")).run(o, checkpoint = { s.save() })
+        assertEquals(0, r.trashed, r.summary())
+        assertEquals(1, r.failed.size)
+        assertEquals(1, sync().filesIn("Shutterlink").size, "the library's copy is kept")
+    }
+
+    @Test
     fun `the phone's own copy is used when its checksum matches, not otherwise`() {
         val plain = PlainDrive(google())
         for ((n, b) in photos) plain.upload(PhotoFile(n, ByteArraySource(b), day), UploadOptions())

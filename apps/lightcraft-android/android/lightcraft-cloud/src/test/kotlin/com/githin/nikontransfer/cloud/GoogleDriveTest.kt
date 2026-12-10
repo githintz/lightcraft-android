@@ -57,6 +57,18 @@ class GoogleDriveTest {
     }
 
     @Test
+    fun `a stored blob of the wrong size is replaced, not trusted`() {
+        val p = provider()
+        val bytes = "the whole blob".toByteArray()
+        val blob = ObjectName.blob(ContentId.of(bytes))
+        p.put(blob, ByteArraySource(bytes.copyOf(5))) // cut short, or planted
+        val ref = p.put(blob, ByteArraySource(bytes))
+        assertEquals(2, drive.uploads)
+        assertContentEquals(bytes, drive.files.getValue(ref.key).data)
+        assertEquals(1, drive.files.values.count { it.name == blob.value && !it.trashed }, "the short copy went")
+    }
+
+    @Test
     fun `large uploads resume after errors and partly taken chunks`() {
         val p = provider()
         val data = ByteArray(GoogleDriveProvider.MULTIPART_MAX + 700_000) { (it * 13 % 251).toByte() }
@@ -89,6 +101,9 @@ class GoogleDriveTest {
     @Test
     fun `credentials never go over plain http to another computer`() {
         assertThrows<CloudException.Denied> { GoogleDriveProvider(config().copy(api = "http://example.com"), "x") }
+        assertThrows<CloudException.Denied> { GoogleDriveProvider(config().copy(api = "https://example.com"), "x") }
+        assertThrows<CloudException.Denied> { GoogleDriveProvider(config().copy(tokenUrl = "https://googleapis.com.example.com/token"), "x") }
+        GoogleDriveProvider(config().copy(api = "https://www.googleapis.com", tokenUrl = "https://oauth2.googleapis.com/token"), "x")
     }
 
     @Test

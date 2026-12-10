@@ -8,7 +8,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.nio.ByteBuffer
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -124,24 +131,56 @@ object Links {
 }
 
 /**
- * What Shutterkeep hands an app it links: the link, and one of the library's accounts to find
- * its link file on (the rest are in the file). Shown as a QR code and as text
- * (`shutterkeep-link:1:` and base64url of the JSON). Anyone holding it can open the library.
+ * What Shutterkeep hands an app it links, as a QR code and as text (`shutterkeep-link:2:` and
+ * base64url of the JSON), and what the app keeps afterwards.
+ *
+ * Version 2 (audit #1): [account] carries a Google access token that expires within the hour, not
+ * the account's sign-in, and [claim] is a public key Shutterkeep made for this one code. The app
+ * that joins picks its own link key and sends it, sealed to [claim], in a claim file
+ * ([LinkClaims]); Shutterkeep, still showing the code, reads it and seals the link file with that
+ * key from then on. The code then opens nothing: its key no longer opens the link file, its token
+ * expires, and the claim key was only ever in Shutterkeep's memory.
+ *
+ * What an app keeps ([LinkedLibrary.Joined.code]) is a code with its own [key], the code's key as
+ * [previous] (until Shutterkeep has switched the file over) and the library's account, no [claim].
+ * Version 1 codes (a permanent sign-in, no claim) are still read, from apps linked before.
  */
-data class LinkCode(val linkId: String, val key: Key, val account: AccountSecret) {
+data class LinkCode(
+    val linkId: String,
+    val key: Key,
+    val account: AccountSecret,
+    val claim: ByteArray? = null,
+    val previous: Key? = null,
+) {
     override fun toString(): String = "LinkCode($linkId, ${account.id}, …)"
 
+    override fun equals(other: Any?): Boolean = other is LinkCode && other.encode() == encode()
+
+    override fun hashCode(): Int = linkId.hashCode()
+
     fun encode(): String {
+        val v2 = claim != null || previous != null
         val json = buildJsonObject {
             put("link", JsonPrimitive(linkId))
             put("key", JsonPrimitive(key.toHex()))
             put("account", account.toJson())
+            claim?.let { put("claim", JsonPrimitive(B64.encodeToString(it))) }
+            previous?.let { put("previous", JsonPrimitive(it.toHex())) }
         }.toString()
-        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
+        return (if (v2) PREFIX else PREFIX_V1) + B64.encodeToString(json.toByteArray(Charsets.UTF_8))
+    }
+
+    /** The link file [data] opened with [key], or with [previous] while Shutterkeep hasn't switched it over yet. */
+    fun open(data: ByteArray): Vault = try {
+        Links.open(data, linkId, key)
+    } catch (e: CloudException.Denied) {
+        previous?.let { Links.open(data, linkId, it) } ?: throw e
     }
 
     companion object {
-        const val PREFIX = "shutterkeep-link:1:"
+        const val PREFIX = "shutterkeep-link:2:"
+        const val PREFIX_V1 = "shutterkeep-link:1:"
+        private val B64 = Base64.getUrlEncoder().withoutPadding()
 
         /**
          * A code as Shutterkeep shows it (spaces and line breaks allowed); [CloudException.InvalidName]
@@ -150,26 +189,140 @@ data class LinkCode(val linkId: String, val key: Key, val account: AccountSecret
         fun parse(text: String): LinkCode {
             fun bad(): Nothing = throw CloudException.InvalidName("that isn't a Shutterkeep link code")
             val t = text.filterNot { it.isWhitespace() }
-            Regex("shutterkeep-link:(\\d{1,6}):").find(t)?.let { m ->
-                if (m.groupValues[1] != "1") throw CloudException.NeedsUpdate("That link code was made by a newer version of Shutterkeep. Update this app, then link it again.")
+            val m = Regex("shutterkeep-link:(\\d{1,6}):").find(t) ?: bad()
+            if (m.groupValues[1] != "1" && m.groupValues[1] != "2") {
+                throw CloudException.NeedsUpdate("That link code was made by a newer version of Shutterkeep. Update this app, then link it again.")
             }
-            val i = t.indexOf(PREFIX).takeIf { it >= 0 } ?: bad()
-            val body = runCatching { Base64.getUrlDecoder().decode(t.substring(i + PREFIX.length)) }.getOrElse { bad() }
+            val body = runCatching { Base64.getUrlDecoder().decode(t.substring(m.range.last + 1)) }.getOrElse { bad() }
             if (body.size > 16 * 1024) bad()
             return runCatching {
                 val o = Json.parseToJsonElement(body.toString(Charsets.UTF_8)).jsonObject
                 val id = o["link"]!!.jsonPrimitive.content.also { if (!Links.ID.matches(it)) bad() }
-                val key = unhex(o["key"]!!.jsonPrimitive.content)?.takeIf { it.size == 32 } ?: bad()
+                fun key(k: String) = o[k]?.let { e -> unhex(e.jsonPrimitive.content)?.takeIf { it.size == 32 }?.let(::Key) ?: bad() }
                 val a = o["account"]!!.jsonObject
                 LinkCode(
-                    id, Key(key),
+                    id, key("key") ?: bad(),
                     AccountSecret(a["id"]!!.jsonPrimitive.content, a["provider"]!!.jsonPrimitive.content, a["label"]!!.jsonPrimitive.content, a["config"]?.jsonObject ?: JsonObject(emptyMap())),
+                    claim = o["claim"]?.let { Base64.getUrlDecoder().decode(it.jsonPrimitive.content).also { k -> if (k.size > LinkClaims.MAX_PUBLIC) bad() } },
+                    previous = key("previous"),
                 )
             }.getOrElse { bad() }
         }
 
-        /** The code for [link], finding the library on [account]. */
+        /** A version 1 code for [link] on [account] (its permanent sign-in). Only for tests and old links. */
         fun of(link: LinkSecret, account: AccountSecret) = LinkCode(link.id, link.key, account)
+
+        /**
+         * The code Shutterkeep shows to link a device to [link]: the Google [account] with only
+         * [accessToken] (no sign-in, no client secret), and [claimKey]'s public half.
+         */
+        @StorageManagerApi
+        fun issue(link: LinkSecret, account: AccountSecret, accessToken: String, claimKey: LinkClaims.KeyPair): LinkCode {
+            val cfg = GoogleDriveConfig.fromJson(account.config)
+            val config = buildJsonObject {
+                put("client_id", JsonPrimitive(cfg.clientId))
+                put("access_token", JsonPrimitive(accessToken))
+                put("folder", JsonPrimitive(cfg.folder))
+                put("api", JsonPrimitive(cfg.api))
+                put("token_url", JsonPrimitive(cfg.tokenUrl))
+            }
+            return LinkCode(link.id, link.key, AccountSecret(account.id, account.provider, account.label, config), claim = claimKey.public)
+        }
+    }
+}
+
+/**
+ * A device's answer to a version 2 [LinkCode]: `links/<id>.claim` on the code's account, holding
+ * the link key the device chose and its name, sealed to the code's claim key (ECDH on P-256):
+ *
+ * ```
+ * "SKC1" | 1 0 0 0 | length of the device's public key (2, big-endian) | that key (X.509)
+ *   | nonce (12) | AES-256-GCM(file key, nonce, aad = everything before the nonce ‖ link id, JSON)
+ * file key = HMAC-SHA256(ECDH secret, "shutterkeep link claim v1" ‖ device public key ‖ claim key)
+ * JSON = {"key": hex, "label": "Shutterlink on Pixel 9"}
+ * ```
+ *
+ * Only Shutterkeep, which kept the claim key's private half in memory while it showed the code,
+ * can read it. More than one claim on a link means the code reached two devices: Shutterkeep
+ * then cancels the link.
+ */
+object LinkClaims {
+    const val MAX_PUBLIC = 200
+    private val MAGIC = "SKC1".toByteArray(Charsets.US_ASCII)
+    private val INFO = "shutterkeep link claim v1".toByteArray(Charsets.US_ASCII)
+    private const val MAX_CLAIM = 4096
+
+    class KeyPair internal constructor(internal val private: PrivateKey, val public: ByteArray) {
+        override fun toString(): String = "LinkClaims.KeyPair(…)"
+    }
+
+    /** What a claim says: the device's link key and its name. */
+    class Claim(val key: Key, val label: String) {
+        override fun toString(): String = "Claim($label, …)"
+    }
+
+    fun objectName(id: String): ObjectName {
+        if (!Links.ID.matches(id)) throw CloudException.InvalidName("link id $id")
+        return ObjectName.parse("${Links.PREFIX}$id.claim")
+    }
+
+    /** A new claim key, for one code. */
+    fun newKeyPair(): KeyPair {
+        val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        return KeyPair(kp.private, kp.public.encoded)
+    }
+
+    private fun publicKey(encoded: ByteArray): ECPublicKey {
+        if (encoded.size > MAX_PUBLIC) throw CloudException.Corrupt("claim key")
+        val k = runCatching { KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded)) as ECPublicKey }
+            .getOrElse { throw CloudException.Corrupt("claim key") }
+        if (k.params.curve.field.fieldSize != 256) throw CloudException.Corrupt("claim key")
+        return k
+    }
+
+    private fun fileKey(private: PrivateKey, other: ByteArray, devicePublic: ByteArray, claimPublic: ByteArray): ByteArray {
+        val secret = KeyAgreement.getInstance("ECDH").apply { init(private); doPhase(publicKey(other), true) }.generateSecret()
+        return Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(secret, "HmacSHA256")) }.doFinal(INFO + devicePublic + claimPublic)
+    }
+
+    /** The claim of link [id] by a device that chose [key], named [label], sealed to [claimPublic]. */
+    fun seal(id: String, claimPublic: ByteArray, key: Key, label: String, rng: Random = Random.SECURE): ByteArray {
+        val mine = newKeyPair()
+        val head = ByteBuffer.allocate(4 + 4 + 2 + mine.public.size).put(MAGIC).put(byteArrayOf(1, 0, 0, 0))
+            .putShort(mine.public.size.toShort()).put(mine.public).array()
+        val nonce = ByteArray(12).also(rng::fill)
+        val json = buildJsonObject {
+            put("key", JsonPrimitive(key.toHex()))
+            put("label", JsonPrimitive(label.take(80)))
+        }.toString().toByteArray(Charsets.UTF_8)
+        val k = fileKey(mine.private, claimPublic, mine.public, claimPublic)
+        return head + nonce + Gcm.seal(k, nonce, head + nonce + id.toByteArray(Charsets.US_ASCII), json)
+    }
+
+    /** A claim on link [id] opened with the code's [claimKey]; [CloudException] when it isn't one for that code. */
+    fun open(data: ByteArray, id: String, claimKey: KeyPair): Claim {
+        if (data.size > MAX_CLAIM || data.size < 10 || !data.copyOfRange(0, 4).contentEquals(MAGIC)) throw CloudException.Corrupt("not a link claim")
+        if (!data.copyOfRange(4, 8).contentEquals(byteArrayOf(1, 0, 0, 0))) throw CloudException.NeedsUpdate("a link claim from a newer app")
+        val len = ByteBuffer.wrap(data, 8, 2).short.toInt() and 0xffff
+        if (len > MAX_PUBLIC || data.size < 10 + len + 12 + Gcm.TAG_LEN) throw CloudException.Corrupt("link claim")
+        val devicePublic = data.copyOfRange(10, 10 + len)
+        val nonceAt = 10 + len
+        val nonce = data.copyOfRange(nonceAt, nonceAt + 12)
+        val k = fileKey(claimKey.private, devicePublic, devicePublic, claimKey.public)
+        val json = Gcm.open(k, nonce, data.copyOfRange(0, nonceAt + 12) + id.toByteArray(Charsets.US_ASCII), data, nonceAt + 12, data.size - nonceAt - 12)
+            ?: throw CloudException.Denied("that claim isn't for this code")
+        return runCatching {
+            val o = Json.parseToJsonElement(json.toString(Charsets.UTF_8)).jsonObject
+            val key = unhex(o["key"]!!.jsonPrimitive.content)?.takeIf { it.size == 32 }!!
+            Claim(Key(key), o["label"]?.jsonPrimitive?.content.orEmpty().filterNot(Char::isISOControl).take(80))
+        }.getOrElse { throw CloudException.Corrupt("link claim") }
+    }
+
+    /** Every claim file on link [id] in [provider], read. */
+    @StorageManagerApi
+    fun read(provider: Provider, id: String): List<ByteArray> {
+        val name = objectName(id)
+        return provider.list(name.value).filter { it.name == name }.take(8).map { provider.get(it.remote, MAX_CLAIM.toLong()) }
     }
 }
 
@@ -180,12 +333,29 @@ object LinkedLibrary {
      * file's bytes (keep them, with the code, to open the library later). Throws
      * [CloudException.NotFound] when the account holds no such link (unlinked, or another library).
      */
-    fun join(code: LinkCode, providerFor: (AccountSecret) -> Provider?): Pair<Vault, ByteArray> {
+    fun join(code: LinkCode, providerFor: (AccountSecret) -> Provider?, deviceLabel: String = "", rng: Random = Random.SECURE): Joined {
         val p = providerFor(code.account) ?: throw CloudException.Unsupported("${code.account.provider} accounts can't be used here")
-        val bytes = Links.read(p, code.linkId)
-            ?: throw CloudException.NotFound("that code's link isn't on ${code.account.label}: it was unlinked in Shutterkeep, or the code is for another library")
-        return Links.open(bytes, code.linkId, code.key) to bytes
+        val bytes = try {
+            Links.read(p, code.linkId)
+        } catch (e: CloudException.Denied) {
+            if (code.claim == null) throw e
+            throw CloudException.Denied("That link code has expired. In Shutterkeep, make a new one (Settings › Linked apps › Link an app).")
+        } ?: throw CloudException.NotFound("that code's link isn't on ${code.account.label}: it was cancelled or unlinked in Shutterkeep, or the code is for another library")
+        val vault = Links.open(bytes, code.linkId, code.key)
+        val claim = code.claim ?: return Joined(vault, bytes, code)
+        // version 2: this device's own key, sent sealed to Shutterkeep, which switches the link file over to it
+        val mine = Key(ByteArray(32).also(rng::fill))
+        p.put(LinkClaims.objectName(code.linkId), ByteArraySource(LinkClaims.seal(code.linkId, claim, mine, deviceLabel, rng)))
+        val account = vault.accounts.firstOrNull { it.id == code.account.id } ?: code.account
+        return Joined(vault, bytes, LinkCode(code.linkId, mine, account, claim = null, previous = code.key))
     }
+
+    /**
+     * A device joined: the library [vault], its link file's [bytes] and the [code] to keep (with
+     * this device's own key: keep it, not the code that was scanned). Keep [bytes] and [code], and
+     * open the library later with [LinkCode.open].
+     */
+    data class Joined(val vault: Vault, val bytes: ByteArray, val code: LinkCode)
 
     sealed class Refresh {
         /** Keep what the app has. */
@@ -205,7 +375,14 @@ object LinkedLibrary {
      * Throws [CloudException.NeedsUpdate] when that copy was written by a newer Shutterkeep than
      * this app understands.
      */
-    fun refresh(accounts: List<Account>, linkId: String, key: Key, mine: ByteArray, onError: (String, CloudException) -> Unit = { _, _ -> }): Refresh {
+    fun refresh(accounts: List<Account>, code: LinkCode, mine: ByteArray, onError: (String, CloudException) -> Unit = { _, _ -> }): Refresh =
+        refresh(accounts, code.linkId, mine, onError, code::open)
+
+    /** [refresh] for a link opened with [key] alone. */
+    fun refresh(accounts: List<Account>, linkId: String, key: Key, mine: ByteArray, onError: (String, CloudException) -> Unit = { _, _ -> }): Refresh =
+        refresh(accounts, linkId, mine, onError) { Links.open(it, linkId, key) }
+
+    private fun refresh(accounts: List<Account>, linkId: String, mine: ByteArray, onError: (String, CloudException) -> Unit, open: (ByteArray) -> Vault): Refresh {
         val held = ArrayList<ByteArray>()
         var read = 0
         for (a in accounts) {
@@ -219,7 +396,7 @@ object LinkedLibrary {
         if (read > 0 && held.isEmpty()) return Refresh.Unlinked
         val top = VaultCopies.majority(held, mine) ?: return Refresh.Same
         val vault = try {
-            Links.open(top, linkId, key)
+            open(top)
         } catch (e: CloudException.NeedsUpdate) {
             throw e // written by a newer Shutterkeep: this app must stop, not carry on with its own copy
         } catch (e: CloudException) {

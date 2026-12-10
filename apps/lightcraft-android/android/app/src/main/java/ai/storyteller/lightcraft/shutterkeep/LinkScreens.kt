@@ -107,7 +107,7 @@ fun LinkDialog(initial: String = "", onDismiss: () -> Unit, onLinked: (String) -
                     },
                     enabled = !busy,
                     label = { Text("Or paste the link code") },
-                    placeholder = { Text("${LinkCode.PREFIX}…") },
+                    placeholder = { Text("shutterkeep-link:…") },
                     maxLines = 4,
                     isError = error != null,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),

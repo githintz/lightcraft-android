@@ -19,6 +19,11 @@ data class GoogleDriveConfig(
     val folder: String = "LightCraft",
     val api: String = "https://www.googleapis.com",
     val tokenUrl: String = "https://oauth2.googleapis.com/token",
+    /**
+     * A short-lived access token used as it is, in place of signing in with [refreshToken] (which
+     * is then empty): what a link code carries (code version 2), so the code goes dead within the hour.
+     */
+    val accessToken: String? = null,
 ) {
     override fun toString(): String = "GoogleDriveConfig(clientId=$clientId, folder=$folder, api=$api)"
 
@@ -28,10 +33,11 @@ data class GoogleDriveConfig(
             return GoogleDriveConfig(
                 clientId = s("client_id") ?: throw CloudException.InvalidName("gdrive account settings: no client_id"),
                 clientSecret = s("client_secret"),
-                refreshToken = s("refresh_token") ?: throw CloudException.InvalidName("gdrive account settings: no refresh_token"),
+                refreshToken = s("refresh_token") ?: if (s("access_token") != null) "" else throw CloudException.InvalidName("gdrive account settings: no refresh_token"),
                 folder = s("folder") ?: "LightCraft",
                 api = s("api") ?: "https://www.googleapis.com",
                 tokenUrl = s("token_url") ?: "https://oauth2.googleapis.com/token",
+                accessToken = s("access_token")?.takeIf { it.isNotEmpty() },
             )
         }
     }
@@ -67,14 +73,25 @@ class GoogleDriveProvider(
             if (uri.scheme != "https" && !(uri.scheme == "http" && uri.host in LOCAL)) {
                 throw CloudException.Denied("refusing to send Google credentials over plain http:// to another computer")
             }
+            // Google's own addresses only (or this computer, for tests): a vault or link code naming
+            // another server would otherwise send it the account's sign-in (audit #11)
+            val host = uri.host?.lowercase().orEmpty()
+            if (uri.scheme == "https" && host != "googleapis.com" && !host.endsWith(".googleapis.com") && host !in LOCAL) {
+                throw CloudException.Denied("refusing to send Google credentials to $host, which isn't Google")
+            }
         }
-        if (config.clientId.isEmpty() || config.refreshToken.isEmpty()) throw CloudException.Denied("not signed in to Google (no client id or refresh token)")
+        if (config.clientId.isEmpty() || (config.refreshToken.isEmpty() && config.accessToken == null)) throw CloudException.Denied("not signed in to Google (no client id or refresh token)")
         if (config.folder.isBlank()) throw CloudException.InvalidName("Drive folder name")
     }
 
     override val info get() = ProviderInfo("gdrive", label, MAX_FILE_SIZE)
 
+    /** An access token for this account now (Shutterkeep puts one in a link code). */
+    @StorageManagerApi
+    fun accessToken(): String = bearer()
+
     private fun bearer(): String {
+        cfg.accessToken?.let { return it }
         access?.let { (t, until) -> if (now() < until) return t }
         val pairs = mutableListOf("grant_type" to "refresh_token", "refresh_token" to cfg.refreshToken, "client_id" to cfg.clientId)
         cfg.clientSecret?.let { pairs += "client_secret" to it }
@@ -223,14 +240,24 @@ class GoogleDriveProvider(
         return Quota(num("limit"), num("usage") ?: 0)
     }
 
-    private fun find(name: ObjectName): String? = firstMatch("name = ${quote(name.value)} and ${quote(root())} in parents and trashed = false")
+    private fun find(name: ObjectName): String? = firstFile("name = ${quote(name.value)} and ${quote(root())} in parents and trashed = false")?.first
+
+    /** The oldest file [q] matches: its id and size (null when Drive gives none). */
+    private fun firstFile(q: String): Pair<String, Long?>? {
+        val url = "$api/drive/v3/files?" + form("q" to q, "fields" to "files(id,size)", "orderBy" to "createdTime", "pageSize" to "1", "spaces" to "drive")
+        val f = json("search", call("search", "GET", url))["files"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
+        val id = f["id"]?.jsonPrimitive?.content?.let(::checkId) ?: return null
+        return id to f["size"]?.jsonPrimitive?.content?.toLongOrNull()
+    }
 
     override fun put(name: ObjectName, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
         if (data.size > MAX_FILE_SIZE) throw CloudException.TooLarge(data.size, MAX_FILE_SIZE)
         val folder = root()
-        val existing = find(name)
-        if (existing != null && name.blobId() != null) {
-            // the same content is already there (blobs are named by it)
+        val found = firstFile("name = ${quote(name.value)} and ${quote(folder)} in parents and trashed = false")
+        val existing = found?.first
+        if (existing != null && name.blobId() != null && found.second == data.size) {
+            // the same content is already there (blobs are named by it, and the stored copy is the
+            // right size: a cut-short or planted one of another size is replaced, audit #12)
             onProgress(data.size)
             return RemoteRef(existing)
         }

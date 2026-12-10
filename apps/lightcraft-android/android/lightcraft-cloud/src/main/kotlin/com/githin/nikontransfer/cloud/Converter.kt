@@ -98,13 +98,28 @@ class Converter(
                 FileByteSource(t)
             }
             val photo = PhotoFile(name, source, null)
+            var different = false
             val result = try {
                 when (o.direction) {
                     Direction.TO_ENCRYPTED -> sync.upload(photo, o.upload, folders) { phase, d, n -> progress("$phase $label", d, n) }
-                    Direction.TO_PLAIN -> plain.upload(photo, o.upload, folders) { phase, d, n -> progress("$phase $label", d, n) }
+                    Direction.TO_PLAIN -> plain.upload(photo, o.upload, folders) { phase, d, n -> progress("$phase $label", d, n) }.also { r ->
+                        // a plain file of the same name and size: the same photo only if Drive's MD5 says so (audit #14)
+                        if (r is UploadResult.AlreadyThere && o.removeOriginals) {
+                            val want = plain.md5(r.entryId)
+                            different = want.isNullOrEmpty() || digest("MD5", source, label, progress) != want
+                        }
+                    }
                 }
             } finally {
                 (source as? AutoCloseable)?.close()
+            }
+            if (result is UploadResult.AlreadyThere && result.trashed) {
+                // the library's copy is in its trash: bring it back, or the photo would be left only in trash (audit #14)
+                sync.restore(listOf(result.entryId))
+            }
+            if (different) {
+                report.failed += "$name (a different file of that name is already in the plain folder; the original was kept)"
+                return
             }
             if (result is UploadResult.AlreadyThere) report.already++ else report.converted++
             if (o.removeOriginals) {
@@ -127,6 +142,10 @@ class Converter(
             Direction.TO_ENCRYPTED -> "MD5" to (plain.md5(f.id) ?: return false)
         }
         if (want.isEmpty()) return false
+        return digest(algo, s, label, progress) == want
+    }
+
+    private fun digest(algo: String, s: ByteSource, label: String, progress: (String, Long, Long) -> Unit): String {
         val d = MessageDigest.getInstance(algo)
         val buf = ByteArray(1 shl 20)
         var pos = 0L
@@ -135,9 +154,9 @@ class Converter(
             s.read(pos, buf, 0, n)
             d.update(buf, 0, n)
             pos += n
-            progress("Checking the phone's copy of $label", pos, s.size)
+            progress("Checking $label", pos, s.size)
         }
-        return hex(d.digest()) == want
+        return hex(d.digest())
     }
 
     /** A downloaded file, read at any position. */
