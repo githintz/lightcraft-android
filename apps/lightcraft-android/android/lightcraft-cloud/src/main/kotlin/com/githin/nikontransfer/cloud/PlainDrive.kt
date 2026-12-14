@@ -28,6 +28,15 @@ class PlainDrive(
             if (options.byDate) listOf("%04d".format(day.year), day.toString()) else emptyList()
     }
 
+    /** [pathFor], with the day folder that is there for the day ([DriveSync.dayFolderName]: a labelled one counts). */
+    private fun datedPath(options: UploadOptions, captured: LocalDate?): List<String> {
+        val path = pathFor(options, captured)
+        if (!options.byDate) return path
+        val day = captured ?: today()
+        val names = children(folder(path.dropLast(1))).filter { it.folder }.map { it.name }
+        return path.dropLast(1) + DriveSync.dayFolderName(day, names)
+    }
+
     private fun folder(path: List<String>): String {
         folders[path]?.let { return it }
         val parent = if (path.size == 1) "root" else folder(path.dropLast(1))
@@ -43,7 +52,7 @@ class PlainDrive(
         folders: List<String>? = null,
         progress: (String, Long, Long) -> Unit = { _, _, _ -> },
     ): UploadResult {
-        val path = folders?.takeIf { it.isNotEmpty() }?.map { DriveSync.cleanName(it) ?: "folder" } ?: pathFor(options, photo.captured)
+        val path = folders?.takeIf { it.isNotEmpty() }?.map { DriveSync.cleanName(it) ?: "folder" } ?: datedPath(options, photo.captured)
         val name = DriveSync.cleanName(photo.name) ?: throw CloudException.InvalidName("file name ${photo.name}")
         val size = photo.source.size
         progress("Finding the folder for", 0, size)

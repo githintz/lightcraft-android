@@ -71,6 +71,18 @@ class PlainDriveTest {
     }
 
     @Test
+    fun `a day folder labelled in Drive takes that day's photos`() {
+        val p = plain()
+        p.upload(PhotoFile("a.jpg", ByteArraySource(byteArrayOf(1)), LocalDate.of(2025, 6, 12)), UploadOptions(folder = "Photos"))
+        val year = drive.files.values.first { it.mime == FakeDrive.FOLDER && it.name == "2025" }
+        val prov = provider()
+        prov.plainFolder(year.id, "2025-06-13 Venice")
+        val r = plain().upload(PhotoFile("b.jpg", ByteArraySource(byteArrayOf(2)), LocalDate.of(2025, 6, 13)), UploadOptions(folder = "Photos"))
+        assertEquals(listOf("Photos", "2025", "2025-06-13 Venice", "b.jpg"), r.path)
+        assertEquals(0, drive.files.values.count { it.name == "2025-06-13" }, "no second folder for the day")
+    }
+
+    @Test
     fun `without date folders everything goes in the top folder`() {
         val r = plain().upload(PhotoFile("a.jpg", ByteArraySource(byteArrayOf(1)), LocalDate.of(2020, 1, 1)), UploadOptions(folder = "Camera", byDate = false))
         assertEquals(listOf("Camera", "a.jpg"), r.path)

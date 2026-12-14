@@ -226,8 +226,26 @@ class DriveSync private constructor(
         val names = listOf(cleanName(options.folder) ?: "Shutterlink") +
             if (options.byDate) listOf("%04d".format(day.year), day.toString()) else emptyList()
         var parent: String? = null
-        for (n in names) parent = folder(parent, n)
+        for ((i, n) in names.withIndex()) {
+            parent = if (options.byDate && i == names.lastIndex) dayFolder(parent!!, day) else folder(parent, n)
+        }
         return parent!!
+    }
+
+    /**
+     * The day folder for [day] in the year folder [parent]: `2025-06-13`, or the one this made
+     * before and the user renamed or moved, else the only folder there labelled for that day
+     * (`2025-06-13 Venice`, [dayFolderName]), else a new `2025-06-13`.
+     */
+    private fun dayFolder(parent: String, day: LocalDate): String {
+        val plain = day.toString()
+        val here = manifest.children(parent).filter { isDriveFolder(it) }
+        here.firstOrNull { it.name == plain }?.let { return it.id }
+        val derived = derivedId("folder", parent, plain.lowercase())
+        manifest.get(derived)?.takeIf { !it.trashed }?.let { return derived }
+        val name = dayFolderName(day, here.map { it.name })
+        if (name != plain) here.firstOrNull { it.name == name }?.let { return it.id }
+        return folder(parent, plain)
     }
 
     /** The folder at [names] (top first), made where missing. */
@@ -844,6 +862,18 @@ class DriveSync private constructor(
 
         internal fun derivedId(vararg parts: String): String =
             PREFIX + hex(sha256(("shutterlink\u0000" + parts.joinToString("\u0000")).toByteArray(Charsets.UTF_8))).take(16)
+
+        /**
+         * Which of the folders named [existing] (in a year folder) takes photos taken on [day]:
+         * the one named `2025-06-13`; else the only one labelled for that day (`2025-06-13 Venice`,
+         * the date then a space); else `2025-06-13` (to be made). A day split into several labelled
+         * folders gets a plain one, so new photos aren't guessed into the wrong event.
+         */
+        fun dayFolderName(day: LocalDate, existing: Collection<String>): String {
+            val plain = day.toString()
+            if (plain in existing) return plain
+            return existing.filter { it.startsWith("$plain ") && it.length > plain.length + 1 }.singleOrNull() ?: plain
+        }
 
         private fun isDriveFolder(e: Entry) = e.id.startsWith(PREFIX) && e.kind == EntryKind.FOLDER && !e.trashed
 

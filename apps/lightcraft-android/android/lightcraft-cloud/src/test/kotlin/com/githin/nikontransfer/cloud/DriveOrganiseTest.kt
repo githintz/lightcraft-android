@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.time.LocalDate
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -78,6 +79,45 @@ class DriveOrganiseTest {
         assertEquals(listOf("Inside"), fresh.manifest.path(sub))
         assertEquals(listOf("Trips (1)"), fresh.manifest.path(top))
         assertEquals(2_000L, fresh.meta.items.getValue(notes).modified)
+    }
+
+    @Test
+    fun `photos go to the day folder found by its date, a labelled one too`() {
+        val dir = library()
+        val sync = open(dir, "dev-shutterkeeporg003")
+        val o = UploadOptions(folder = "Photos")
+        fun send(name: String, day: LocalDate) = sync.upload(PhotoFile(name, ByteArraySource(name.toByteArray()), day), o).path.dropLast(1).joinToString("/")
+
+        // the first photo of a day makes its folder
+        assertEquals("Photos/2025/2025-06-12", send("a.jpg", LocalDate.of(2025, 6, 12)))
+        val year = sync.manifest.effectiveParent(sync.folderFor(o, LocalDate.of(2025, 6, 12)))!!
+        // a day the archive labelled: its only labelled folder takes it
+        sync.mkdir(year, "2025-06-13 Venice")
+        assertEquals("Photos/2025/2025-06-13 Venice", send("b.jpg", LocalDate.of(2025, 6, 13)))
+        // a day split into two events: a plain folder, not a guess
+        sync.mkdir(year, "2025-06-14 Morning")
+        sync.mkdir(year, "2025-06-14 Evening walk")
+        assertEquals("Photos/2025/2025-06-14", send("c.jpg", LocalDate.of(2025, 6, 14)))
+        // the plain folder, once there, wins over a label
+        sync.mkdir(year, "2025-06-12 Arrival")
+        assertEquals("Photos/2025/2025-06-12", send("d.jpg", LocalDate.of(2025, 6, 12)))
+        // a day folder this made and the user labelled later keeps getting that day
+        val made = sync.folderFor(o, LocalDate.of(2025, 6, 15))
+        sync.rename(made, "2025-06-15 Lido")
+        assertEquals("Photos/2025/2025-06-15 Lido", send("e.jpg", LocalDate.of(2025, 6, 15)))
+        // a name that only starts like the date isn't that day's
+        sync.mkdir(year, "2025-06-160")
+        assertEquals("Photos/2025/2025-06-16", send("f.jpg", LocalDate.of(2025, 6, 16)))
+    }
+
+    @Test
+    fun `which day folder takes a day's photos`() {
+        val d = LocalDate.of(2025, 6, 13)
+        assertEquals("2025-06-13", DriveSync.dayFolderName(d, emptyList()))
+        assertEquals("2025-06-13 Venice", DriveSync.dayFolderName(d, listOf("2025-06-12", "2025-06-13 Venice")))
+        assertEquals("2025-06-13", DriveSync.dayFolderName(d, listOf("2025-06-13", "2025-06-13 Venice")))
+        assertEquals("2025-06-13", DriveSync.dayFolderName(d, listOf("2025-06-13 A", "2025-06-13 B")))
+        assertEquals("2025-06-13", DriveSync.dayFolderName(d, listOf("2025-06-13 ", "2025-06-130")))
     }
 
     @Test
