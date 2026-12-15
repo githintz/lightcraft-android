@@ -16,14 +16,14 @@ import java.nio.file.StandardCopyOption
  * (header and key check). Accounts that fail are skipped; the last error is thrown when none opens.
  * [prefer] puts some accounts first (e.g. the one that worked last time).
  */
-fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList()): Pair<String, BlobReader> {
+fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList()): Pair<String, StoredReader> {
     if (entry.content == null) throw CloudException.Corrupt("${entry.id} has no content")
     var last: Exception = CloudException.NotFound("${entry.id}: no account holding it is available")
     val order = readOrder(entry).sortedBy { (a, _) -> prefer.indexOf(a).let { if (it < 0) Int.MAX_VALUE else it } }
     for ((accountId, key) in order) {
         val a = account(accountId) ?: continue
         try {
-            val r = BlobReader.open(dataKey, a.provider, RemoteRef(key), entry.size)
+            val r = a.provider.openStored(dataKey, key, entry.size)
             a.note(true)
             return accountId to r
         } catch (e: CloudException) {
@@ -48,7 +48,7 @@ fun Fleet.restoreTo(entry: Entry, dest: File, onProgress: (done: Long, total: Lo
         val a = account(accountId) ?: continue
         val temp = File.createTempFile(".part-", ".tmp", parent)
         try {
-            val r = BlobReader.open(dataKey, a.provider, RemoteRef(key), entry.size)
+            val r = a.provider.openStored(dataKey, key, entry.size)
             FileOutputStream(temp).use { out ->
                 r.copyTo(out, content) { onProgress(it, entry.size) }
                 out.fd.sync()

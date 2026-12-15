@@ -352,6 +352,7 @@ class DriveSync private constructor(
             }
             for (e in manifest.entries().toList()) {
                 val key = e.replicas[a.id] ?: continue
+                if (PlainKey.isPlain(key)) continue // outside the app folder: checked when read
                 if (key !in listed) {
                     fleet.record(OpKind.RemoveReplica(e.id, a.id))
                     missing++
@@ -442,19 +443,21 @@ class DriveSync private constructor(
     /**
      * Upload [file] into its folder: hashed, then encrypted while it's sent to the account(s)
      * placement picks, in [folders] (top first; null: by [options] and the capture date).
-     * [onProgress] gets (bytes hashed or sent, of how many) for each pass.
+     * [onProgress] gets (bytes hashed or sent, of how many) for each pass. [encrypt]: true or
+     * false to force the form, null to follow the folder's setting ([PlacementRules.encrypts]).
      */
     fun upload(
         file: PhotoFile,
         options: UploadOptions,
         folders: List<String>? = null,
+        encrypt: Boolean? = null,
         onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ): UploadResult {
         checkWritable()
         check(pulled) { "pull() first" }
         val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
         val parent = if (folders.isNullOrEmpty()) folderFor(options, file.captured) else folderPath(folders)
-        return store(file, parent, options.level, options.copies, content, onProgress)
+        return store(file, parent, options.level, options.copies, content, onProgress, encrypt = encrypt)
     }
 
     /**
@@ -465,19 +468,13 @@ class DriveSync private constructor(
         val e = manifest.get(id)?.takeIf { it.kind == EntryKind.FILE } ?: throw CloudException.NotFound(id)
         val content = e.content ?: throw CloudException.Corrupt("$id has no content")
         var last: Exception = CloudException.NotFound("no account holds $id")
-        for ((accountId, key) in e.replicas) {
+        for ((accountId, key) in fleet.readOrder(e)) {
             val a = fleet.account(accountId) ?: continue
             try {
-                var done = 0L
-                val got = target.outputStream().buffered(1 shl 20).use { out ->
-                    BlobCrypto.decryptStream(fleet.dataKey, e.size, { off, len -> a.provider.getRange(RemoteRef(key), off, len) }) { pt ->
-                        out.write(pt)
-                        done += pt.size
-                        onProgress(done, e.size)
-                    }
+                target.outputStream().buffered(1 shl 20).use { out ->
+                    a.provider.openStored(fleet.dataKey, key, e.size).copyTo(out, content) { onProgress(it, e.size) }
                 }
-                if (got == content && done == e.size) return
-                last = CloudException.Corrupt("${e.name} came back as other content from ${a.provider.info.label}")
+                return
             } catch (ex: CloudException) {
                 last = ex
             }
@@ -533,6 +530,7 @@ class DriveSync private constructor(
         content: ContentId,
         onProgress: (phase: String, done: Long, total: Long) -> Unit,
         drive: Boolean = false,
+        encrypt: Boolean? = null,
     ): UploadResult {
         val name = cleanName(file.name) ?: "file"
         val size = file.source.size
@@ -556,8 +554,11 @@ class DriveSync private constructor(
         val source = VerifyingSource(file.source, content)
         val keys = ArrayList<Pair<String, String>>()
         val on = try {
-            fleet.storeFile(entry, copies, source, content, { onProgress("Uploading", it, total) }) { a, k -> synchronized(keys) { keys += a to k } }
-                .also { source.verify() }
+            fleet.storeFile(
+                entry, copies, source, content, { onProgress("Uploading", it, total) },
+                onStored = { a, k -> synchronized(keys) { keys += a to k } },
+                plain = plainPath(entry, encrypt),
+            ).also { source.verify() }
         } catch (e: SourceChangedException) {
             undo(id, before, content, keys)
             throw CloudException.Corrupt("${entry.name} changed while it was being uploaded. Try again once it's saved.")
@@ -581,6 +582,16 @@ class DriveSync private constructor(
         }
         changed()
         return UploadResult.Stored(id, manifest.path(id), on)
+    }
+
+    /**
+     * Where [entry] goes as a plain copy (its folders' names, then its own), or null when its
+     * folder (or one above) is set to encrypted, or [PlacementRules.encryptByDefault] says so.
+     */
+    private fun plainPath(entry: Entry, encrypt: Boolean? = null): List<String>? {
+        if (encrypt ?: fleet.rules.encrypts(entry.parent) { manifest.effectiveParent(it) }) return null
+        val folders = entry.parent?.let { manifest.path(it) }.orEmpty()
+        return runCatching { PlainPath.check(folders + entry.name) }.getOrNull()
     }
 
     /** Take back what was stored for [id] since [before]: the copies made (their blobs too) and the entry if it was new. */

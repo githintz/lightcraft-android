@@ -65,6 +65,7 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
             }
             "PUT" -> {
                 if (parent !in dirs) return ex.sendResponseHeaders(409, -1)
+                if (ex.requestHeaders.getFirst("If-None-Match") == "*" && files.containsKey(path)) return ex.sendResponseHeaders(412, -1)
                 puts++
                 val existed = files.containsKey(path)
                 files[path] = body
@@ -126,6 +127,29 @@ class WebDavTest {
 
     private fun provider(maxFile: Long? = null, url: String = dav.url) =
         WebDavProvider(WebDavConfig(url, "me", "pw", maxFile), "OpenDrive", sleep = { waits += it }).also { it.ensureRoot() }
+
+    @Test
+    fun `plain copies go beside the app folder, as themselves, and never over a file already there`() {
+        val p = provider()
+        assertTrue(p.plainFiles)
+        val path = listOf("Photos", "2025", "2025-06-12 Venice #1", "DSC 0001 100%.NEF")
+        val data = ByteArray(5000) { (it * 7).toByte() }
+        val ref = p.putPlain(path, ByteArraySource(data))
+        assertEquals("/Photos/2025/2025-06-12 Venice #1/DSC 0001 100%.NEF", ref.key)
+        assertContentEquals(data, dav.files.getValue("/dav/Photos/2025/2025-06-12 Venice #1/DSC 0001 100%.NEF"), "outside /dav/LightCraft/")
+        assertContentEquals(data, p.get(ref, 10_000))
+        assertContentEquals(data.copyOfRange(10, 30), p.getRange(ref, 10, 20))
+        // the same name again: numbered, the first left alone
+        val again = p.putPlain(path, ByteArraySource(byteArrayOf(1)))
+        assertEquals("/Photos/2025/2025-06-12 Venice #1/DSC 0001 100% (1).NEF", again.key)
+        assertContentEquals(data, dav.files.getValue("/dav/Photos/2025/2025-06-12 Venice #1/DSC 0001 100%.NEF"))
+        // not listed as part of the library's own objects
+        assertTrue(p.list().none { it.name.value.contains("DSC") })
+        p.delete(again)
+        assertTrue(!dav.files.containsKey("/dav/Photos/2025/2025-06-12 Venice #1/DSC 0001 100% (1).NEF"))
+        assertThrows<CloudException.InvalidName> { p.putPlain(listOf("..", "x"), ByteArraySource(data)) }
+        assertThrows<CloudException.InvalidName> { p.get(RemoteRef("/a/../../etc"), 10) }
+    }
 
     @Test
     fun `objects round trip in folders made as needed, list by prefix, and delete`() {

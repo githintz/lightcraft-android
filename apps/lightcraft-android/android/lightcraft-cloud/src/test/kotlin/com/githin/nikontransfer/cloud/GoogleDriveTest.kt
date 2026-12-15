@@ -125,7 +125,12 @@ class GoogleDriveTest {
         assertEquals(listOf("Shutterlink", "2026", "2026-12-07", "DSC_0042.NEF"), r.path)
         phone.save()
         assertEquals(1, drive.named("manifest/snapshot-").size)
-        assertEquals(2, drive.named("blobs/").size, "the photo and meta.drive")
+        // plain by default: the photo is an ordinary Drive file in Shutterlink/2026/2026-12-07, only meta.drive is a blob
+        assertEquals(1, drive.named("blobs/").size, "meta.drive")
+        val plain = drive.named("DSC_0042.NEF").single()
+        assertContentEquals(photo, plain.data)
+        assertEquals("Shutterlink", drive.files.getValue(drive.files.getValue(drive.files.getValue(plain.parents.single()).parents.single()).parents.single()).name)
+        assertTrue(PlainKey.isChecked(phone.manifest.get(r.entryId)!!.replicas.values.single()))
 
         val other = DriveSync.open(vault, "dev-phone000000000b", null, DriveSync.defaultProvider())
         other.pull()

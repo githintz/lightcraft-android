@@ -52,13 +52,24 @@ interface Provider {
 
     /** Objects whose names start with [prefix] (everything when empty). */
     fun list(prefix: String = ""): List<Listed>
+
+    /** Whether this account can keep plain copies: files as themselves, outside the app folder ([PlainKey]). */
+    val plainFiles: Boolean get() = false
+
+    /**
+     * Store [data] as a new plain file at [path] (folder names from the account's top, then the
+     * file's), folders made as needed. A file already there is never replaced: the name gets
+     * " (1)", " (2)"… instead. Its reference, which [get], [getRange] and [delete] take.
+     */
+    fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit = {}): RemoteRef =
+        throw CloudException.Unsupported("${info.label} can't keep plain files")
 }
 
 /**
  * A folder as an account (a second disk, a NAS share): LightCraft's `FolderProvider` layout,
  * objects at their names below the root. Used by the round-trip tests with LightCraft.
  */
-class FolderProvider(private val root: File, private val label: String = root.name) : Provider {
+class FolderProvider(private val root: File, private val label: String = root.name, private val plainRoot: File? = null) : Provider {
     init {
         if (!root.isDirectory) throw CloudException.Transient("$root is not an available folder")
     }
@@ -66,6 +77,45 @@ class FolderProvider(private val root: File, private val label: String = root.na
     override val info get() = ProviderInfo("folder", label, null)
 
     private fun file(name: ObjectName) = name.segments.fold(root) { f, s -> File(f, s) }
+
+    /** An object's file: a plain copy's reference is `/` and its path below [plainRoot]. */
+    private fun fileOf(key: String): File {
+        if (!key.startsWith("/")) return file(ObjectName.parse(key))
+        val top = plainRoot ?: throw CloudException.NotFound(key)
+        return PlainPath.check(key.substring(1).split('/')).fold(top) { f, s -> File(f, s) }
+    }
+
+    override val plainFiles: Boolean get() = plainRoot != null
+
+    override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
+        val top = plainRoot ?: return super.putPlain(path, data, onProgress)
+        PlainPath.check(path)
+        val dir = path.dropLast(1).fold(top) { f, s -> File(f, s) }.apply { mkdirs() }
+        var name = path.last()
+        var n = 0
+        while (File(dir, name).exists()) name = PlainPath.numbered(path.last(), ++n)
+        val dest = File(dir, name)
+        val temp = File(dir, ".tmp-$INSTANCE-${COUNTER.incrementAndGet()}-$name")
+        try {
+            java.io.FileOutputStream(temp).use { out ->
+                val buf = ByteArray(1 shl 20)
+                var pos = 0L
+                while (pos < data.size) {
+                    val k = minOf(buf.size.toLong(), data.size - pos).toInt()
+                    data.read(pos, buf, 0, k)
+                    out.write(buf, 0, k)
+                    pos += k
+                    onProgress(pos)
+                }
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), dest.toPath())
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+        return RemoteRef("/" + (path.dropLast(1) + name).joinToString("/"))
+    }
 
     override fun quota(): Quota = Quota(null, list().sumOf { it.size })
 
@@ -100,7 +150,7 @@ class FolderProvider(private val root: File, private val label: String = root.na
     }
 
     override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
-        val f = file(ObjectName.parse(remote.key))
+        val f = fileOf(remote.key)
         if (!f.isFile) throw CloudException.NotFound(remote.key)
         if (f.length() > maxLen) throw CloudException.TooLarge(f.length(), maxLen)
         return f.readBytes()
@@ -108,7 +158,7 @@ class FolderProvider(private val root: File, private val label: String = root.na
 
     override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
         require(offset >= 0 && length >= 0) { "bad range" }
-        val f = file(ObjectName.parse(remote.key))
+        val f = fileOf(remote.key)
         if (!f.isFile) throw CloudException.NotFound(remote.key)
         RandomAccessFile(f, "r").use { r ->
             if (offset >= r.length()) return ByteArray(0)
@@ -120,7 +170,7 @@ class FolderProvider(private val root: File, private val label: String = root.na
     }
 
     override fun delete(remote: RemoteRef) {
-        file(ObjectName.parse(remote.key)).delete()
+        fileOf(remote.key).delete()
     }
 
     override fun list(prefix: String): List<Listed> {

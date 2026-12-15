@@ -21,7 +21,7 @@ class BlobReader(
     override val size: Long,
     private val fetch: (offset: Long, length: Int) -> ByteArray,
     private val cacheSegments: Int = 3,
-) : ByteSource {
+) : StoredReader {
     private val header: ByteArray
     private val fileKey: ByteArray
     private val prefix: ByteArray
@@ -106,7 +106,7 @@ class BlobReader(
      * is [CloudException.Corrupt] (the caller throws away what was written). [onProgress] gets the
      * bytes written so far.
      */
-    fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit = {}) {
+    override fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit) {
         val digest = MessageDigest.getInstance("SHA-256")
         var done = 0L
         for (i in 0 until segments) {

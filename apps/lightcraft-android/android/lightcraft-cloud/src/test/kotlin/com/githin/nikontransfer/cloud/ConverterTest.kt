@@ -104,7 +104,7 @@ class ConverterTest {
         // audit #14: the library already has the photo, but in its trash
         val bytes = photos.getValue("DSC_0001.JPG")
         val s0 = sync()
-        val stored = s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"))
+        val stored = s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"), encrypt = true)
         s0.trash(listOf(stored.entryId))
         s0.save()
         assertEquals(0, sync().filesIn("Shutterlink").size)
@@ -122,7 +122,7 @@ class ConverterTest {
     fun `a different plain file of the same name and size keeps the library's original`() {
         val bytes = photos.getValue("DSC_0001.JPG")
         val s0 = sync()
-        s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"))
+        s0.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes), day), UploadOptions(), listOf("Shutterlink", "2026", "2026-12-07"), encrypt = true)
         s0.save()
         // another card's DSC_0001.JPG, by chance the same size
         PlainDrive(google()).upload(PhotoFile("DSC_0001.JPG", ByteArraySource(bytes.copyOf().also { it[9] = (it[9] + 1).toByte() }), day), UploadOptions())

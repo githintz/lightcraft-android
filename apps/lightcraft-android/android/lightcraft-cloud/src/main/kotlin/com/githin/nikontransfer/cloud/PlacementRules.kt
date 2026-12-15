@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -74,9 +75,30 @@ data class AccountRule(
 data class PlacementRules(
     val mode: SplitMode = SplitMode.AUTOMATIC,
     val accounts: Map<String, AccountRule> = emptyMap(),
+    /** Whether a drive folder with no setting of its own (or above it) keeps new files encrypted. */
+    val encryptByDefault: Boolean = false,
+    /** Drive folders set to encrypted (true) or plain (false); a folder inside one follows it unless set itself. */
+    val encryptedFolders: Map<String, Boolean> = emptyMap(),
     private val unknown: Map<String, JsonElement> = emptyMap(),
 ) {
     fun rule(id: String): AccountRule = accounts[id] ?: AccountRule()
+
+    /**
+     * Whether files in the drive folder [folder] (null: the top) are kept encrypted: the nearest
+     * setting of it or a folder above it ([parentOf]), else [encryptByDefault].
+     */
+    fun encrypts(folder: String?, parentOf: (String) -> String?): Boolean {
+        var cur = folder
+        var depth = 0
+        while (cur != null && depth++ < Manifest.MAX_DEPTH) {
+            encryptedFolders[cur]?.let { return it }
+            cur = parentOf(cur)
+        }
+        return encryptByDefault
+    }
+
+    fun withEncryption(folder: String, encrypted: Boolean?): PlacementRules =
+        copy(encryptedFolders = LinkedHashMap(encryptedFolders).apply { if (encrypted == null) remove(folder) else put(folder, encrypted) })
 
     fun withRule(id: String, rule: AccountRule?): PlacementRules =
         copy(accounts = LinkedHashMap(accounts).apply { if (rule == null) remove(id) else put(id, rule) })
@@ -85,6 +107,10 @@ data class PlacementRules(
         put("version", JsonPrimitive(VERSION))
         put("mode", JsonPrimitive(mode.json))
         put("accounts", JsonObject(accounts.mapValues { it.value.toJson() }))
+        put("encryption", buildJsonObject {
+            put("default", JsonPrimitive(encryptByDefault))
+            put("folders", JsonObject(encryptedFolders.mapValues { JsonPrimitive(it.value) }))
+        })
     }).toString().toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -96,10 +122,15 @@ data class PlacementRules(
             val o = runCatching { Json.parseToJsonElement(data.toString(Charsets.UTF_8)).jsonObject }
                 .getOrElse { throw CloudException.Corrupt("the placement rules aren't JSON") }
             val accounts = runCatching { o["accounts"]?.jsonObject }.getOrNull().orEmpty().mapValues { AccountRule.fromJson(it.value) }
+            val enc = runCatching { o["encryption"]?.jsonObject }.getOrNull()
+            val folders = runCatching { enc?.get("folders")?.jsonObject }.getOrNull().orEmpty()
+                .mapNotNull { (k, v) -> runCatching { v.jsonPrimitive.booleanOrNull }.getOrNull()?.let { k to it } }.toMap()
             return PlacementRules(
                 mode = SplitMode.of(runCatching { o["mode"]?.jsonPrimitive?.content }.getOrNull()),
                 accounts = accounts,
-                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts") },
+                encryptByDefault = runCatching { enc?.get("default")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false,
+                encryptedFolders = folders,
+                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts", "encryption") },
             )
         }
     }

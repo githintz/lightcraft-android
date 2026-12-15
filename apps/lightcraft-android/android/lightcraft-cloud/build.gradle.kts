@@ -36,6 +36,7 @@ dependencies {
 }
 
 tasks.test {
+    maxHeapSize = "3g"
     useJUnitPlatform()
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     // tools/lightcraft-interop/run.sh points this at a folder written by LightCraft's Rust code

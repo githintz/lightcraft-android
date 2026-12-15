@@ -432,6 +432,29 @@ class GoogleDriveProvider(
         return checkId(id)
     }
 
+    private val plainFolders = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override val plainFiles: Boolean get() = true
+
+    /** A plain copy in ordinary My Drive folders (made as needed); Drive keeps same-named files apart, so nothing is replaced. */
+    override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
+        PlainPath.check(path)
+        var parent = "root"
+        var key = ""
+        for (seg in path.dropLast(1)) {
+            key += "/" + seg
+            val p = parent
+            parent = plainFolders[key] ?: plainFolder(p, seg).also { plainFolders[key] = it }
+        }
+        val id = try {
+            plainUpload(parent, path.last(), PlainDrive.mimeType(path.last()), data, onProgress)
+        } catch (e: CloudException.NotFound) {
+            plainFolders.clear() // a folder was removed meanwhile; the next try makes it again
+            throw CloudException.Transient("a folder for ${path.last()} was removed on Google Drive")
+        }
+        return RemoteRef(id)
+    }
+
     override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
         val id = checkId(remote.key)
         val r = call("download", "GET", "$api/drive/v3/files/$id?alt=media", maxResponse = maxLen)

@@ -101,7 +101,7 @@ class Converter(
             var different = false
             val result = try {
                 when (o.direction) {
-                    Direction.TO_ENCRYPTED -> sync.upload(photo, o.upload, folders) { phase, d, n -> progress("$phase $label", d, n) }
+                    Direction.TO_ENCRYPTED -> sync.upload(photo, o.upload, folders, encrypt = true) { phase, d, n -> progress("$phase $label", d, n) }
                     Direction.TO_PLAIN -> plain.upload(photo, o.upload, folders) { phase, d, n -> progress("$phase $label", d, n) }.also { r ->
                         // a plain file of the same name and size: the same photo only if Drive's MD5 says so (audit #14)
                         if (r is UploadResult.AlreadyThere && o.removeOriginals) {

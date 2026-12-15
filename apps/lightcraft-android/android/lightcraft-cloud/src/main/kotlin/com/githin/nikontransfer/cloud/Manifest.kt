@@ -30,7 +30,8 @@ data class Stamp(val lamport: Long, val device: String) : Comparable<Stamp> {
         val ZERO = Stamp(0, "")
         internal fun fromJson(e: JsonElement): Stamp {
             val o = e.jsonObject
-            return Stamp(o.long("lamport"), o.string("device"))
+            // one string per device, not one per field: a large library has hundreds of thousands of stamps
+            return Stamp(o.long("lamport"), o.string("device").intern())
         }
     }
 }
@@ -260,9 +261,13 @@ class Manifest {
         if (java.lang.Long.compareUnsigned(to, clock) > 0) clock = to
     }
 
+    /** Visible entries by the folder they show in, built when first asked after a change. */
+    private var folders: HashMap<String?, MutableList<String>>? = null
+
     @Synchronized
     fun apply(op: Op) {
         op.check()
+        folders = null
         if (java.lang.Long.compareUnsigned(op.stamp.lamport, clock) > 0) clock = op.stamp.lamport
         val at = op.stamp
         val r = records.getOrPut(op.kind.target) { Record() }
@@ -305,6 +310,7 @@ class Manifest {
         if (java.lang.Long.compareUnsigned(otherClock, clock) > 0) clock = otherClock
         for ((id, r) in otherRecords) {
             val mine = records[id]
+            folders = null
             if (mine == null) records[id] = r else mine.merge(r)
         }
     }
@@ -334,10 +340,14 @@ class Manifest {
 
     /** Visible entries directly in [parent] (null = the top), by name then id. */
     @Synchronized
-    fun children(parent: String?): List<Entry> =
-        entries().filter { effectiveParent(it.id) == parent }
+    fun children(parent: String?): List<Entry> {
+        val index = folders ?: HashMap<String?, MutableList<String>>().also { idx ->
+            for ((id, r) in records) if (r.visible) idx.getOrPut(effectiveParent(id)) { ArrayList() } += id
+            folders = idx
+        }
+        return index[parent].orEmpty().mapNotNull { id -> records[id]?.takeIf { it.visible }?.entry(id) }
             .sortedWith { a, b -> compareUtf8(a.name, b.name).takeIf { it != 0 } ?: a.id.compareTo(b.id) }
-            .toList()
+    }
 
     /** Names from the top level down to [id]. */
     @Synchronized

@@ -82,7 +82,48 @@ class WebDavProvider(
 
     override val info get() = ProviderInfo("webdav", label, config.maxFileSize)
 
-    private fun url(rel: String) = base.scheme + "://" + base.rawAuthority + basePath + rel
+    /** A path below the base, or (starting with `/`) a whole path on the server. */
+    private fun url(rel: String) = base.scheme + "://" + base.rawAuthority + (if (rel.startsWith("/")) rel else basePath + rel)
+
+    /** Where plain copies live: the folder holding the app folder (`…/LightCraft/` → `…/`). */
+    private val plainBase: String = basePath.trimEnd('/').substringBeforeLast('/', "") + "/"
+
+    /** The server path of a plain copy's reference (`/Photos/2025/x.NEF`), each name encoded. */
+    private fun plainPath(key: String): String =
+        plainBase + PlainPath.check(key.removePrefix("/").split('/')).joinToString("/") { enc(it) }
+
+    /** The request path for a stored object's reference. */
+    private fun pathOf(key: String): String = if (key.startsWith("/")) plainPath(key) else ObjectName.parse(key).value
+
+    override val plainFiles: Boolean get() = true
+
+    override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
+        config.maxFileSize?.let { if (data.size > it) throw CloudException.TooLarge(data.size, it) }
+        PlainPath.check(path)
+        var dir = plainBase
+        for (seg in path.dropLast(1)) {
+            dir += enc(seg) + "/"
+            mkcol(dir)
+        }
+        var n = 0
+        while (n < MAX_NUMBERED) {
+            val name = if (n == 0) path.last() else PlainPath.numbered(path.last(), n)
+            val target = dir + enc(name)
+            val there = call("check", "PROPFIND", target, listOf("Depth" to "0", XML), ByteArraySource(PROPFIND_LIST.toByteArray()))
+            if (there.status == 207) { n++; continue }
+            if (there.status != 404) throw error("check", there)
+            val r = call(
+                "upload", "PUT", target,
+                listOf("Content-Type" to PlainDrive.mimeType(name), "If-None-Match" to "*"), data, onSent = onProgress,
+            )
+            when (r.status) {
+                200, 201, 204 -> return RemoteRef("/" + (path.dropLast(1) + name).joinToString("/"))
+                412 -> n++ // made by someone else meanwhile
+                else -> throw error("upload", r)
+            }
+        }
+        throw CloudException.Transient("too many files named like ${path.last()} on \"$label\"")
+    }
 
     private fun call(
         what: String,
@@ -134,6 +175,7 @@ class WebDavProvider(
 
     /** Create collection [rel] (`""` = the base, else `a/b/`); one that exists is fine. */
     private fun mkcol(rel: String) {
+        // also `/…/` paths outside the base, for plain copies
         if (rel in knownDirs) return
         val r = call("create folder", "MKCOL", rel)
         when (r.status) {
@@ -196,8 +238,7 @@ class WebDavProvider(
     }
 
     override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
-        val name = ObjectName.parse(remote.key)
-        val r = call("download", "GET", name.value, maxResponse = maxLen)
+        val r = call("download", "GET", pathOf(remote.key), maxResponse = maxLen)
         if (r.status != 200) throw error("download", r)
         return r.body
     }
@@ -205,8 +246,7 @@ class WebDavProvider(
     override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
         require(offset >= 0 && length >= 0) { "bad range" }
         if (length == 0) return ByteArray(0)
-        val name = ObjectName.parse(remote.key)
-        val r = call("download", "GET", name.value, listOf("Range" to "bytes=$offset-${offset + length - 1}"), maxResponse = maxLen)
+        val r = call("download", "GET", pathOf(remote.key), listOf("Range" to "bytes=$offset-${offset + length - 1}"), maxResponse = maxLen)
         return when (r.status) {
             206 -> r.body
             416 -> ByteArray(0)
@@ -217,8 +257,7 @@ class WebDavProvider(
     }
 
     override fun delete(remote: RemoteRef) {
-        val name = ObjectName.parse(remote.key)
-        val r = call("delete", "DELETE", name.value)
+        val r = call("delete", "DELETE", pathOf(remote.key))
         if (r.status !in setOf(200, 202, 204, 404)) throw error("delete", r)
     }
 
@@ -265,6 +304,10 @@ class WebDavProvider(
 
     companion object {
         const val MAX_RETRIES = 5
+        private const val MAX_NUMBERED = 1000
+
+        /** One path name, percent-encoded for a URL. */
+        internal fun enc(name: String): String = java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
         const val MAX_LISTED = 2_000_000
         const val MAX_FOLDERS = 100_000
         private const val META_MAX = 1L shl 20
