@@ -65,8 +65,11 @@ object Placement {
         return if (s.isFinite()) s else -Double.MAX_VALUE
     }
 
-    /** The account(s) to store a blob on: copies on different providers, best score first. */
-    fun choose(accounts: List<PlacementAccount>, req: PlacementRequest, w: Weights = Weights()): List<PlacementAccount> {
+    /**
+     * The account(s) to store a blob on: copies on different providers, best score first, or
+     * highest [rank] first when given (Shutterkeep's split modes; [score] breaks ties).
+     */
+    fun choose(accounts: List<PlacementAccount>, req: PlacementRequest, w: Weights = Weights(), rank: ((PlacementAccount) -> Double)? = null): List<PlacementAccount> {
         val copies = req.copies.coerceIn(1, MAX_COPIES)
         val open = accounts.filter { it.acceptsUploads }
         if (open.isEmpty()) throw PlacementError.NoAccounts()
@@ -82,7 +85,9 @@ object Placement {
             }
             throw PlacementError.NoSpace()
         }
-        val sorted = ranked.sortedWith { (x, sx), (y, sy) -> sy.compareTo(sx).takeIf { it != 0 } ?: x.id.compareTo(y.id) }
+        val sorted = ranked.sortedWith { (x, sx), (y, sy) ->
+            (if (rank != null) rank(y).compareTo(rank(x)) else 0).takeIf { it != 0 } ?: sy.compareTo(sx).takeIf { it != 0 } ?: x.id.compareTo(y.id)
+        }
         val chosen = ArrayList<PlacementAccount>(copies)
         for ((a, _) in sorted) {
             if (chosen.size == copies) break

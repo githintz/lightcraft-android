@@ -69,6 +69,10 @@ class Fleet(
         Manifest.checkId("device", device)
     }
 
+    /** Shutterkeep's rules (`cloud.placement`): backup accounts, largest files, how new files are split. */
+    @Volatile
+    var rules: PlacementRules = PlacementRules()
+
     fun account(id: String) = accounts.firstOrNull { it.id == id }
 
     /** Read every account's quota; the accounts that couldn't be reached, with why. */
@@ -89,12 +93,40 @@ class Fleet(
     /** Plaintext bytes of this library's files the manifest has on [account]. */
     fun storedOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas }.sumOf { it.size }
 
-    private fun placementAccounts(exclude: Collection<String>): List<PlacementAccount> = accounts.filter { it.id !in exclude }.map { a ->
+    /**
+     * The accounts as placement sees them. A backup account takes a new file only when [backups]
+     * (the background backup adding its copy); a rule's largest file applies with the provider's.
+     */
+    internal fun placementAccounts(exclude: Collection<String>, backups: Boolean = false): List<PlacementAccount> = accounts.filter { it.id !in exclude }.map { a ->
         val total = a.quota?.total
         val used = a.quota?.used ?: 0
         val free = Placement.usableFree(total, used, a.settings.cap, storedOn(a.id))
         val capacity = a.settings.cap ?: total?.let { (it * Placement.DEFAULT_CAP_SHARE).toLong() } ?: 0
-        PlacementAccount(a.id, a.provider.info.provider, free, capacity, a.settings.speed, a.reliability, a.settings.priority, a.settings.acceptsUploads, a.provider.info.maxFileSize)
+        val rule = rules.rule(a.id)
+        val takes = a.settings.acceptsUploads && (rule.role == AccountRole.BACKUP) == backups
+        val largest = listOfNotNull(a.provider.info.maxFileSize, rule.maxFileSize).minOrNull()
+        PlacementAccount(a.id, a.provider.info.provider, free, capacity, a.settings.speed, a.reliability, a.settings.priority, takes, largest)
+    }
+
+    /**
+     * The order the split mode puts accounts in (higher first), null for LightCraft's own score.
+     * By share: the account furthest below its share of what the main accounts hold, with the
+     * new file counted. In order: the first in the order; accounts without one after.
+     */
+    internal fun splitRank(size: Long): ((PlacementAccount) -> Double)? {
+        val r = rules
+        return when (r.mode) {
+            SplitMode.AUTOMATIC -> null
+            SplitMode.ORDER -> { a -> -(r.rule(a.id).order ?: Int.MAX_VALUE).toDouble() }
+            SplitMode.SHARE -> {
+                val mains = accounts.filter { r.rule(it.id).role == AccountRole.MAIN }
+                val stored = mains.associate { it.id to storedOn(it.id) }
+                val total = stored.values.sum() + size
+                val shares = mains.associate { it.id to (r.rule(it.id).share ?: 0.0) }
+                val sum = shares.values.sum().takeIf { it > 0 } ?: 1.0
+                ({ a -> (shares[a.id] ?: 0.0) / sum * total - (stored[a.id] ?: 0) })
+            }
+        }
     }
 
     fun record(kind: OpKind): Op = manifest.record(device, kind)
@@ -103,15 +135,16 @@ class Fleet(
     private fun targets(size: Long, level: Availability, missing: Int, holding: Collection<String>): List<String> {
         val candidates = placementAccounts(holding)
         val req = PlacementRequest(BlobCrypto.encryptedLen(size), level, missing.coerceAtMost(255))
+        val rank = splitRank(req.size)
         return try {
-            Placement.choose(candidates, req, weights).map { it.id }
+            Placement.choose(candidates, req, weights, rank).map { it.id }
         } catch (e: PlacementError.NotEnoughProviders) {
             if (missing <= 1) throw CloudException.QuotaExceeded(e.message ?: "")
             // fewer providers than copies asked for: as many as there are
             val picked = ArrayList<String>()
             val left = candidates.toMutableList()
             while (picked.size < missing) {
-                val first = runCatching { Placement.choose(left, req.copy(copies = 1), weights) }.getOrNull()?.firstOrNull() ?: break
+                val first = runCatching { Placement.choose(left, req.copy(copies = 1), weights, rank) }.getOrNull()?.firstOrNull() ?: break
                 left.removeAll { it.provider == first.provider }
                 picked += first.id
             }
@@ -256,7 +289,20 @@ class Fleet(
             }
         }
         if (target == null) throw lastError ?: CloudException.QuotaExceeded()
-        val a = account(target)!!
+        val newKey = copyReplica(entry, from, target, onProgress)
+        record(OpKind.RemoveReplica(entry.id, from))
+        return target to newKey
+    }
+
+    /**
+     * Copy [entry]'s blob from [from] to [target] (checked against its content as it is read)
+     * and record the new copy; the copy on [from] stays. The new copy's key.
+     */
+    internal fun copyReplica(entry: Entry, from: String, target: String, onProgress: (Long) -> Unit = {}): String {
+        val content = entry.content ?: throw CloudException.Corrupt("${entry.id} has no content")
+        val key = entry.replicas[from] ?: throw CloudException.NotFound("${entry.id} has no copy on $from")
+        val source = account(from) ?: throw CloudException.NotFound("no account $from")
+        val a = account(target) ?: throw CloudException.NotFound("no account $target")
         val newKey = storedBlob(content, target) ?: run {
             val plain = VerifyingSource(BlobReader.open(dataKey, source.provider, RemoteRef(key), entry.size), content)
             val cipher = EncryptingSource(dataKey, plain, rng)
@@ -277,8 +323,7 @@ class Fleet(
         }
         a.note(true)
         record(OpKind.AddReplica(entry.id, target, newKey))
-        record(OpKind.RemoveReplica(entry.id, from))
-        return target to newKey
+        return newKey
     }
 
     /** Delete copies of content no entry uses any more on that account (identical files share a blob). */
@@ -364,11 +409,20 @@ class Fleet(
         return errors
     }
 
+    /** [entry]'s copies in the order to read them: main accounts before backup ones, faster first. */
+    fun readOrder(entry: Entry): List<Pair<String, String>> {
+        val r = rules
+        return entry.replicas.entries.sortedWith(
+            compareBy<Map.Entry<String, String>> { if (r.rule(it.key).role == AccountRole.BACKUP) 1 else 0 }
+                .thenByDescending { account(it.key)?.settings?.speed?.rank ?: 0 },
+        ).map { it.key to it.value }
+    }
+
     /** An entry's content from any account holding it, decrypted and checked against its id. */
     fun restore(entry: Entry): ByteArray {
         val content = entry.content ?: throw CloudException.Corrupt("${entry.id} has no content")
         var last: Exception = CloudException.NotFound()
-        for ((accountId, key) in entry.replicas) {
+        for ((accountId, key) in readOrder(entry)) {
             val a = account(accountId) ?: continue
             try {
                 val plain = BlobCrypto.decrypt(dataKey, a.provider.get(RemoteRef(key), BlobCrypto.encryptedLen(entry.size, BlobCrypto.MIN_SEGMENT)), entry.size)

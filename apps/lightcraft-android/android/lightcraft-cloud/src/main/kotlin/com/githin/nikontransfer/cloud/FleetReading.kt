@@ -19,7 +19,7 @@ import java.nio.file.StandardCopyOption
 fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList()): Pair<String, BlobReader> {
     if (entry.content == null) throw CloudException.Corrupt("${entry.id} has no content")
     var last: Exception = CloudException.NotFound("${entry.id}: no account holding it is available")
-    val order = entry.replicas.entries.sortedBy { (a, _) -> prefer.indexOf(a).let { if (it < 0) Int.MAX_VALUE else it } }
+    val order = readOrder(entry).sortedBy { (a, _) -> prefer.indexOf(a).let { if (it < 0) Int.MAX_VALUE else it } }
     for ((accountId, key) in order) {
         val a = account(accountId) ?: continue
         try {
@@ -44,7 +44,7 @@ fun Fleet.restoreTo(entry: Entry, dest: File, onProgress: (done: Long, total: Lo
     var last: Exception = CloudException.NotFound("${entry.id}: no account holding it is available")
     val parent = dest.absoluteFile.parentFile ?: throw CloudException.InvalidName("no folder for $dest")
     parent.mkdirs()
-    for ((accountId, key) in entry.replicas) {
+    for ((accountId, key) in readOrder(entry)) {
         val a = account(accountId) ?: continue
         val temp = File.createTempFile(".part-", ".tmp", parent)
         try {

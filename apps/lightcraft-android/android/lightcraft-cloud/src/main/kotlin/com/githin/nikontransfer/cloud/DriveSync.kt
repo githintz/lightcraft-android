@@ -80,6 +80,10 @@ class DriveSync private constructor(
     private var settingsBytes: ByteArray? = null
     /** Account settings changed here and not saved yet (null: forget that account's). */
     private val settingsChanges = LinkedHashMap<String, AccountSettings?>()
+    private var rulesContent: ContentId? = null
+    /** Placement rules changed here and not saved yet. */
+    @Volatile
+    private var rulesChange: PlacementRules? = null
 
     val manifest: Manifest get() = fleet.manifest
 
@@ -112,7 +116,38 @@ class DriveSync private constructor(
             }
         }
         synchronized(settingsChanges) { for ((id, s) in settingsChanges) if (s != null) fleet.account(id)?.settings = s }
+        manifest.get(PlacementRules.ID)?.takeIf { !it.trashed && it.content != rulesContent }?.let { e ->
+            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
+                runCatching { PlacementRules.fromJson(bytes) }.getOrNull()?.let { fleet.rules = it }
+                rulesContent = e.content
+            }
+        }
+        rulesChange?.let { fleet.rules = it }
         persist()
+    }
+
+    /** The placement rules changed here and not saved yet, null when none. */
+    fun changedRules(): PlacementRules? = rulesChange
+
+    /** Shutterkeep's placement rules ([PlacementRules]): read from the library, or as changed here. */
+    fun placementRules(): PlacementRules = fleet.rules
+
+    /**
+     * Set the placement rules (backup accounts, largest files, how new files are split): used
+     * here at once, and saved to the library's `cloud.placement` entry with the next [save], so
+     * every device with the shared library places files the same way. Works offline; the whole
+     * set is written, the later change winning.
+     */
+    @StorageManagerApi
+    fun setPlacementRules(rules: PlacementRules) {
+        checkWritable()
+        for ((_, r) in rules.accounts) {
+            r.share?.let { if (it !in 0.0..1.0) throw CloudException.InvalidName("a share is from 0 to 100 %") }
+            r.maxFileSize?.let { if (it <= 0) throw CloudException.InvalidName("the largest file must be more than 0") }
+        }
+        fleet.rules = rules
+        rulesChange = rules
+        changed()
     }
 
     /** The account settings changed here and not saved yet (what this device knows best). */
@@ -189,6 +224,142 @@ class DriveSync private constructor(
             afterEach()
         }
         return DrainResult(moved, dropped, failed, copiesOn(account).size)
+    }
+
+    /** How far the main accounts are from the split rules' targets, and what has no backup copy. */
+    fun balance(): BalanceReport = fleet.balance()
+
+    /**
+     * Move files between the main accounts towards the split rules' targets ([balance]), at most
+     * [maxBytes] of them: each is copied to its new account (checked as it is read), then the old
+     * copy is dropped from the manifest and deleted after the next [save]. [stop] ends it between
+     * files; [afterEach] runs after each (to save now and then). A file that can't be moved keeps
+     * its copy where it is and is listed.
+     */
+    @StorageManagerApi
+    fun rebalance(
+        maxBytes: Long,
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
+        afterEach: () -> Unit = {},
+    ): StorageRunResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val moves = fleet.planMoves(maxBytes)
+        var files = 0
+        var bytes = 0L
+        val failed = ArrayList<Pair<String, String>>()
+        var i = 0
+        for (m in moves) {
+            if (stop()) break
+            val e = manifest.get(m.id)
+            val content = e?.content
+            if (e == null || content == null || e.trashed || m.from !in e.replicas || m.to in e.replicas) { i++; continue }
+            val key = e.replicas[m.from]!!
+            val total = BlobCrypto.encryptedLen(e.size)
+            onProgress(i, moves.size, e.name, 0, total)
+            try {
+                val newKey = fleet.copyReplica(e, m.from, m.to) { onProgress(i, moves.size, e.name, it, total) }
+                fleet.record(OpKind.RemoveReplica(e.id, m.from))
+                if (manifest.get(e.id) == null) fleet.deleteUnused(listOf(Triple(m.to, newKey, content)))
+                synchronized(purge) { purge += Triple(m.from, key, content) }
+                files++
+                bytes += e.size
+                changed()
+            } catch (ex: CloudException) {
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+            }
+            i++
+            afterEach()
+        }
+        return StorageRunResult(files, bytes, failed, moves.size - i)
+    }
+
+    /**
+     * Copy files with no copy on a backup account to one ([Fleet.backupTarget]), at most
+     * [maxBytes] of them, in the manifest's order. The copy is read from a main account (checked as it is
+     * read) and recorded; nothing is removed. Files no backup account can take (too large, no
+     * room) are listed in [StorageRunResult.tooLarge] or [StorageRunResult.failed].
+     */
+    @StorageManagerApi
+    fun backUp(
+        maxBytes: Long,
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
+        afterEach: () -> Unit = {},
+    ): StorageRunResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
+        if (backups.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
+        val todo = manifest.entries()
+            .filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() && it.replicas.keys.none { a -> a in backups } }
+            .toList()
+        var files = 0
+        var bytes = 0L
+        val failed = ArrayList<Pair<String, String>>()
+        val tooLarge = ArrayList<String>()
+        var i = 0
+        for (first in todo) {
+            if (stop() || bytes >= maxBytes) break
+            i++
+            val e = manifest.get(first.id) ?: continue
+            if (e.trashed || e.replicas.keys.any { it in backups }) continue
+            val largest = fleet.accounts.filter { it.id in backups && it.settings.acceptsUploads }.maxOfOrNull { a ->
+                listOfNotNull(a.provider.info.maxFileSize, fleet.rules.rule(a.id).maxFileSize).minOrNull() ?: Long.MAX_VALUE
+            } ?: 0
+            if (BlobCrypto.encryptedLen(e.size) > largest) { tooLarge += e.name; continue }
+            val to = fleet.backupTarget(e)
+            if (to == null) {
+                failed += e.name to "no backup account has room for it"
+                continue
+            }
+            val from = fleet.readOrder(e).firstOrNull { it.first != to && fleet.account(it.first) != null }?.first
+            if (from == null) {
+                failed += e.name to "no account this phone uses has a copy"
+                continue
+            }
+            val total = BlobCrypto.encryptedLen(e.size)
+            onProgress(i - 1, todo.size, e.name, 0, total)
+            try {
+                fleet.copyReplica(e, from, to) { onProgress(i - 1, todo.size, e.name, it, total) }
+                files++
+                bytes += e.size
+                changed()
+            } catch (ex: CloudException) {
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+            }
+            afterEach()
+        }
+        return StorageRunResult(files, bytes, failed, todo.size - i, tooLarge)
+    }
+
+    /**
+     * Check that every copy the manifest has on the backup accounts is still there (one listing
+     * per account): a missing one is dropped from the manifest, so the next [backUp] copies the
+     * file again. How many were missing. An account that can't be listed is skipped.
+     */
+    @StorageManagerApi
+    fun checkBackups(): Int {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        var missing = 0
+        for (a in fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }) {
+            val listed = try {
+                a.provider.list("blobs/").map { it.remote.key }.toHashSet()
+            } catch (e: CloudException) {
+                continue
+            }
+            for (e in manifest.entries().toList()) {
+                val key = e.replicas[a.id] ?: continue
+                if (key !in listed) {
+                    fleet.record(OpKind.RemoveReplica(e.id, a.id))
+                    missing++
+                }
+            }
+        }
+        if (missing > 0) changed()
+        return missing
     }
 
     /**
@@ -436,6 +607,7 @@ class DriveSync private constructor(
         checkWritable()
         pull() // another device may have saved meanwhile
         saveSettings()
+        saveRules()
         val gone = fleet.storeEverywhere(DriveMeta.ID, DriveMeta.FILE, Availability.INSTANT, metaJson())
         fleet.deleteUnused(gone)
         fleet.saveManifest()
@@ -482,6 +654,15 @@ class DriveSync private constructor(
         }
         if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
         changed()
+    }
+
+    /** The placement rules changed here, written over the copy read. */
+    private fun saveRules() {
+        val r = rulesChange ?: return
+        val bytes = r.toJson()
+        fleet.deleteUnused(fleet.storeEverywhere(PlacementRules.ID, PlacementRules.NAME, Availability.INSTANT, bytes))
+        rulesContent = ContentId.of(bytes)
+        if (rulesChange === r) rulesChange = null
     }
 
     /** The account settings changed here, written over the newest `cloud.settings` read. */
@@ -753,6 +934,9 @@ class DriveSync private constructor(
             }).toString().toByteArray(Charsets.UTF_8)
             writeAtomic(purgeFile, BlobCrypto.encrypt(fleet.dataKey, json))
         }
+        val rulesFile = File(dir, RULES_FILE)
+        val rules = rulesChange
+        if (rules == null) rulesFile.delete() else writeAtomic(rulesFile, BlobCrypto.encrypt(fleet.dataKey, rules.toJson()))
         val changes = synchronized(settingsChanges) { LinkedHashMap(settingsChanges) }
         val settingsFile = File(dir, SETTINGS_FILE)
         if (changes.isEmpty()) {
@@ -782,6 +966,7 @@ class DriveSync private constructor(
         private const val DIRTY_FILE = "unsaved"
         private const val PURGE_FILE = "purge.enc"
         private const val SETTINGS_FILE = "settings.enc"
+        private const val RULES_FILE = "placement.enc"
         /** Each account's `account.json`: which vault account it is. */
         const val ACCOUNT_MARKER = "account.json"
         /** The top of My Drive, as LightCraft's drive.list calls it. */
@@ -841,8 +1026,12 @@ class DriveSync private constructor(
                     for ((id, v) in o) settings[id] = if (v is kotlinx.serialization.json.JsonNull) null else AccountSettings.fromJson(v)
                 }
             }
+            val rules = File(localDir ?: File("."), RULES_FILE).takeIf { localDir != null && it.isFile }?.let { f ->
+                runCatching { PlacementRules.fromJson(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 1L shl 20)) }.getOrNull()
+            }
             return DriveSync(Fleet(accounts, vault.dataKey, device, manifest, rng), localDir, meta, skipped, vault.requires, now, rng).also {
                 if (dirty) it.changes = 1
+                rules?.let { r -> it.rulesChange = r; it.fleet.rules = r }
                 it.purge += purge
                 it.settingsChanges += settings
                 for ((id, s) in settings) if (s != null) it.fleet.account(id)?.settings = s
