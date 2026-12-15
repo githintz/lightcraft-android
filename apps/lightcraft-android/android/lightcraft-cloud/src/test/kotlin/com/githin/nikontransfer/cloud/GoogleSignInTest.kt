@@ -143,6 +143,24 @@ class GoogleSignInTest {
     }
 
     @Test
+    fun `idle connections the browser opened ahead don't hold up the redirect`() {
+        val signIn = GoogleSignIn(client)
+        val state = query(signIn.authorizeUrl).getValue("state")
+        val port = signIn.redirectUri.substringAfterLast(':').toInt()
+        // preconnects: open, then send nothing (as Chrome does), more than the old backlog of 4
+        val idle = List(6) { java.net.Socket("127.0.0.1", port) }
+        var page: Pair<Int, String>? = null
+        val browser = thread { page = browse("${signIn.redirectUri}/?code=c1&state=$state") }
+        val started = System.currentTimeMillis()
+        val code = signIn.waitForCode(10_000) { ok, msg -> "$ok $msg" }
+        browser.join()
+        idle.forEach { it.close() }
+        assertEquals("c1", code)
+        assertEquals(200, page!!.first)
+        assertTrue(System.currentTimeMillis() - started < 5_000, "answered without waiting on the idle connections")
+    }
+
+    @Test
     fun `a refused sign-in says so`() {
         GoogleSignIn(client).use { signIn ->
             val state = query(signIn.authorizeUrl).getValue("state")

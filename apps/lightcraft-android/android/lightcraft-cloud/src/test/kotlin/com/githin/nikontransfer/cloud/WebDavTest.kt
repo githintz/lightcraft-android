@@ -1,0 +1,276 @@
+package com.githin.nikontransfer.cloud
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A small WebDAV server (PROPFIND, MKCOL, PUT, GET with ranges, DELETE) with faults to inject. */
+class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
+    val files = ConcurrentHashMap<String, ByteArray>()
+    val dirs: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { add("/dav/") }
+    val methods = ArrayList<String>()
+    var puts = 0
+    /** The next N requests answer 503. */
+    var unavailable = 0
+    /** Quota to report, as (available, used); null reports none. */
+    var quota: Pair<Long, Long>? = null
+    /** Ignore Range headers (send everything). */
+    var noRanges = false
+    /** Answer hrefs as full URLs. */
+    var fullHrefs = false
+    var password = "pw"
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val url get() = "http://127.0.0.1:${server.address.port}$root"
+
+    init {
+        server.createContext("/") { ex -> runCatching { handle(ex) }.onFailure { it.printStackTrace(); ex.sendResponseHeaders(500, -1) }; ex.close() }
+        server.start()
+    }
+
+    override fun close() = server.stop(0)
+
+    private fun handle(ex: HttpExchange) {
+        val method = ex.requestMethod
+        synchronized(methods) { methods += method }
+        val body = ex.requestBody.readBytes()
+        if (unavailable > 0) {
+            unavailable--
+            return ex.sendResponseHeaders(503, -1)
+        }
+        val expected = "Basic " + Base64.getEncoder().encodeToString("me:$password".toByteArray())
+        if (ex.requestHeaders.getFirst("Authorization") != expected) return ex.sendResponseHeaders(401, -1)
+        val path = URLDecoder.decode(ex.requestURI.rawPath, "UTF-8")
+        val parent = path.trimEnd('/').substringBeforeLast('/') + "/"
+        when (method) {
+            "MKCOL" -> {
+                val dir = if (path.endsWith("/")) path else "$path/"
+                when {
+                    dir in dirs -> ex.sendResponseHeaders(405, -1)
+                    parent !in dirs -> ex.sendResponseHeaders(409, -1)
+                    else -> { dirs += dir; ex.sendResponseHeaders(201, -1) }
+                }
+            }
+            "PUT" -> {
+                if (parent !in dirs) return ex.sendResponseHeaders(409, -1)
+                puts++
+                val existed = files.containsKey(path)
+                files[path] = body
+                ex.sendResponseHeaders(if (existed) 204 else 201, -1)
+            }
+            "GET" -> {
+                val data = files[path] ?: return ex.sendResponseHeaders(404, -1)
+                val range = ex.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.split('-')
+                if (range != null && !noRanges) {
+                    val from = range[0].toLong()
+                    if (from >= data.size) return ex.sendResponseHeaders(416, -1)
+                    val to = minOf(range[1].toLong(), data.size - 1L)
+                    val part = data.copyOfRange(from.toInt(), to.toInt() + 1)
+                    ex.sendResponseHeaders(206, part.size.toLong())
+                    ex.responseBody.write(part)
+                } else {
+                    ex.sendResponseHeaders(200, data.size.toLong())
+                    ex.responseBody.write(data)
+                }
+            }
+            "DELETE" -> ex.sendResponseHeaders(if (files.remove(path) != null) 204 else 404, -1)
+            "PROPFIND" -> {
+                val depth = ex.requestHeaders.getFirst("Depth")
+                val xml = StringBuilder("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">""")
+                fun href(p: String) = (if (fullHrefs) "http://127.0.0.1:${server.address.port}" else "") + p.replace(" ", "%20")
+                fun file(p: String, size: Int) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>$size</d:getcontentlength></d:prop></d:propstat></d:response>")
+                fun dir(p: String) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>")
+                val asDir = if (path.endsWith("/")) path else "$path/"
+                when {
+                    asDir in dirs -> {
+                        dir(asDir)
+                        if (String(body).contains("quota") && quota != null) {
+                            xml.append("<d:response><d:href>${href(asDir)}</d:href><d:propstat><d:prop><d:quota-available-bytes>${quota!!.first}</d:quota-available-bytes><d:quota-used-bytes>${quota!!.second}</d:quota-used-bytes></d:prop></d:propstat></d:response>")
+                        }
+                        if (depth == "1") {
+                            dirs.filter { it != asDir && it.startsWith(asDir) && it.removePrefix(asDir).trimEnd('/').none { c -> c == '/' } }.forEach(::dir)
+                            files.filter { it.key.startsWith(asDir) && '/' !in it.key.removePrefix(asDir) }.forEach { (p, d) -> file(p, d.size) }
+                        }
+                    }
+                    files.containsKey(path) -> file(path, files[path]!!.size)
+                    else -> return ex.sendResponseHeaders(404, -1)
+                }
+                xml.append("</d:multistatus>")
+                val bytes = xml.toString().toByteArray()
+                ex.sendResponseHeaders(207, bytes.size.toLong())
+                ex.responseBody.write(bytes)
+            }
+            else -> ex.sendResponseHeaders(405, -1)
+        }
+    }
+}
+
+class WebDavTest {
+    private val dav = FakeDav()
+    private val waits = ArrayList<Long>()
+
+    @AfterEach
+    fun close() = dav.close()
+
+    private fun provider(maxFile: Long? = null, url: String = dav.url) =
+        WebDavProvider(WebDavConfig(url, "me", "pw", maxFile), "OpenDrive", sleep = { waits += it }).also { it.ensureRoot() }
+
+    @Test
+    fun `objects round trip in folders made as needed, list by prefix, and delete`() {
+        val p = provider()
+        val snaps = (1..3).map { ObjectName.parse("manifest/snapshot-$it.json.enc") }
+        for ((i, n) in snaps.withIndex()) p.put(n, ByteArraySource(ByteArray(10 + i) { 7 }))
+        val blob = ObjectName.blob(ContentId.of("x".toByteArray()))
+        val ref = p.put(blob, ByteArraySource("x".toByteArray()))
+        p.put(ObjectName.parse("vault.enc"), ByteArraySource(ByteArray(5)))
+        assertTrue("/dav/LightCraft/blobs/" in dav.dirs)
+        assertEquals(snaps.map { it.value }, p.list(ObjectName.SNAPSHOT_PREFIX).map { it.name.value })
+        assertEquals(listOf(10L, 11, 12), p.list(ObjectName.SNAPSHOT_PREFIX).map { it.size })
+        assertEquals(5, p.list().size)
+        assertEquals(listOf(blob.value), p.list("blobs/").map { it.name.value })
+        assertContentEquals("x".toByteArray(), p.get(ref, 10))
+        assertThrows<CloudException.TooLarge> { p.get(RemoteRef(snaps[2].value), 5) }
+        p.delete(ref)
+        p.delete(ref) // already gone: fine
+        assertEquals(4, p.list().size)
+        assertTrue(p.list("nothing/here").isEmpty())
+    }
+
+    @Test
+    fun `a blob that is already there isn't sent again, a different-sized one is`() {
+        val p = provider()
+        val blob = ObjectName.blob(ContentId.of("same".toByteArray()))
+        p.put(blob, ByteArraySource("same".toByteArray()))
+        p.put(blob, ByteArraySource("same".toByteArray()))
+        assertEquals(1, dav.puts)
+        dav.files[dav.files.keys.single()] = ByteArray(2)
+        p.put(blob, ByteArraySource("same".toByteArray()))
+        assertEquals(2, dav.puts)
+    }
+
+    @Test
+    fun `ranges are read, and a server that ignores them still gives the right bytes`() {
+        val p = provider()
+        val data = ByteArray(1000) { it.toByte() }
+        val ref = p.put(ObjectName.blob(ContentId.of(data)), ByteArraySource(data))
+        assertContentEquals(data.copyOfRange(100, 150), p.getRange(ref, 100, 50))
+        assertContentEquals(data.copyOfRange(990, 1000), p.getRange(ref, 990, 50))
+        assertEquals(0, p.getRange(ref, 5000, 10).size)
+        dav.noRanges = true
+        assertContentEquals(data.copyOfRange(100, 150), p.getRange(ref, 100, 50))
+    }
+
+    @Test
+    fun `quota comes from the server, else from what the app folder holds`() {
+        val p = provider()
+        p.put(ObjectName.parse("vault.enc"), ByteArraySource(ByteArray(40)))
+        assertEquals(Quota(null, 40), p.quota())
+        dav.quota = 1000L to 500L
+        assertEquals(Quota(1500, 500), p.quota())
+    }
+
+    @Test
+    fun `a file over the plan's limit is refused before it is sent`() {
+        val p = provider(maxFile = 100)
+        assertEquals(100L, p.info.maxFileSize)
+        assertThrows<CloudException.TooLarge> { p.put(ObjectName.parse("vault.enc"), ByteArraySource(ByteArray(101))) }
+        assertEquals(0, dav.puts)
+    }
+
+    @Test
+    fun `server errors are retried, a wrong password is refused with what to do`() {
+        val p = provider()
+        dav.unavailable = 2
+        p.put(ObjectName.parse("vault.enc"), ByteArraySource(ByteArray(3)))
+        assertEquals(2, waits.size)
+        dav.password = "changed"
+        val e = assertThrows<CloudException.Denied> { p.list() }
+        assertTrue("Change password" in e.message!!)
+    }
+
+    @Test
+    fun `full-URL hrefs and spaces in the folder name are understood`() {
+        dav.close()
+        FakeDav("/dav/Light Craft/").use { d ->
+            d.fullHrefs = true
+            val p = WebDavProvider(WebDavConfig(d.url, "me", "pw"), "NAS", sleep = {}).also { it.ensureRoot() }
+            p.put(ObjectName.parse("manifest/snapshot-1.json.enc"), ByteArraySource(ByteArray(3)))
+            assertEquals(listOf("manifest/snapshot-1.json.enc"), p.list().map { it.name.value })
+        }
+    }
+
+    @Test
+    fun `settings are checked, kept as LightCraft's, and the password is never printed`() {
+        assertThrows<CloudException.Denied> { WebDavProvider(WebDavConfig("http://nas.example/dav/", "me", "pw"), "t") }
+        assertThrows<CloudException.InvalidName> { WebDavProvider(WebDavConfig("ftp://h/x/", "me", "pw"), "t") }
+        assertThrows<CloudException.InvalidName> { WebDavProvider(WebDavConfig("https://h/x/?a=1", "me", "pw"), "t") }
+        val c = WebDavConfig("https://webdav.opendrive.com/LightCraft", "me", "hunter2", WebDavConfig.OPENDRIVE_FREE_MAX_FILE)
+        assertTrue("hunter2" !in c.toString())
+        val json = c.toJson()
+        assertEquals(setOf("url", "user", "password", "max_file_size"), json.keys)
+        assertEquals(c, WebDavConfig.fromJson(json))
+        assertNull(WebDavConfig.fromJson(buildJsonObject { put("url", JsonPrimitive("https://h/")) }).maxFileSize)
+        assertEquals("https://webdav.opendrive.com/LightCraft/", WebDavConfig.folderUrl(c.url))
+        val opened = DriveSync.defaultProvider()(AccountSecret("od", "webdav", "OpenDrive", json))
+        assertIs<WebDavProvider>(opened)
+    }
+
+    @Test
+    fun `LightCraft's library is read and takes uploads over WebDAV`() {
+        val fixture = java.io.File(javaClass.getResource("/lightcraft-library")!!.toURI())
+        val servers = HashMap<String, FakeDav>()
+        fun serverFor(id: String) = servers.getOrPut(id) {
+            FakeDav().also { d ->
+                d.dirs += "/dav/LightCraft/"
+                java.io.File(fixture, id).walkTopDown().forEach { f ->
+                    val rel = f.relativeTo(java.io.File(fixture, id)).invariantSeparatorsPath
+                    if (f.isDirectory && rel.isNotEmpty()) d.dirs += "/dav/LightCraft/$rel/"
+                    if (f.isFile) d.files["/dav/LightCraft/$rel"] = f.readBytes()
+                }
+            }
+        }
+        try {
+            val vault = Vault.open(java.io.File(fixture, "acct-a/vault.enc").readBytes(), "correct horse battery")
+            val temp = kotlin.io.path.createTempDirectory("dav").toFile()
+            val providers = { s: AccountSecret -> WebDavProvider(WebDavConfig(serverFor(s.id).url, "me", "pw"), s.label, sleep = {}) }
+            val sync = DriveSync.open(vault, "dev-shutterkeepdav001", java.io.File(temp, "a"), providers).also { it.pull() }
+            val before = sync.manifest.entries().count()
+            val bytes = ByteArray(300_000) { (it % 13).toByte() }
+            val up = sync.uploadTo(PhotoFile("from-dav.jpg", ByteArraySource(bytes), null), null, Availability.STANDARD, 1)
+            assertIs<UploadResult.Stored>(up)
+            sync.save()
+            val fresh = DriveSync.open(vault, "dev-shutterkeepdav002", java.io.File(temp, "b"), providers).also { it.pull() }
+            assertEquals(before + 1, fresh.manifest.entries().count())
+            assertContentEquals(bytes, fresh.fleet.restore(fresh.manifest.get(up.entryId)!!))
+            temp.deleteRecursively()
+        } finally {
+            servers.values.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun `hrefs outside the app folder are ignored, multistatus is parsed with any prefix`() {
+        val p = WebDavProvider(WebDavConfig("https://cloud.example/remote.php/dav/files/me/Light%20Craft/", "me", "pw"), "t")
+        assertEquals("blobs/ab/x.bin", p.relative("/remote.php/dav/files/me/Light%20Craft/blobs/ab/x.bin"))
+        assertEquals("blobs/", p.relative("https://cloud.example/remote.php/dav/files/me/Light Craft/blobs/"))
+        assertNull(p.relative("/remote.php/dav/files/me/Other/x"))
+        val xml = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>/a/b&amp;c</D:href><D:propstat><D:prop><D:resourcetype><D:collection /></D:resourcetype></D:prop></D:propstat></D:response>
+<response xmlns="DAV:"><href>/a/x</href><propstat><prop><getcontentlength>42</getcontentlength></prop></propstat></response></D:multistatus>"""
+        val rs = WebDavProvider.responses(xml)
+        assertEquals(2, rs.size)
+        assertEquals(listOf("/a/b&c"), WebDavProvider.elements(rs[0], "href"))
+        assertEquals(listOf("42"), WebDavProvider.elements(rs[1], "getcontentlength"))
+    }
+}

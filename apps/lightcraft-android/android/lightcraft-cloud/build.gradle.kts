@@ -26,6 +26,8 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     // Argon2id for the vault's passphrase (MIT-style licence)
     implementation(libs.bouncycastle.prov)
+    // WebDAV accounts (OpenDrive): PROPFIND and MKCOL (Apache 2.0)
+    implementation(libs.okhttp)
 
     testImplementation(kotlin("test"))
     testImplementation(platform(libs.junit.bom))

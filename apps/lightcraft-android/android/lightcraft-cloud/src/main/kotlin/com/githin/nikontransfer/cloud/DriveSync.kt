@@ -850,9 +850,10 @@ class DriveSync private constructor(
         }
 
         /** A provider for the account kinds the phone supports (Google Drive). */
-        fun defaultProvider(http: Http = UrlConnectionHttp()): (AccountSecret) -> Provider? = { s ->
+        fun defaultProvider(http: Http = UrlConnectionHttp(), davHttp: Http = OkHttpTransport()): (AccountSecret) -> Provider? = { s ->
             when (s.provider) {
                 "gdrive" -> GoogleDriveProvider(GoogleDriveConfig.fromJson(s.config), s.label, http)
+                "webdav" -> WebDavProvider(WebDavConfig.fromJson(s.config), s.label, davHttp)
                 else -> null
             }
         }

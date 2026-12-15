@@ -44,7 +44,7 @@ class GoogleSignIn(
     private val authUrl: String = "https://accounts.google.com/o/oauth2/v2/auth",
     val tokenUrl: String = "https://oauth2.googleapis.com/token",
 ) : AutoCloseable {
-    private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val redirectUri = "http://127.0.0.1:${server.localPort}"
     private val verifier = b64(ByteArray(32).also(rng::fill))
     private val state = b64(ByteArray(16).also(rng::fill))
@@ -65,55 +65,77 @@ class GoogleSignIn(
     /**
      * Wait for the browser to come back (up to [timeoutMs]) and answer it with [donePage]; the
      * code. Requests that aren't the redirect (a favicon) get a 404 and waiting goes on.
+     *
+     * Each connection is answered on its own thread: browsers open spare connections ahead of time
+     * (preconnects) and send nothing on them, and one of those mustn't hold up the real redirect
+     * queued behind it (the page then timed out and had to be reloaded).
      */
     fun waitForCode(timeoutMs: Int, donePage: (ok: Boolean, message: String) -> String): String {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (true) {
-            val left = deadline - System.currentTimeMillis()
-            if (left <= 0) throw CloudException.Transient("the sign-in wasn't finished in time")
-            server.soTimeout = left.toInt().coerceAtLeast(1)
-            val socket = try {
-                server.accept()
-            } catch (e: SocketTimeoutException) {
-                throw CloudException.Transient("the sign-in wasn't finished in time")
-            } catch (e: IOException) {
-                throw CloudException.Transient("sign-in stopped (${e.message})")
+        val result = java.util.concurrent.LinkedBlockingQueue<Result<String>>()
+        val acceptor = Thread({
+            while (!server.isClosed) {
+                val socket = try {
+                    server.accept()
+                } catch (e: IOException) {
+                    if (!server.isClosed) result.offer(Result.failure(CloudException.Transient("sign-in stopped (${e.message})")))
+                    return@Thread
+                }
+                Thread({ answer(socket, donePage)?.let(result::offer) }, "sign-in-request").apply { isDaemon = true }.start()
             }
-            socket.use { s ->
-                s.soTimeout = 10_000
-                val line = runCatching { readRequestLine(s.getInputStream()) }.getOrNull() ?: return@use
-                val target = line.split(' ').getOrNull(1) ?: return@use
-                fun answer(status: String, html: String) {
-                    val body = html.toByteArray()
-                    s.getOutputStream().apply {
-                        write("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n".toByteArray())
-                        write(body)
-                        flush()
-                    }
+        }, "sign-in-listener").apply { isDaemon = true }
+        acceptor.start()
+        try {
+            val r = result.poll(timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
+                ?: throw CloudException.Transient("the sign-in wasn't finished in time")
+            return r.getOrThrow()
+        } catch (e: InterruptedException) {
+            throw CloudException.Transient("sign-in stopped")
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    /** One browser connection: null when it wasn't the redirect (answered, waiting goes on). */
+    private fun answer(socket: java.net.Socket, donePage: (ok: Boolean, message: String) -> String): Result<String>? = socket.use { s ->
+        s.soTimeout = 15_000
+        val line = runCatching { readRequestLine(s.getInputStream()) }.getOrNull() ?: return null
+        val target = line.split(' ').getOrNull(1) ?: return null
+        fun reply(status: String, html: String) {
+            val body = html.toByteArray()
+            runCatching {
+                s.getOutputStream().apply {
+                    write("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n".toByteArray())
+                    write(body)
+                    flush()
                 }
-                val path = target.substringBefore('?')
-                if (path != "/" || !target.contains('?')) return@use answer("404 Not Found", "")
-                val q = target.substringAfter('?').split('&').filter { it.isNotEmpty() }.associate {
-                    val (k, v) = (it.split('=', limit = 2) + "").take(2)
-                    URLDecoder.decode(k, "UTF-8") to URLDecoder.decode(v, "UTF-8")
-                }
-                if (q["state"] != state) {
-                    answer("400 Bad Request", donePage(false, "This sign-in page is out of date. Start again in Shutterlink."))
-                    return@use
-                }
-                q["error"]?.let { err ->
-                    val msg = if (err == "access_denied") "Access wasn't allowed." else "Google said: ${err.filter { c -> c.isLetterOrDigit() || c == '_' }.take(60)}"
-                    answer("200 OK", donePage(false, msg))
-                    throw CloudException.Denied(msg)
-                }
-                val code = q["code"]?.takeIf { it.isNotEmpty() && it.length < 2048 } ?: run {
-                    answer("400 Bad Request", donePage(false, "Google's answer had no code."))
-                    throw CloudException.Corrupt("Google's answer had no code")
-                }
-                answer("200 OK", donePage(true, "Signed in."))
-                return code
             }
         }
+        val path = target.substringBefore('?')
+        if (path != "/" || !target.contains('?')) {
+            reply("404 Not Found", "")
+            return null
+        }
+        val q = runCatching {
+            target.substringAfter('?').split('&').filter { it.isNotEmpty() }.associate {
+                val (k, v) = (it.split('=', limit = 2) + "").take(2)
+                URLDecoder.decode(k, "UTF-8") to URLDecoder.decode(v, "UTF-8")
+            }
+        }.getOrElse { emptyMap() }
+        if (q["state"] != state) {
+            reply("400 Bad Request", donePage(false, "This sign-in page is out of date. Start again in the app."))
+            return null
+        }
+        q["error"]?.let { err ->
+            val msg = if (err == "access_denied") "Access wasn't allowed." else "Google said: ${err.filter { c -> c.isLetterOrDigit() || c == '_' }.take(60)}"
+            reply("200 OK", donePage(false, msg))
+            return Result.failure(CloudException.Denied(msg))
+        }
+        val code = q["code"]?.takeIf { it.isNotEmpty() && it.length < 2048 } ?: run {
+            reply("400 Bad Request", donePage(false, "Google's answer had no code."))
+            return Result.failure(CloudException.Corrupt("Google's answer had no code"))
+        }
+        reply("200 OK", donePage(true, "Signed in."))
+        Result.success(code)
     }
 
     /** Trade the code for tokens; the refresh token (LightCraft's account `refresh_token`). */
