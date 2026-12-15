@@ -94,6 +94,26 @@ class Fleet(
     fun storedOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas }.sumOf { it.size }
 
     /**
+     * Whether [e]'s copy on [account] is a file read in place from one of the account's photo
+     * folders ([PlacementRules.sources]): it stays where it is, and rebalancing and backup leave
+     * the file alone (an archive of terabytes isn't copied about on its own).
+     */
+    fun inPlace(e: Entry, account: String): Boolean {
+        val k = e.replicas[account] ?: return false
+        if (!PlainKey.isPlain(k)) return false
+        val sources = rules.sources
+        if (sources.isEmpty()) return false
+        val ref = PlainKey.remote(k).key
+        return sources.any { it.account == account && ref.startsWith("/" + it.path.joinToString("/") + "/") }
+    }
+
+    /** Whether any copy of [e] is read in place ([inPlace]). */
+    fun inPlace(e: Entry): Boolean = rules.sources.isNotEmpty() && e.replicas.keys.any { inPlace(e, it) }
+
+    /** What [storedOn] counts, less files read in place: what rebalancing may move. */
+    fun movableOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas && !inPlace(it, account) }.sumOf { it.size }
+
+    /**
      * The accounts as placement sees them. A backup account takes a new file only when [backups]
      * (the background backup adding its copy); a rule's largest file applies with the provider's.
      */

@@ -121,7 +121,7 @@ internal object Balance {
 fun Fleet.balance(): BalanceReport {
     val r = rules
     val mains = placementAccounts(emptyList()).filter { r.rule(it.id).role == AccountRole.MAIN }
-    val stored = mains.associate { it.id to storedOn(it.id) }
+    val stored = mains.associate { it.id to movableOn(it.id) }
     val targets = Balance.targets(r, mains, stored)
     val total = targets.keys.sumOf { stored[it] ?: 0 }
     val misplaced = Balance.misplaced(stored, targets)
@@ -130,7 +130,7 @@ fun Fleet.balance(): BalanceReport {
     var bytes = 0L
     if (backups.isNotEmpty()) {
         for (e in manifest.entries()) {
-            if (e.trashed || e.content == null || e.replicas.isEmpty()) continue
+            if (e.trashed || e.content == null || e.replicas.isEmpty() || inPlace(e)) continue
             if (e.replicas.keys.none { it in backups }) {
                 files++
                 bytes += e.size
@@ -157,7 +157,7 @@ internal fun Fleet.planMoves(maxBytes: Long): List<BalanceMove> {
     val r = rules
     val mains = placementAccounts(emptyList()).filter { r.rule(it.id).role == AccountRole.MAIN }
     val byId = mains.associateBy { it.id }
-    val stored = mains.associate { it.id to storedOn(it.id) }.toMutableMap()
+    val stored = mains.associate { it.id to movableOn(it.id) }.toMutableMap()
     val targets = Balance.targets(r, mains, stored)
     if (targets.isEmpty()) return emptyList()
     // a little slack so a file doesn't bounce between two accounts near their targets
@@ -169,7 +169,7 @@ internal fun Fleet.planMoves(maxBytes: Long): List<BalanceMove> {
     for (from in targets.keys.sortedByDescending { (stored[it] ?: 0) - targets[it]!! }) {
         var excess = (stored[from] ?: 0) - targets[from]!!
         if (excess <= slack) continue
-        for (e in entries.filter { from in it.replicas }.sortedByDescending { it.size }) {
+        for (e in entries.filter { from in it.replicas && !inPlace(it, from) }.sortedByDescending { it.size }) {
             if (excess <= slack || planned >= maxBytes) break
             if (e.size > excess + slack) continue
             val size = BlobCrypto.encryptedLen(e.size)

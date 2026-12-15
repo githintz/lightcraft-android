@@ -292,7 +292,7 @@ class DriveSync private constructor(
         val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
         if (backups.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
         val todo = manifest.entries()
-            .filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() && it.replicas.keys.none { a -> a in backups } }
+            .filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() && it.replicas.keys.none { a -> a in backups } && !fleet.inPlace(it) }
             .toList()
         var files = 0
         var bytes = 0L

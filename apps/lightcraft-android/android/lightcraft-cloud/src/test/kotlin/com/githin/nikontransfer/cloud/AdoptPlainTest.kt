@@ -158,4 +158,27 @@ class AdoptPlainTest {
         assertEquals(listOf(PlainSource("acct-od", listOf("Photos"))), back.sources)
         assertFalse(back.withSource(PlainSource("acct-od", listOf("Photos")), keep = false).sources.any())
     }
+
+    @Test
+    fun `files read in place are never moved by rebalancing or copied by backup`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000009")
+        val (a, b) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        val root = plainRoot(dir, a)
+        for (i in 0 until 20) write(root, "Photos/2019/2019-06-14/DSC_%04d.NEF".format(i), bytes(200_000, i))
+        s.addSource(PlainSource(a, listOf("Photos")))
+        // a main account holding far more than its share: the archive still stays where it is
+        s.setPlacementRules(s.placementRules().copy(mode = SplitMode.SHARE).withRule(a, AccountRule(share = 0.1)).withRule(b, AccountRule(share = 0.9)))
+        val adopted = s.manifest.entries().filter { e -> e.replicas[a]?.let { PlainKey.isPlain(it) } == true }.toList()
+        assertEquals(20, adopted.size)
+        assertTrue(adopted.all { s.fleet.inPlace(it) })
+        assertTrue(s.fleet.planMoves(Long.MAX_VALUE).none { m -> adopted.any { it.id == m.id } })
+        s.rebalance(Long.MAX_VALUE)
+        assertTrue(adopted.all { s.manifest.get(it.id)!!.replicas.keys == setOf(a) }, "nothing moved")
+        // and with b as a backup account, nothing of it is copied there
+        s.setPlacementRules(s.placementRules().withRule(b, AccountRule(role = AccountRole.BACKUP)))
+        assertEquals(0, s.balance().unbackedFiles - s.manifest.entries().count { e -> !e.trashed && e.content != null && e.replicas.isNotEmpty() && b !in e.replicas && !s.fleet.inPlace(e) })
+        s.backUp(Long.MAX_VALUE)
+        assertTrue(adopted.all { b !in s.manifest.get(it.id)!!.replicas }, "nothing backed up")
+    }
 }
