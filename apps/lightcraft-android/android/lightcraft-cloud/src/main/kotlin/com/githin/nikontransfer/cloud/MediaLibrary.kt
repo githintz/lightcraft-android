@@ -30,9 +30,14 @@ data class MediaItem(
     val copies: Int,
     /** When it was taken (ms, camera local time read as UTC), once its file was inspected. */
     val taken: Long? = null,
+    /**
+     * The date its name or folder gives (a day folder `2025-06-12 Venice`, or `IMG_20250612_101500`),
+     * for files not inspected yet: a folder of photos taken in where it is has no other date.
+     */
+    val named: Long? = null,
 ) {
-    /** The date it is sorted and grouped by: taken, else added to the drive. */
-    val date: Long? get() = taken ?: added
+    /** The date it is sorted and grouped by: taken, else from its name or folder, else added to the drive. */
+    val date: Long? get() = taken ?: named ?: added
 }
 
 /**
@@ -98,6 +103,7 @@ class MediaLibrary private constructor(
             val entries = manifest.entries().toList()
             val byId = entries.associateBy { it.id }
             val items = ArrayList<MediaItem>()
+            val folderDates = HashMap<String, Long?>()
 
             fun trashedAbove(id: String): Boolean {
                 var cur = manifest.effectiveParent(id)
@@ -127,12 +133,15 @@ class MediaLibrary private constructor(
                         val parent = manifest.effectiveParent(e.id)
                         val album = parent ?: ROOT_ALBUM
                         val path = manifest.path(e.id).joinToString("/")
-                        items += MediaItem(e.id, e.name, kind, MediaSource.DRIVE, e.size, content.hex, album, path, m?.added?.takeIf { it > 0 }, m?.starred == true, e.replicas.size, taken(content.hex))
+                        val t = taken(content.hex)
+                        val named = if (t != null) null else NamedDate.ofName(e.name) ?: folderDates.getOrPut(album) { NamedDate.ofFolders(manifest.path(album)) }
+                        items += MediaItem(e.id, e.name, kind, MediaSource.DRIVE, e.size, content.hex, album, path, m?.added?.takeIf { it > 0 }, m?.starred == true, e.replicas.size, t, named)
                     }
                 }
             }
-            // newest first where a date is known, then by name (camera names count up)
-            items.sortWith(compareByDescending<MediaItem> { it.date ?: 0L }.thenByDescending { it.path })
+            // newest first where a date is known (a day folder's photos share its day: then when added),
+            // then by name (camera names count up)
+            items.sortWith(compareByDescending<MediaItem> { it.date ?: 0L }.thenByDescending { it.added ?: 0L }.thenByDescending { it.path })
 
             val albums = items.groupBy { it.album }.map { (id, list) ->
                 val first = list.first()
@@ -154,5 +163,39 @@ class MediaLibrary private constructor(
 
         /** Drive items (not the library's own entries). */
         fun isDriveEntry(e: Entry) = e.id.startsWith(DRIVE_PREFIX)
+    }
+}
+
+/**
+ * Dates read from names, for files whose own date isn't known yet: day folders as
+ * `PHOTO_ARCHIVE_LAYOUT.md` and Shutterlink make them (`2025-06-12`, `2025-06-12 Venice`), and
+ * camera or phone file names with the date in them (`IMG_20250612_101500.jpg`, `PXL_20250612…`).
+ * In ms, the day (and time) read as UTC, as [MediaItem.taken].
+ */
+object NamedDate {
+    private val DAY = Regex("""^((?:19|20)\d\d)-(\d\d)-(\d\d)(?:$|[ _.(-])""")
+    private val IN_NAME = Regex("""(?:^|[^0-9])((?:19|20)\d\d)(\d\d)(\d\d)(?:[_-]?(\d\d)(\d\d)(\d\d)?\d{0,3})?(?![0-9])""")
+
+    /** The day of the nearest day folder in [path] (the folder names from the top), or null. */
+    fun ofFolders(path: List<String>): Long? {
+        for (name in path.asReversed()) DAY.find(name)?.let { m -> return at(m.groupValues[1], m.groupValues[2], m.groupValues[3]) }
+        return null
+    }
+
+    /** The date (and time, when there) in a file name, or null. */
+    fun ofName(name: String): Long? {
+        val m = IN_NAME.find(name) ?: return null
+        val g = m.groupValues
+        val day = at(g[1], g[2], g[3]) ?: return null
+        if (g[4].isEmpty() || g[5].isEmpty()) return day
+        val h = g[4].toInt(); val min = g[5].toInt(); val sec = g[6].ifEmpty { "0" }.toInt()
+        if (h > 23 || min > 59 || sec > 59) return day
+        return day + ((h * 60L + min) * 60 + sec) * 1000
+    }
+
+    private fun at(y: String, m: String, d: String): Long? {
+        val year = y.toInt(); val month = m.toInt(); val day = d.toInt()
+        if (month !in 1..12 || day !in 1..31) return null
+        return runCatching { java.time.LocalDate.of(year, month, day).toEpochDay() * 86_400_000L }.getOrNull()
     }
 }

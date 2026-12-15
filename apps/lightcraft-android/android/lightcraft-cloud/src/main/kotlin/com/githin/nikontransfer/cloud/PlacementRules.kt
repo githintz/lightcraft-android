@@ -39,18 +39,23 @@ enum class AccountRole(val json: String) {
     }
 }
 
-/** One account's rule. [share] is a fraction (0.9), [order] counts from 1, [maxFileSize] in bytes. */
+/**
+ * One account's rule. [share] is a fraction (0.9), [order] counts from 1, [maxFileSize] and
+ * [dailyDownload] (the service's daily download allowance, [DownloadMeter]) in bytes.
+ */
 data class AccountRule(
     val role: AccountRole = AccountRole.MAIN,
     val share: Double? = null,
     val order: Int? = null,
     val maxFileSize: Long? = null,
+    val dailyDownload: Long? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("role", JsonPrimitive(role.json))
         share?.let { put("share", JsonPrimitive(it)) }
         order?.let { put("order", JsonPrimitive(it)) }
         maxFileSize?.let { put("maxFileSize", JsonPrimitive(it)) }
+        dailyDownload?.let { put("dailyDownload", JsonPrimitive(it)) }
     }
 
     companion object {
@@ -62,6 +67,7 @@ data class AccountRule(
                 share = p("share")?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 }?.coerceAtMost(1.0),
                 order = p("order")?.intOrNull?.takeIf { it > 0 },
                 maxFileSize = p("maxFileSize")?.longOrNull?.takeIf { it > 0 },
+                dailyDownload = p("dailyDownload")?.longOrNull?.takeIf { it > 0 },
             )
         }
     }
