@@ -13,6 +13,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -91,7 +92,7 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
                 val depth = ex.requestHeaders.getFirst("Depth")
                 val xml = StringBuilder("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">""")
                 fun href(p: String) = (if (fullHrefs) "http://127.0.0.1:${server.address.port}" else "") + p.replace(" ", "%20")
-                fun file(p: String, size: Int) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>$size</d:getcontentlength></d:prop></d:propstat></d:response>")
+                fun file(p: String, size: Int) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>$size</d:getcontentlength><d:getetag>&quot;${files[p]?.contentHashCode()}-$size&quot;</d:getetag></d:prop></d:propstat></d:response>")
                 fun dir(p: String) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>")
                 val asDir = if (path.endsWith("/")) path else "$path/"
                 when {
@@ -282,6 +283,29 @@ class WebDavTest {
         } finally {
             servers.values.forEach { it.close() }
         }
+    }
+
+    @Test
+    fun `a plain folder is listed below the app folder's parent, never the app folder`() {
+        val p = provider()
+        p.putPlain(listOf("Photos", "2019", "2019-06-14 Anna's wedding", "DSC_0001.NEF"), ByteArraySource(ByteArray(1234) { 1 }))
+        p.putPlain(listOf("Photos", "top.jpg"), ByteArraySource(ByteArray(10) { 2 }))
+        val top = p.listPlain(emptyList())
+        assertEquals(listOf("Photos"), top.map { it.name }, "the app folder isn't listed")
+        val photos = p.listPlain(listOf("Photos"))
+        assertEquals(listOf("2019" to true, "top.jpg" to false), photos.map { it.name to it.folder })
+        val day = p.listPlain(listOf("Photos", "2019", "2019-06-14 Anna's wedding")).single()
+        assertEquals("DSC_0001.NEF", day.name)
+        assertEquals(1234, day.size)
+        assertTrue(day.stamp.isNotEmpty())
+        assertEquals("/Photos/2019/2019-06-14 Anna's wedding/DSC_0001.NEF", day.ref.key)
+        assertContentEquals(ByteArray(1234) { 1 }, p.get(day.ref, 1 shl 20))
+        // changed content: another stamp
+        p.delete(day.ref)
+        p.putPlain(listOf("Photos", "2019", "2019-06-14 Anna's wedding", "DSC_0001.NEF"), ByteArraySource(ByteArray(1234) { 3 }))
+        assertTrue(p.listPlain(listOf("Photos", "2019", "2019-06-14 Anna's wedding")).single().stamp != day.stamp)
+        assertFailsWith<CloudException.NotFound> { p.listPlain(listOf("Nothing")) }
+        assertFailsWith<CloudException.Denied> { p.listPlain(listOf("LightCraft")) }
     }
 
     @Test

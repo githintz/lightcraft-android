@@ -63,7 +63,21 @@ interface Provider {
      */
     fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit = {}): RemoteRef =
         throw CloudException.Unsupported("${info.label} can't keep plain files")
+
+    /**
+     * What is in the plain folder at [path] (folder names from the account's top), for taking a
+     * folder of photos into the library where it is ([DriveSync.adoptPlain]).
+     * [CloudException.NotFound] when there is no such folder.
+     */
+    fun listPlain(path: List<String>): List<PlainListed> =
+        throw CloudException.Unsupported("${info.label} can't list plain folders")
 }
+
+/**
+ * A file or folder in a plain folder ([Provider.listPlain]). [ref] is the reference a plain copy
+ * of it would have; [stamp] changes when the file does (its ETag, else its modification time).
+ */
+data class PlainListed(val name: String, val folder: Boolean, val size: Long, val stamp: String, val ref: RemoteRef)
 
 /**
  * A folder as an account (a second disk, a NAS share): LightCraft's `FolderProvider` layout,
@@ -86,6 +100,16 @@ class FolderProvider(private val root: File, private val label: String = root.na
     }
 
     override val plainFiles: Boolean get() = plainRoot != null
+
+    override fun listPlain(path: List<String>): List<PlainListed> {
+        val top = plainRoot ?: return super.listPlain(path)
+        if (path.isNotEmpty()) PlainPath.check(path)
+        val dir = if (path.isEmpty()) top else File(top, path.joinToString("/"))
+        if (!dir.isDirectory) throw CloudException.NotFound(path.joinToString("/"))
+        return dir.listFiles().orEmpty().filter { it.isFile || it.isDirectory }.sortedBy { it.name }.map { f ->
+            PlainListed(f.name, f.isDirectory, if (f.isFile) f.length() else 0, f.lastModified().toString(), RemoteRef("/" + (path + f.name).joinToString("/")))
+        }
+    }
 
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
         val top = plainRoot ?: return super.putPlain(path, data, onProgress)

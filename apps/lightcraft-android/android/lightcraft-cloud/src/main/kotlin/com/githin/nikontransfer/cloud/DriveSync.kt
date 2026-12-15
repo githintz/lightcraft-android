@@ -758,6 +758,119 @@ class DriveSync private constructor(
         synchronized(meta) { for (id in ids) meta.items[id] = (meta.items[id] ?: ItemMeta()).copy(modified = t) }
     }
 
+    /**
+     * Take [source] into the library ([adoptPlain]) and remember it in the placement rules, so
+     * [rescanSources] reads it again later. Manager only: the rules are Shutterkeep's.
+     */
+    @StorageManagerApi
+    fun addSource(source: PlainSource, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
+        val r = adoptPlain(source.account, source.path, onProgress, stop)
+        if (source !in fleet.rules.sources) setPlacementRules(fleet.rules.withSource(source, keep = true))
+        return r
+    }
+
+    /** Read every remembered plain folder ([PlacementRules.sources]) again; each one's result or why it failed. */
+    fun rescanSources(onProgress: (PlainSource, Int) -> Unit = { _, _ -> }, stop: () -> Boolean = { false }): List<Pair<PlainSource, Result<AdoptResult>>> =
+        fleet.rules.sources.filter { fleet.account(it.account) != null }.map { src ->
+            src to runCatching { adoptPlain(src.account, src.path, { onProgress(src, it) }, stop) }.onFailure {
+                if (it !is CloudException) throw it
+            }
+        }
+
+    /** What [adoptPlain] did. */
+    data class AdoptResult(val folders: Int, val added: Int, val changed: Int, val gone: Int, val stopped: Boolean)
+
+    /**
+     * Take the plain folder [top] on account [accountId] (and every folder in it) into the
+     * library where it is: each file becomes an entry at the same path, its copy the file itself
+     * (an unchecked plain copy, `plain?:`), nothing downloaded or uploaded. Folders that are
+     * already in the library (Shutterlink's day folders, say) are the same folders; files already
+     * kept by the library are left alone. Run again, it adds new files, notes changed ones and
+     * removes entries whose file is gone (only after reading every folder without an error).
+     * [onProgress] gets the files seen so far; [stop] ends it early (nothing removed then).
+     */
+    fun adoptPlain(accountId: String, top: List<String>, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
+        checkWritable()
+        require(top.isNotEmpty()) { "choose a folder" }
+        PlainPath.check(top)
+        val account = fleet.account(accountId) ?: throw CloudException.NotFound(accountId)
+        if (!account.provider.plainFiles) throw CloudException.Unsupported("${account.provider.info.label} can't keep plain files")
+        // the account's plain copies the library knows: reference → entry, and whether checked
+        val known = HashMap<String, Pair<String, Boolean>>()
+        for (e in manifest.entries()) {
+            val k = e.replicas[accountId] ?: continue
+            if (PlainKey.isPlain(k)) known[PlainKey.remote(k).key] = e.id to PlainKey.isChecked(k)
+        }
+        val seen = HashSet<String>()
+        var folders = 0
+        var added = 0
+        var changedFiles = 0
+        var files = 0
+        val queue = ArrayDeque(listOf(top))
+        while (queue.isNotEmpty()) {
+            if (stop()) return AdoptResult(folders, added, changedFiles, 0, stopped = true)
+            val path = queue.removeFirst()
+            val listing = account.provider.listPlain(path)
+            account.note(true)
+            folders++
+            synchronized(edits) {
+                checkWritable()
+                val folderId = folderPath(path)
+                val names = HashSet(siblingNames(folderId, null).map { it.lowercase() })
+                for (l in listing) {
+                    if (skipPlain(l.name)) continue
+                    if (l.folder) {
+                        if (path.size < PlainPath.MAX_DEPTH - 1) queue += path + l.name
+                        continue
+                    }
+                    files++
+                    val ref = l.ref.key
+                    seen += ref
+                    val content = adoptedContent(accountId, ref, l.size, l.stamp)
+                    val had = known[ref]
+                    if (had == null) {
+                        val id = derivedId("plain", accountId, ref)
+                        val there = manifest.get(id)
+                        if (there != null) {
+                            known[ref] = id to false
+                            continue
+                        }
+                        val clean = cleanName(l.name) ?: continue
+                        val name = uniqueName(clean, names)
+                        names += name.lowercase()
+                        fleet.record(OpKind.Create(Entry.file(id, name, folderId, content, l.size, Availability.STANDARD)))
+                        fleet.record(OpKind.AddReplica(id, accountId, PlainKey.of(l.ref, checked = false)))
+                        known[ref] = id to false
+                        added++
+                    } else if (!had.second) {
+                        val e = manifest.get(had.first) ?: continue
+                        if (e.content != content || e.size != l.size) {
+                            fleet.record(OpKind.SetContent(e.id, content, l.size))
+                            changedFiles++
+                        }
+                    }
+                }
+                changed()
+            }
+            onProgress(files)
+        }
+        // files gone from the folder: their unchecked copies go, and entries left with none
+        val under = "/" + top.joinToString("/") + "/"
+        var gone = 0
+        synchronized(edits) {
+            for ((ref, v) in known) {
+                val (id, checked) = v
+                if (checked || ref in seen || !ref.startsWith(under)) continue
+                val e = manifest.get(id) ?: continue
+                fleet.record(OpKind.RemoveReplica(id, accountId))
+                if (e.replicas.size <= 1) fleet.record(OpKind.Delete(id))
+                gone++
+            }
+            if (gone > 0) changed()
+        }
+        return AdoptResult(folders, added, changedFiles, gone, stopped = false)
+    }
+
     /** A new folder [name] in [parent] (null or "root": the top), made unique there. Returns its id. */
     fun mkdir(parent: String?, name: String): String = synchronized(edits) {
         checkWritable()
@@ -1068,6 +1181,17 @@ class DriveSync private constructor(
 
         /** A new id for this device in manifest stamps ("dev-" and 16 hex digits, as LightCraft's). */
         fun newDeviceId(rng: Random = Random.SECURE): String = "dev-" + hex(ByteArray(8).also(rng::fill))
+
+        /** Names a plain folder listing passes over: hidden files and the clutter systems leave. */
+        fun skipPlain(name: String): Boolean =
+            name.startsWith(".") || name.startsWith("@") || name.startsWith("#") || name.lowercase() in setOf("thumbs.db", "desktop.ini")
+
+        /**
+         * The content id given to a file taken into the library where it is: from where it is,
+         * its size and its stamp, as its real content isn't read. It changes when the file does.
+         */
+        fun adoptedContent(account: String, ref: String, size: Long, stamp: String): ContentId =
+            ContentId.of("lightcraft adopted\u0000$account\u0000$ref\u0000$size\u0000$stamp".toByteArray(Charsets.UTF_8))
 
         internal fun derivedId(vararg parts: String): String =
             PREFIX + hex(sha256(("shutterlink\u0000" + parts.joinToString("\u0000")).toByteArray(Charsets.UTF_8))).take(16)

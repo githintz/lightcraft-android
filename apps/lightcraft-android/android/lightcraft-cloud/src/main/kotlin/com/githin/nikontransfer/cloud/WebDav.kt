@@ -97,6 +97,39 @@ class WebDavProvider(
 
     override val plainFiles: Boolean get() = true
 
+    /** The app folder's name, which a plain folder listing never enters. */
+    private val appFolder: String = decode(basePath.trimEnd('/').substringAfterLast('/')) ?: ""
+
+    override fun listPlain(path: List<String>): List<PlainListed> {
+        if (path.isNotEmpty()) PlainPath.check(path)
+        if (path.firstOrNull() == appFolder) throw CloudException.Denied("that is the library's own folder")
+        val dir = plainBase + path.joinToString("") { enc(it) + "/" }
+        val r = call("list", "PROPFIND", dir, listOf("Depth" to "1", XML), ByteArraySource(PROPFIND_PLAIN.toByteArray()), maxResponse = LIST_MAX)
+        if (r.status == 404) throw CloudException.NotFound(path.joinToString("/"))
+        if (r.status != 207) throw error("list", r)
+        val base = decode(plainBase) ?: throw CloudException.Corrupt("bad server path")
+        val here = base + path.joinToString("") { "$it/" }
+        val out = ArrayList<PlainListed>()
+        for (resp in responses(r.text)) {
+            val href = elements(resp, "href").firstOrNull()?.trim() ?: continue
+            val p = href.indexOf("://").let { i ->
+                if (i < 0) href else href.substring(i + 3).let { after -> after.indexOf('/').takeIf { it >= 0 }?.let(after::substring) ?: continue }
+            }
+            val decoded = decode(p)?.trimEnd('/') ?: continue
+            if (!decoded.startsWith(here) || decoded.length <= here.length) continue // the folder itself
+            val name = decoded.substring(here.length)
+            if (name.isEmpty() || '/' in name) continue
+            if (path.isEmpty() && name == appFolder) continue
+            val folder = COLLECTION.containsMatchIn(resp)
+            val size = elements(resp, "getcontentlength").firstOrNull()?.trim()?.toLongOrNull() ?: 0
+            val stamp = elements(resp, "getetag").firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: elements(resp, "getlastmodified").firstOrNull()?.trim().orEmpty()
+            out += PlainListed(name, folder, if (folder) 0 else size, stamp, RemoteRef("/" + (path + name).joinToString("/")))
+            if (out.size >= MAX_LISTED) throw CloudException.Transient("more than $MAX_LISTED files in one folder on \"$label\"")
+        }
+        return out.sortedBy { it.name }
+    }
+
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
         config.maxFileSize?.let { if (data.size > it) throw CloudException.TooLarge(data.size, it) }
         PlainPath.check(path)
@@ -315,6 +348,8 @@ class WebDavProvider(
         private val XML = "Content-Type" to "application/xml; charset=utf-8"
         private const val PROPFIND_LIST =
             """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/></D:prop></D:propfind>"""
+        private const val PROPFIND_PLAIN =
+            """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getetag/><D:getlastmodified/></D:prop></D:propfind>"""
         private const val PROPFIND_QUOTA =
             """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:quota-available-bytes/><D:quota-used-bytes/></D:prop></D:propfind>"""
         private const val NS = "(?:[A-Za-z_][\\w.-]*:)?"

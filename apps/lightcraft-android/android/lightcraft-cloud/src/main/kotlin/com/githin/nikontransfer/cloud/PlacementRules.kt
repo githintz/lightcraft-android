@@ -8,6 +8,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -79,8 +80,13 @@ data class PlacementRules(
     val encryptByDefault: Boolean = false,
     /** Drive folders set to encrypted (true) or plain (false); a folder inside one follows it unless set itself. */
     val encryptedFolders: Map<String, Boolean> = emptyMap(),
+    /** Plain folders taken into the library where they are ([DriveSync.adoptPlain]), scanned again now and then. */
+    val sources: List<PlainSource> = emptyList(),
     private val unknown: Map<String, JsonElement> = emptyMap(),
 ) {
+    fun withSource(source: PlainSource, keep: Boolean): PlacementRules =
+        copy(sources = sources.filter { it != source } + if (keep) listOf(source) else emptyList())
+
     fun rule(id: String): AccountRule = accounts[id] ?: AccountRule()
 
     /**
@@ -111,6 +117,7 @@ data class PlacementRules(
             put("default", JsonPrimitive(encryptByDefault))
             put("folders", JsonObject(encryptedFolders.mapValues { JsonPrimitive(it.value) }))
         })
+        if (sources.isNotEmpty()) put("sources", kotlinx.serialization.json.JsonArray(sources.map { it.toJson() }))
     }).toString().toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -130,8 +137,28 @@ data class PlacementRules(
                 accounts = accounts,
                 encryptByDefault = runCatching { enc?.get("default")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false,
                 encryptedFolders = folders,
-                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts", "encryption") },
+                sources = runCatching { o["sources"]?.jsonArray }.getOrNull().orEmpty().mapNotNull { PlainSource.fromJson(it) },
+                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts", "encryption", "sources") },
             )
         }
+    }
+}
+
+/** A plain folder taken into the library where it is: account [account], folder [path] from its top. */
+data class PlainSource(val account: String, val path: List<String>) {
+    val label: String get() = path.joinToString("/")
+
+    fun toJson(): JsonObject = buildJsonObject {
+        put("account", JsonPrimitive(account))
+        put("path", JsonPrimitive(label))
+    }
+
+    companion object {
+        fun fromJson(e: JsonElement): PlainSource? = runCatching {
+            val o = e.jsonObject
+            val path = o["path"]!!.jsonPrimitive.content.split('/').filter { it.isNotEmpty() }
+            PlainPath.check(path)
+            PlainSource(o["account"]!!.jsonPrimitive.content, path).takeIf { path.isNotEmpty() }
+        }.getOrNull()
     }
 }
