@@ -233,6 +233,25 @@ value class ObjectName private constructor(val value: String) {
 
         fun snapshot(clock: Long): ObjectName = ObjectName("$SNAPSHOT_PREFIX${java.lang.Long.toUnsignedString(clock)}.json.enc")
 
+        const val INDEX_PREFIX = "manifest/index-"
+        const val PART_PREFIX = "manifest/part-"
+        const val MANIFEST_PREFIX = "manifest/"
+
+        fun index(clock: Long): ObjectName = ObjectName("$INDEX_PREFIX${java.lang.Long.toUnsignedString(clock)}.json.enc")
+
+        fun indexClock(name: ObjectName): Long? =
+            name.value.removePrefix(INDEX_PREFIX).takeIf { it != name.value }
+                ?.removeSuffix(".json.enc")?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?.let { runCatching { java.lang.Long.parseUnsignedLong(it) }.getOrNull() }
+
+        fun part(id: String): ObjectName {
+            require(ManifestParts.isPartId(id)) { "bad part id" }
+            return ObjectName("$PART_PREFIX$id.enc")
+        }
+
+        fun partId(name: ObjectName): String? =
+            name.value.removePrefix(PART_PREFIX).takeIf { it != name.value }?.removeSuffix(".enc")?.takeIf(ManifestParts::isPartId)
+
         fun snapshotClock(name: ObjectName): Long? =
             name.value.removePrefix(SNAPSHOT_PREFIX).takeIf { it != name.value }
                 ?.removeSuffix(".json.enc")?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }

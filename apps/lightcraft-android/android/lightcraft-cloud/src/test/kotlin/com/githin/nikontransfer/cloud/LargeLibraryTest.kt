@@ -57,5 +57,30 @@ class LargeLibraryTest {
         assertTrue((t2 - t1) / 1_000_000 < 20_000, "load took ${(t2 - t1) / 1_000_000} ms")
         assertTrue((t2b - t2) / 1_000_000 < 10_000, "the first listing took ${(t2b - t2) / 1_000_000} ms")
         assertTrue((t3 - t2b) / 1_000_000 < 500, "listing a folder took ${(t3 - t2b) / 1_000_000} ms")
+
+        // in parts (library level 2): the whole library once, then a change sends one part
+        val key = Key(ByteArray(32) { 7 })
+        val store = MemoryPartStore()
+        val parts = ManifestParts(key, store)
+        val p0 = System.nanoTime()
+        val list = parts.parts(m)
+        val p1 = System.nanoTime()
+        val stored = list.sumOf { store.get(it.id)!!.size.toLong() }
+        m.record(dev, OpKind.Rename("drive.f2021-3-4", "Renamed.NEF"))
+        val p2 = System.nanoTime()
+        val again = parts.parts(m)
+        val p3 = System.nanoTime()
+        val changed = again.map { it.id }.toSet() - list.map { it.id }.toSet()
+        val reader = ManifestParts(key, MemoryPartStore())
+        val into = Manifest()
+        val p4 = System.nanoTime()
+        for (p in again) reader.mergeInto(into, p.id, store.get(p.id)!!, m.clock)
+        val p5 = System.nanoTime()
+        val biggest = again.maxOf { store.get(it.id)!!.size }
+        println("large library in parts: ${list.size} parts, ${stored / 1_000_000} MB stored (largest ${biggest / 1000} kB), first save ${(p1 - p0) / 1_000_000} ms, a change ${(p3 - p2) / 1_000_000} ms (${changed.size} part), load ${(p5 - p4) / 1_000_000} ms")
+        assertEquals(1, changed.size)
+        assertEquals(m.entries().count(), into.entries().count())
+        assertTrue(stored < snap.size / 4, "compressed: $stored bytes")
+        assertTrue((p3 - p2) / 1_000_000 < 2_000, "a change took ${(p3 - p2) / 1_000_000} ms")
     }
 }

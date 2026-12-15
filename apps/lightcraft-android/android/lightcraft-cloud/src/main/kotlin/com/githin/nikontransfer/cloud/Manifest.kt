@@ -110,12 +110,15 @@ data class Op(val stamp: Stamp, val kind: OpKind) {
 
 /** A field and the stamp of the op that last set it (last writer wins; equal stamps: the larger value). */
 internal class Lww<T>(var at: Stamp, var value: T) {
-    fun set(stamp: Stamp, v: T, cmp: Comparator<T>) {
+    /** Whether it changed. */
+    fun set(stamp: Stamp, v: T, cmp: Comparator<T>): Boolean {
         val c = stamp.compareTo(at)
         if (c > 0 || (c == 0 && cmp.compare(v, value) > 0)) {
             at = stamp
             value = v
+            return true
         }
+        return false
     }
 
     fun copy(): Lww<T> = Lww(at, value)
@@ -153,6 +156,9 @@ internal class Record {
     val trashed = Lww(Stamp.ZERO, false)
     val replicas = TreeMap<String, Lww<String?>>()
 
+    /** The manifest's change count when this record last changed ([Manifest.changeCount]). */
+    var changed: Long = 0
+
     val visible get() = exists.value
 
     fun entry(id: String) = Entry(
@@ -167,20 +173,24 @@ internal class Record {
         replicas = replicas.entries.mapNotNull { (a, r) -> r.value?.let { a to it } }.toMap(),
     )
 
-    fun setReplica(at: Stamp, account: String, key: String?) {
+    fun setReplica(at: Stamp, account: String, key: String?): Boolean {
         if (account !in replicas && replicas.size >= Manifest.MAX_REPLICAS) throw CloudException.Corrupt("more than ${Manifest.MAX_REPLICAS} replicas")
-        replicas.getOrPut(account) { Lww(Stamp.ZERO, null) }.set(at, key, OPT_TEXT)
+        var added = false
+        val l = replicas.getOrPut(account) { added = true; Lww(Stamp.ZERO, null) }
+        return l.set(at, key, OPT_TEXT) || added
     }
 
-    fun merge(o: Record) {
-        exists.set(o.exists.at, o.exists.value, BOOL)
-        kind.set(o.kind.at, o.kind.value, KIND)
-        name.set(o.name.at, o.name.value, TEXT)
-        parent.set(o.parent.at, o.parent.value, OPT_TEXT)
-        content.set(o.content.at, o.content.value, OPT_CONTENT)
-        availability.set(o.availability.at, o.availability.value, AVAIL)
-        trashed.set(o.trashed.at, o.trashed.value, BOOL)
-        for ((a, r) in o.replicas) setReplica(r.at, a, r.value)
+    /** Fold in another copy of this record; whether anything changed. */
+    fun merge(o: Record): Boolean {
+        var c = exists.set(o.exists.at, o.exists.value, BOOL)
+        c = kind.set(o.kind.at, o.kind.value, KIND) || c
+        c = name.set(o.name.at, o.name.value, TEXT) || c
+        c = parent.set(o.parent.at, o.parent.value, OPT_TEXT) || c
+        c = content.set(o.content.at, o.content.value, OPT_CONTENT) || c
+        c = availability.set(o.availability.at, o.availability.value, AVAIL) || c
+        c = trashed.set(o.trashed.at, o.trashed.value, BOOL) || c
+        for ((a, r) in o.replicas) c = setReplica(r.at, a, r.value) || c
+        return c
     }
 
     fun copy(): Record = Record().also { it.merge(this) }
@@ -271,6 +281,7 @@ class Manifest {
         if (java.lang.Long.compareUnsigned(op.stamp.lamport, clock) > 0) clock = op.stamp.lamport
         val at = op.stamp
         val r = records.getOrPut(op.kind.target) { Record() }
+        r.changed = ++changeCount
         when (val k = op.kind) {
             is OpKind.Create -> {
                 val e = k.entry
@@ -306,14 +317,42 @@ class Manifest {
         synchronized(this) { mergeRecords(otherClock, otherRecords) }
     }
 
-    private fun mergeRecords(otherClock: Long, otherRecords: List<Pair<String, Record>>) {
+    private fun mergeRecords(otherClock: Long, otherRecords: Iterable<Pair<String, Record>>) {
         if (java.lang.Long.compareUnsigned(otherClock, clock) > 0) clock = otherClock
         for ((id, r) in otherRecords) {
             val mine = records[id]
-            folders = null
-            if (mine == null) records[id] = r else mine.merge(r)
+            if (mine == null) {
+                r.changed = ++changeCount
+                records[id] = r
+                folders = null
+            } else if (mine.merge(r)) {
+                mine.changed = ++changeCount
+                folders = null
+            }
         }
     }
+
+    /**
+     * Counts the changes: each record keeps the count of its last change ([Record.changed]), so
+     * [ManifestParts] re-writes only the parts that changed since it last looked.
+     */
+    @Volatile
+    var changeCount: Long = 0
+        private set
+
+    /** Run [block] on the records, under this manifest's lock. */
+    @Synchronized
+    internal fun <T> withRecords(block: (Map<String, Record>) -> T): T = block(records)
+
+    /** Fold in one part of a manifest ([ManifestParts]): records as in a snapshot's `records`. */
+    internal fun mergeRecordsJson(clock: Long, recordsJson: JsonObject) {
+        val parsed = recordsJson.entries.map { (id, rec) -> id to parseRecord(id, rec) }
+        synchronized(this) { mergeRecords(clock, parsed) }
+    }
+
+    /** How many records it holds, deleted entries included. */
+    @Synchronized
+    fun recordCount(): Int = records.size
 
     @Synchronized
     fun get(id: String): Entry? = records[id]?.takeIf { it.visible }?.entry(id)
@@ -405,20 +444,23 @@ class Manifest {
             val m = root["manifest"]?.jsonObject ?: throw CloudException.Corrupt("manifest snapshot without a manifest")
             val out = Manifest()
             out.clock = m["clock"]?.jsonPrimitive?.let { it.longOrNull ?: parseUnsigned(it.content) } ?: 0
-            for ((id, rec) in m["records"]?.jsonObject ?: JsonObject(emptyMap())) {
-                checkId("entry", id)
-                val r = runCatching { Record.fromJson(rec) }.getOrElse {
-                    throw it as? CloudException ?: CloudException.Corrupt("manifest record $id: ${it.message}")
-                }
-                if (r.visible) checkText("name", r.name.value, MAX_NAME)
-                if (r.replicas.size > MAX_REPLICAS) throw CloudException.Corrupt("more than $MAX_REPLICAS replicas")
-                for ((a, k) in r.replicas) {
-                    checkId("account", a)
-                    k.value?.let { checkText("key", it, MAX_KEY) }
-                }
-                out.records[id] = r
-            }
+            for ((id, rec) in m["records"]?.jsonObject ?: JsonObject(emptyMap())) out.records[id] = parseRecord(id, rec)
             return out
+        }
+
+        /** One record of a snapshot or part, checked. */
+        internal fun parseRecord(id: String, rec: JsonElement): Record {
+            checkId("entry", id)
+            val r = runCatching { Record.fromJson(rec) }.getOrElse {
+                throw it as? CloudException ?: CloudException.Corrupt("manifest record $id: ${it.message}")
+            }
+            if (r.visible) checkText("name", r.name.value, MAX_NAME)
+            if (r.replicas.size > MAX_REPLICAS) throw CloudException.Corrupt("more than $MAX_REPLICAS replicas")
+            for ((a, k) in r.replicas) {
+                checkId("account", a)
+                k.value?.let { checkText("key", it, MAX_KEY) }
+            }
+            return r
         }
     }
 }

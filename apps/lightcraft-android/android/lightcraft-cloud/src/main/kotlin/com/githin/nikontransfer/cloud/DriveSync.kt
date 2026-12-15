@@ -98,8 +98,7 @@ class DriveSync private constructor(
 
     /** Read the accounts' newest manifest, drive metadata and account settings, and fold them in. */
     fun pull() {
-        val remote = fleet.loadManifest()
-        if (remote != null) fleet.manifest.merge(remote)
+        fleet.loadManifest(fleet.manifest)
         if (!pulled) fleet.refreshQuotas()
         pulled = true
         manifest.get(DriveMeta.ID)?.let { e ->
@@ -701,8 +700,10 @@ class DriveSync private constructor(
      * Fold in another copy of this library's manifest and drive metadata (the phone's read-only
      * view, say), so items it shows can be changed here without reading the accounts first.
      */
-    fun takeIn(snapshot: ByteArray, metaJson: ByteArray) {
-        val other = Manifest.fromSnapshot(snapshot)
+    fun takeIn(snapshot: ByteArray, metaJson: ByteArray) = takeIn(Manifest.fromSnapshot(snapshot), metaJson)
+
+    /** As [takeIn], from the other copy's manifest itself (this device's other view: no copy made). */
+    fun takeIn(other: Manifest, metaJson: ByteArray) {
         val otherMeta = DriveMeta.fromJson(metaJson)
         manifest.merge(other)
         synchronized(meta) { meta.merge(otherMeta) }
@@ -932,7 +933,8 @@ class DriveSync private constructor(
     private fun persist() {
         val dir = localDir ?: return
         dir.mkdirs()
-        writeAtomic(File(dir, MANIFEST_FILE), BlobCrypto.encrypt(fleet.dataKey, manifest.toSnapshot()))
+        LocalManifest.save(dir, manifest, fleet.parts)
+        fleet.unusedParts()?.let { writeAtomic(File(dir, UNUSED_PARTS_FILE), it) }
         writeAtomic(File(dir, DriveMeta.FILE), metaJson())
         writeAtomic(File(dir, DIRTY_FILE), if (changes != saved) byteArrayOf(1) else byteArrayOf(0))
         val pending = synchronized(purge) { purge.toList() }
@@ -974,6 +976,8 @@ class DriveSync private constructor(
         fun editRecordId(photoEntry: String, device: String): String =
             editRecordPrefix(photoEntry) + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
         const val MANIFEST_FILE = "manifest.enc"
+        /** Parts on the accounts that no index names, and since when ([Fleet.unusedParts]). */
+        const val UNUSED_PARTS_FILE = "unused-parts.json"
         private const val DIRTY_FILE = "unsaved"
         private const val PURGE_FILE = "purge.enc"
         private const val SETTINGS_FILE = "settings.enc"
@@ -1011,13 +1015,12 @@ class DriveSync private constructor(
                 )
             }
             var manifest = Manifest()
+            val parts = ManifestParts(vault.dataKey, localDir?.let(LocalManifest::store) ?: MemoryPartStore(), rng)
             val meta = DriveMeta()
             var dirty = false
             val purge = ArrayList<Triple<String, String, ContentId>>()
             if (localDir != null) {
-                File(localDir, MANIFEST_FILE).takeIf { it.isFile }?.let { f ->
-                    runCatching { Manifest.fromSnapshot(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), Manifest.MAX_SNAPSHOT)) }.getOrNull()?.let { manifest = it }
-                }
+                LocalManifest.load(localDir, vault.dataKey, parts)?.let { manifest = it }
                 File(localDir, DriveMeta.FILE).takeIf { it.isFile }?.let { f -> runCatching { meta.merge(DriveMeta.fromJson(f.readBytes())) } }
                 dirty = File(localDir, DIRTY_FILE).takeIf { it.isFile }?.readBytes()?.firstOrNull() == 1.toByte()
                 File(localDir, PURGE_FILE).takeIf { it.isFile }?.let { f ->
@@ -1040,7 +1043,12 @@ class DriveSync private constructor(
             val rules = File(localDir ?: File("."), RULES_FILE).takeIf { localDir != null && it.isFile }?.let { f ->
                 runCatching { PlacementRules.fromJson(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 1L shl 20)) }.getOrNull()
             }
-            return DriveSync(Fleet(accounts, vault.dataKey, device, manifest, rng), localDir, meta, skipped, vault.requires, now, rng).also {
+            val fleet = Fleet(accounts, vault.dataKey, device, manifest, rng).also { f ->
+                f.parts = parts
+                f.writeParts = vault.requires.read >= LibraryLevel.PARTS
+                localDir?.let { File(it, UNUSED_PARTS_FILE) }?.takeIf { it.isFile }?.let { runCatching { f.useUnusedParts(it.readBytes()) } }
+            }
+            return DriveSync(fleet, localDir, meta, skipped, vault.requires, now, rng).also {
                 if (dirty) it.changes = 1
                 rules?.let { r -> it.rulesChange = r; it.fleet.rules = r }
                 it.purge += purge

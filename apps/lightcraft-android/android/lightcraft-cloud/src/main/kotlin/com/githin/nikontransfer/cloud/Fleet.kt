@@ -383,14 +383,53 @@ class Fleet(
      * can't be read for now (network) fails the load, so nothing is saved over it unseen; one
      * that doesn't open (damaged, another library's) is skipped.
      */
-    fun loadManifest(): Manifest? {
+    /** How the manifest is kept on this device (its parts), shared by saves to the accounts and to the phone. */
+    var parts: ManifestParts = ManifestParts(dataKey, MemoryPartStore(), rng)
+
+    /**
+     * Save the manifest in parts (library level 2, [ManifestParts]) rather than as one snapshot.
+     * Set from the vault's `requires`; reading takes both forms either way.
+     */
+    @Volatile
+    var writeParts: Boolean = false
+
+    /** How long an unused part stays on an account ([PART_GRACE_MS]; shorter in tests). */
+    var partGraceMs: Long = PART_GRACE_MS
+
+    /** Parts listed on the accounts but named by no index (`<account>/<part id>`), with when first seen so. */
+    private val unusedSince = HashMap<String, Long>()
+    @Volatile private var unusedChanged = false
+
+    /** [unusedSince] as JSON when it changed since last asked (kept on the phone, so short-lived sessions still remove parts). */
+    fun unusedParts(): ByteArray? = synchronized(unusedSince) {
+        if (!unusedChanged) return null
+        unusedChanged = false
+        JsonObject(unusedSince.mapValues { JsonPrimitive(it.value) }).toString().toByteArray(Charsets.UTF_8)
+    }
+
+    fun useUnusedParts(json: ByteArray) = synchronized(unusedSince) {
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(json.toString(Charsets.UTF_8)).jsonObject
+        for ((k, v) in o) v.jsonPrimitive.longOrNull?.let { unusedSince[k] = it }
+    }
+
+    /**
+     * The manifest as the accounts have it: every account's newest snapshots and indexes
+     * ([ManifestParts]) merged. Null when there is none yet. With [into], they are merged into it
+     * as they are read (one part at a time, so a large library needs no second copy in memory),
+     * and it is returned.
+     */
+    fun loadManifest(into: Manifest? = null): Manifest? {
         val snaps = ArrayList<Triple<Long, Account, RemoteRef>>()
+        val indexes = ArrayList<Triple<Long, Account, RemoteRef>>()
+        val partsAt = HashMap<String, MutableList<Pair<Account, RemoteRef>>>()
         var lastError: Exception? = null
         var listedAny = false
         for (a in accounts) {
             try {
-                for (l in a.provider.list(ObjectName.SNAPSHOT_PREFIX)) {
+                for (l in a.provider.list(ObjectName.MANIFEST_PREFIX)) {
                     ObjectName.snapshotClock(l.name)?.let { snaps += Triple(it, a, l.remote) }
+                    ObjectName.indexClock(l.name)?.let { indexes += Triple(it, a, l.remote) }
+                    ObjectName.partId(l.name)?.let { partsAt.getOrPut(it) { ArrayList() } += a to l.remote }
                 }
                 listedAny = true
             } catch (e: CloudException) {
@@ -398,8 +437,11 @@ class Fleet(
             }
         }
         if (!listedAny && lastError != null) throw lastError
-        snaps.sortWith { x, y -> java.lang.Long.compareUnsigned(y.first, x.first) }
+        val newestFirst = Comparator<Triple<Long, Account, RemoteRef>> { x, y -> java.lang.Long.compareUnsigned(y.first, x.first) }
+        snaps.sortWith(newestFirst)
+        indexes.sortWith(newestFirst)
         var merged: Manifest? = null
+        var found = false
         for ((_, a, remote) in snaps.take(MAX_SNAPSHOT_READS)) {
             val m = try {
                 val cipher = a.provider.get(remote, BlobCrypto.encryptedLen(Manifest.MAX_SNAPSHOT, BlobCrypto.MIN_SEGMENT))
@@ -412,23 +454,80 @@ class Fleet(
                 lastError = e
                 continue
             }
-            merged = merged?.also { it.merge(m) } ?: m
+            found = true
+            merged = (merged ?: into)?.also { it.merge(m) } ?: m
         }
-        if (merged == null && lastError != null && snaps.isNotEmpty()) throw lastError
-        return merged
+        // indexes: each part once, from this device's copy when it has one
+        val done = HashSet<String>()
+        val seenClocks = HashSet<Long>()
+        var readIndexes = 0
+        for ((clock, a, remote) in indexes) {
+            if (readIndexes >= MAX_SNAPSHOT_READS) break
+            if (!seenClocks.add(clock)) continue // the same index on another account
+            val list = try {
+                parts.readIndex(a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_INDEX, BlobCrypto.MIN_SEGMENT))).second
+            } catch (e: CloudException.Transient) {
+                throw e
+            } catch (e: CloudException.NotFound) {
+                continue
+            } catch (e: CloudException) {
+                lastError = e
+                continue
+            }
+            readIndexes++
+            found = true
+            val target = merged ?: (into ?: Manifest()).also { merged = it }
+            target.advanceClock(clock)
+            for (p in list) {
+                if (!done.add(p.id)) continue
+                try {
+                    val cipher = parts.stored(p.id) ?: readPart(p.id, partsAt[p.id].orEmpty())
+                    parts.mergeInto(target, p.id, cipher, clock)
+                } catch (e: CloudException.Transient) {
+                    throw e
+                } catch (e: CloudException) {
+                    lastError = e
+                }
+            }
+        }
+        if (!found && lastError != null && (snaps.isNotEmpty() || indexes.isNotEmpty())) throw lastError
+        return if (found) merged else null
+    }
+
+    /** Part [id] from the first account that returns it whole, kept on this device too. */
+    private fun readPart(id: String, at: List<Pair<Account, RemoteRef>>): ByteArray {
+        var last: CloudException = CloudException.NotFound()
+        for ((a, remote) in at) {
+            try {
+                val cipher = a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_PART, BlobCrypto.MIN_SEGMENT))
+                parts.keep(id, cipher)
+                return cipher
+            } catch (e: CloudException.Transient) {
+                throw e
+            } catch (e: CloudException) {
+                last = e
+            }
+        }
+        throw last
     }
 
     /**
-     * Write the manifest to every account (encrypted) and remove older snapshots, keeping the
-     * newest [KEEP_SNAPSHOTS]. Its name carries the clock, raised past any snapshot already there
-     * so another device's copy is never replaced. The accounts that failed, with why; throws when
-     * none took it.
+     * Write the manifest to every account (encrypted) and remove older copies, keeping the
+     * newest [KEEP_SNAPSHOTS] snapshots (or [KEEP_INDEXES] indexes). Its name carries the clock,
+     * raised past any already there so another device's copy is never replaced. In parts
+     * ([writeParts]) only the parts an account lacks are sent. The accounts that failed, with
+     * why; throws when none took it.
      */
     fun saveManifest(): List<Pair<String, Exception>> {
-        val listings = accounts.associateWith { a -> runCatching { a.provider.list(ObjectName.SNAPSHOT_PREFIX) }.getOrNull() }
-        val highest = listings.values.filterNotNull().flatten().mapNotNull { ObjectName.snapshotClock(it.name) }
+        val listings = accounts.associateWith { a -> runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }.getOrNull() }
+        val highest = listings.values.filterNotNull().flatten()
+            .mapNotNull { ObjectName.snapshotClock(it.name) ?: ObjectName.indexClock(it.name) }
             .maxWithOrNull { x, y -> java.lang.Long.compareUnsigned(x, y) }
         if (highest != null && java.lang.Long.compareUnsigned(manifest.clock, highest) <= 0) manifest.advanceClock(highest + 1)
+        return if (writeParts) saveParts(listings) else saveSnapshot()
+    }
+
+    private fun saveSnapshot(): List<Pair<String, Exception>> {
         val cipher = BlobCrypto.encrypt(dataKey, manifest.toSnapshot(), rng)
         val name = ObjectName.snapshot(manifest.clock)
         val errors = ArrayList<Pair<String, Exception>>()
@@ -448,6 +547,82 @@ class Fleet(
         }
         if (saved == 0) throw errors.firstOrNull()?.second ?: CloudException.Unsupported("no storage accounts")
         return errors
+    }
+
+    private fun saveParts(listings: Map<Account, List<Listed>?>): List<Pair<String, Exception>> {
+        val clock = manifest.clock
+        var list = parts.parts(manifest)
+        if (list.any { parts.stored(it.id) == null }) {
+            parts.reset()
+            list = parts.parts(manifest)
+        }
+        val index = parts.index(clock, list)
+        val name = ObjectName.index(clock)
+        val errors = ArrayList<Pair<String, Exception>>()
+        var saved = 0
+        for (a in accounts) {
+            try {
+                val have = (listings[a] ?: a.provider.list(ObjectName.MANIFEST_PREFIX)).mapNotNullTo(HashSet()) { ObjectName.partId(it.name) }
+                for (p in list) {
+                    if (p.id in have) continue
+                    val cipher = parts.stored(p.id) ?: throw CloudException.NotFound()
+                    a.provider.put(ObjectName.part(p.id), ByteArraySource(cipher))
+                }
+                // the index last: it names only parts already there
+                a.provider.put(name, ByteArraySource(index))
+                saved++
+                forgetOld(a)
+            } catch (e: CloudException) {
+                errors += a.id to e
+            }
+        }
+        if (saved == 0) throw errors.firstOrNull()?.second ?: CloudException.Unsupported("no storage accounts")
+        return errors
+    }
+
+    /**
+     * After an index was saved on [a]: remove its older indexes (keeping [KEEP_INDEXES]), every
+     * snapshot older than them, and parts no kept index names once unused for [PART_GRACE_MS]
+     * (another device may be sending a new index's parts right now).
+     */
+    private fun forgetOld(a: Account) {
+        val listed = runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }.getOrNull() ?: return
+        val idx = listed.mapNotNull { l -> ObjectName.indexClock(l.name)?.let { Triple(it, l.remote, l) } }
+            .sortedWith { x, y -> java.lang.Long.compareUnsigned(y.first, x.first) }
+        val kept = idx.take(KEEP_INDEXES)
+        idx.drop(KEEP_INDEXES).forEach { runCatching { a.provider.delete(it.second) } }
+        val oldestKept = kept.lastOrNull()?.first ?: return
+        listed.mapNotNull { l -> ObjectName.snapshotClock(l.name)?.let { it to l.remote } }
+            .filter { java.lang.Long.compareUnsigned(it.first, oldestKept) < 0 }
+            .forEach { runCatching { a.provider.delete(it.second) } }
+        val named = HashSet<String>()
+        for ((_, remote, _) in kept) {
+            val list = try {
+                parts.readIndex(a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_INDEX, BlobCrypto.MIN_SEGMENT))).second
+            } catch (_: CloudException) {
+                return // can't tell what is in use: remove nothing
+            }
+            list.mapTo(named) { it.id }
+        }
+        val now = System.currentTimeMillis()
+        synchronized(unusedSince) {
+            for (l in listed) {
+                val id = ObjectName.partId(l.name) ?: continue
+                val key = "${a.id}/$id"
+                if (id in named) {
+                    if (unusedSince.remove(key) != null) unusedChanged = true
+                    continue
+                }
+                val since = unusedSince.getOrPut(key) { unusedChanged = true; now }
+                if (now - since >= partGraceMs && runCatching { a.provider.delete(l.remote) }.isSuccess) {
+                    unusedSince.remove(key)
+                    unusedChanged = true
+                }
+            }
+            // parts gone from the account by other means
+            val listedKeys = listed.mapNotNullTo(HashSet()) { l -> ObjectName.partId(l.name)?.let { "${a.id}/$it" } }
+            if (unusedSince.keys.removeIf { it.startsWith("${a.id}/") && it !in listedKeys }) unusedChanged = true
+        }
     }
 
     /** [entry]'s copies in the order to read them: main accounts before backup ones, faster first. */
@@ -489,6 +664,10 @@ class Fleet(
 
     companion object {
         const val KEEP_SNAPSHOTS = 2
+        /** Indexes kept on each account ([ManifestParts]). */
+        const val KEEP_INDEXES = 4
+        /** How long a part no index names stays, in case another device is saving an index that will. */
+        const val PART_GRACE_MS = 60L * 60 * 1000
         /** Enough for a few accounts' newest two each. */
         const val MAX_SNAPSHOT_READS = 12
     }

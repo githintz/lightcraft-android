@@ -25,6 +25,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * Levels so far:
  * 1. LightCraft's format draft 0, with the vault's `removed` and `links`, link files `SKL1`
  *    version 1 and link codes `shutterkeep-link:1:`.
+ * 2. The manifest in parts ([ManifestParts]): `manifest/index-*` and `manifest/part-*` in place
+ *    of `manifest/snapshot-*`. An app at level 1 would read only the old snapshots.
  */
 data class Requires(val read: Int = 1, val write: Int = 1) {
     init {
@@ -53,7 +55,13 @@ data class Requires(val read: Int = 1, val write: Int = 1) {
 
 object LibraryLevel {
     /** The level this library code understands. */
-    const val SUPPORTED = 1
+    const val SUPPORTED = 2
+
+    /** The level at which the manifest is kept in parts ([ManifestParts]) rather than as snapshots. */
+    const val PARTS = 2
+
+    /** Records above which Shutterkeep moves a library to [PARTS] (a snapshot this size is a strain on a phone). */
+    const val PARTS_ABOVE = 10_000
 
     /** Whether this code may open a library that [requires] this; [CloudException.NeedsUpdate] when not. */
     fun checkRead(requires: Requires) {
