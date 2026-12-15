@@ -125,6 +125,7 @@ jobs:
           name: release-apk
           path: dist/*
           if-no-files-found: error
+          retention-days: 3
 
       - name: Remove the release key
         if: always()

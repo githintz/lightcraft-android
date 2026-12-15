@@ -93,6 +93,7 @@ jobs:
         with:
           name: test-reports
           path: "apps/lightcraft-android/android/**/build/reports/tests/"
+          retention-days: 3
 
       - name: Upload debug APKs
         uses: actions/upload-artifact@v7
@@ -102,6 +103,7 @@ jobs:
             apps/lightcraft-android/android/app/build/outputs/apk/debug/app-debug.apk
             apps/lightcraft-android/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
+          retention-days: 3
 
       - name: Publish pre-release
         if: github.event_name == 'push' || inputs.prerelease
@@ -163,3 +165,4 @@ jobs:
         with:
           name: smoke
           path: apps/lightcraft-android/android/smoke/
+          retention-days: 3
