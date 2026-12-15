@@ -73,6 +73,30 @@ class AdoptPlainTest {
     }
 
     @Test
+    fun `reading a folder again that finds nothing new leaves nothing to save, and a read is on the phone at its end`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000009")
+        val account = s.fleet.accounts.first().id
+        val root = plainRoot(dir, account)
+        for (d in 1..5) for (i in 1..3) write(root, "Photos/2019/2019-06-1$d/DSC_000$i.JPG", bytes(400 + i, d * 10 + i))
+
+        assertEquals(15, s.adoptPlain(account, listOf("Photos")).added)
+        assertTrue(s.unsaved)
+        // what was read is on the phone already, before any save to the accounts
+        val onPhone = DriveSync.open(
+            Vault.open(File(dir, "acct-a/vault.enc").readBytes(), "correct horse battery"), "dev-adopttest000009", File(temp, "dev-adopttest000009"),
+            { sec -> if (sec.provider == "folder") FolderProvider(File(dir, sec.id), sec.label, plainRoot(dir, sec.id)) else null },
+        )
+        assertEquals(15, onPhone.manifest.entries().count { it.kind == EntryKind.FILE && it.replicas[account]?.let(PlainKey::isPlain) == true })
+        s.save()
+        assertFalse(s.unsaved)
+
+        val again = s.adoptPlain(account, listOf("Photos"))
+        assertEquals(0, again.added + again.changed + again.gone, "$again")
+        assertFalse(s.unsaved, "a read finding nothing new is no change to save")
+    }
+
+    @Test
     fun `scanning again adds new files, notes changed ones and drops gone ones`() {
         val dir = library()
         val s = open(dir, "dev-adopttest000003")

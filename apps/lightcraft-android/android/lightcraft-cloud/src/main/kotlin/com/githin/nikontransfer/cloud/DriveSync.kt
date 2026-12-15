@@ -473,7 +473,8 @@ class DriveSync private constructor(
         fleet.record(OpKind.Create(Entry.folder(id, name, parent)))
         val t = now()
         synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t) }
-        changed()
+        // while a folder is read in place, its new folders are written with its files now and then
+        if (adopting) synchronized(this) { changes++ } else changed()
         return id
     }
 
@@ -729,6 +730,9 @@ class DriveSync private constructor(
 
     val unsaved: Boolean get() = changes != saved || synchronized(purge) { purge.isNotEmpty() }
 
+    /** Reading a plain folder in place ([adoptPlain]), which writes the phone's copy itself now and then. */
+    @Volatile private var adopting = false
+
     private fun changed() {
         synchronized(this) { changes++ }
         persist()
@@ -832,6 +836,15 @@ class DriveSync private constructor(
      * [onProgress] gets the files seen so far; [stop] ends it early (nothing removed then).
      */
     fun adoptPlain(accountId: String, top: List<String>, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
+        adopting = true
+        try {
+            return adoptPlainHere(accountId, top, onProgress, stop)
+        } finally {
+            adopting = false
+        }
+    }
+
+    private fun adoptPlainHere(accountId: String, top: List<String>, onProgress: (Int) -> Unit, stop: () -> Boolean): AdoptResult {
         checkWritable()
         require(top.isNotEmpty()) { "choose a folder" }
         PlainPath.check(top)
@@ -849,14 +862,27 @@ class DriveSync private constructor(
         var changedFiles = 0
         var files = 0
         val queue = ArrayDeque(listOf(top))
+        // the phone's copy is written now and then while reading, not after each folder
+        var unwritten = false
+        var written = System.currentTimeMillis()
+        fun noteChange() {
+            synchronized(this) { changes++ }
+            unwritten = true
+            if (System.currentTimeMillis() - written >= PERSIST_EVERY) { persist(); unwritten = false; written = System.currentTimeMillis() }
+        }
         while (queue.isNotEmpty()) {
-            if (stop()) return AdoptResult(folders, added, changedFiles, 0, stopped = true)
+            if (stop()) {
+                if (unwritten) persist()
+                return AdoptResult(folders, added, changedFiles, 0, stopped = true)
+            }
             val path = queue.removeFirst()
             val listing = account.provider.listPlain(path)
             account.note(true)
             folders++
             synchronized(edits) {
                 checkWritable()
+                val before = added + changedFiles
+                val changesBefore = synchronized(this) { changes }
                 val folderId = folderPath(path)
                 val names = HashSet(siblingNames(folderId, null).map { it.lowercase() })
                 for (l in listing) {
@@ -902,10 +928,12 @@ class DriveSync private constructor(
                         }
                     }
                 }
-                changed()
+                // a folder with nothing new isn't a change: a read again finding nothing saves nothing
+                if (added + changedFiles > before || synchronized(this) { changes } != changesBefore) noteChange()
             }
             onProgress(files)
         }
+        if (unwritten) persist()
         // files gone from the folder: their unchecked copies go, and entries left with none
         val under = "/" + top.joinToString("/") + "/"
         var gone = 0
@@ -1207,6 +1235,9 @@ class DriveSync private constructor(
     }
 
     companion object {
+        /** While a folder is read in place, how often the phone's copy of the library is written (ms). */
+        const val PERSIST_EVERY = 20_000L
+
         const val PREFIX = "drive."
 
         /** LightCraft's edit records: `lcedit.<photo>.<device>` ([editRecordId]). */
