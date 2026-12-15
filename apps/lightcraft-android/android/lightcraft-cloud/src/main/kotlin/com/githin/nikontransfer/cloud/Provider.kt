@@ -71,6 +71,21 @@ interface Provider {
      */
     fun listPlain(path: List<String>): List<PlainListed> =
         throw CloudException.Unsupported("${info.label} can't list plain folders")
+
+    /**
+     * Move the plain file [from] to [to] (folder names from the account's top, then the file's),
+     * folders made as needed. A file already there is never replaced: the name gets " (1)"… Its
+     * new reference. Only ever called for a rename or move asked for in Shutterkeep.
+     */
+    fun movePlain(from: RemoteRef, to: List<String>): RemoteRef =
+        throw CloudException.Unsupported("${info.label} can't move plain files")
+
+    /**
+     * Move the whole plain folder [from] to [to] in one step, when the account can and nothing is
+     * at [to] yet: true when moved (each file's reference is then its path under [to]), false to
+     * move the files one by one ([movePlain]).
+     */
+    fun movePlainFolder(from: List<String>, to: List<String>): Boolean = false
 }
 
 /**
@@ -109,6 +124,32 @@ class FolderProvider(private val root: File, private val label: String = root.na
         return dir.listFiles().orEmpty().filter { it.isFile || it.isDirectory }.sortedBy { it.name }.map { f ->
             PlainListed(f.name, f.isDirectory, if (f.isFile) f.length() else 0, f.lastModified().toString(), RemoteRef("/" + (path + f.name).joinToString("/")))
         }
+    }
+
+    override fun movePlain(from: RemoteRef, to: List<String>): RemoteRef {
+        val top = plainRoot ?: return super.movePlain(from, to)
+        PlainPath.check(to)
+        val src = fileOf(from.key)
+        if (!src.isFile) throw CloudException.NotFound(from.key)
+        val dir = to.dropLast(1).fold(top) { f, s -> File(f, s) }.apply { mkdirs() }
+        var name = to.last()
+        var n = 0
+        while (File(dir, name).exists() && File(dir, name) != src) name = PlainPath.numbered(to.last(), ++n)
+        val dest = File(dir, name)
+        if (dest != src) Files.move(src.toPath(), dest.toPath())
+        return RemoteRef("/" + (to.dropLast(1) + name).joinToString("/"))
+    }
+
+    override fun movePlainFolder(from: List<String>, to: List<String>): Boolean {
+        val top = plainRoot ?: return false
+        PlainPath.check(from)
+        PlainPath.check(to)
+        val src = File(top, from.joinToString("/"))
+        val dest = File(top, to.joinToString("/"))
+        if (!src.isDirectory || dest.exists()) return false
+        dest.parentFile?.mkdirs()
+        Files.move(src.toPath(), dest.toPath())
+        return true
     }
 
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {

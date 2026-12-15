@@ -88,6 +88,25 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
                 }
             }
             "DELETE" -> ex.sendResponseHeaders(if (files.remove(path) != null) 204 else 404, -1)
+            "MOVE" -> {
+                val dest = URLDecoder.decode(java.net.URI(ex.requestHeaders.getFirst("Destination")!!).rawPath, "UTF-8")
+                val noOverwrite = ex.requestHeaders.getFirst("Overwrite") == "F"
+                val destParent = dest.trimEnd('/').substringBeforeLast('/') + "/"
+                if (destParent !in dirs) return ex.sendResponseHeaders(409, -1)
+                val asDir = if (path.endsWith("/")) path else "$path/"
+                if (asDir in dirs) {
+                    val to = if (dest.endsWith("/")) dest else "$dest/"
+                    if (noOverwrite && (to in dirs || files.containsKey(dest.trimEnd('/')))) return ex.sendResponseHeaders(412, -1)
+                    for (d in dirs.filter { it.startsWith(asDir) }) { dirs -= d; dirs += to + d.removePrefix(asDir) }
+                    for (f in files.keys.filter { it.startsWith(asDir) }) files[to + f.removePrefix(asDir)] = files.remove(f)!!
+                    return ex.sendResponseHeaders(201, -1)
+                }
+                val data = files[path] ?: return ex.sendResponseHeaders(404, -1)
+                if (noOverwrite && files.containsKey(dest)) return ex.sendResponseHeaders(412, -1)
+                files.remove(path)
+                files[dest] = data
+                ex.sendResponseHeaders(201, -1)
+            }
             "PROPFIND" -> {
                 val depth = ex.requestHeaders.getFirst("Depth")
                 val xml = StringBuilder("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">""")
@@ -320,5 +339,27 @@ class WebDavTest {
         assertEquals(2, rs.size)
         assertEquals(listOf("/a/b&c"), WebDavProvider.elements(rs[0], "href"))
         assertEquals(listOf("42"), WebDavProvider.elements(rs[1], "getcontentlength"))
+    }
+
+    @Test
+    fun `plain files and folders move with MOVE, never over another file`() {
+        val p = provider()
+        val a = p.putPlain(listOf("Photos", "2019", "2019-06-14", "DSC_0001.NEF"), ByteArraySource(ByteArray(10) { 1 }))
+        p.putPlain(listOf("Photos", "2019", "2019-06-14", "DSC_0002.NEF"), ByteArraySource(ByteArray(10) { 2 }))
+        p.putPlain(listOf("Photos", "2019", "2019-06-20", "Gondola.NEF"), ByteArraySource(ByteArray(10) { 3 }))
+        // a name taken at the destination gets a number
+        val moved = p.movePlain(a, listOf("Photos", "2019", "2019-06-20", "Gondola.NEF"))
+        assertEquals("/Photos/2019/2019-06-20/Gondola (1).NEF", moved.key)
+        assertContentEquals(ByteArray(10) { 3 }, dav.files.getValue("/dav/Photos/2019/2019-06-20/Gondola.NEF"), "the file there is untouched")
+        assertContentEquals(ByteArray(10) { 1 }, p.get(moved, 100))
+        // folders are made as needed
+        val deep = p.movePlain(moved, listOf("Photos", "2020", "2020-01-01", "x.NEF"))
+        assertEquals("/Photos/2020/2020-01-01/x.NEF", deep.key)
+        // a whole folder in one step, only when nothing is at the destination
+        assertTrue(p.movePlainFolder(listOf("Photos", "2019", "2019-06-14"), listOf("Photos", "2019", "2019-06-14 Venice")))
+        assertContentEquals(ByteArray(10) { 2 }, dav.files.getValue("/dav/Photos/2019/2019-06-14 Venice/DSC_0002.NEF"))
+        assertTrue(!p.movePlainFolder(listOf("Photos", "2019", "2019-06-14 Venice"), listOf("Photos", "2019", "2019-06-20")))
+        assertContentEquals(ByteArray(10) { 3 }, dav.files.getValue("/dav/Photos/2019/2019-06-20/Gondola.NEF"))
+        assertFailsWith<CloudException.Denied> { p.movePlain(deep, listOf("LightCraft", "x.NEF")) }
     }
 }

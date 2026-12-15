@@ -455,6 +455,41 @@ class GoogleDriveProvider(
         return RemoteRef(id)
     }
 
+    /** A plain file moved to [to] (its folders made as needed) and renamed; Drive keeps same-named files apart. Its id stays. */
+    override fun movePlain(from: RemoteRef, to: List<String>): RemoteRef {
+        PlainPath.check(to)
+        val id = checkId(from.key)
+        var parent = "root"
+        var key = ""
+        for (seg in to.dropLast(1)) {
+            key += "/" + seg
+            val p = parent
+            parent = plainFolders[key] ?: plainFolder(p, seg).also { plainFolders[key] = it }
+        }
+        val now = json("move", call("move", "GET", "$api/drive/v3/files/$id?fields=parents"))["parents"]?.jsonArray
+            ?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
+        val params = buildList {
+            if (parent !in now) {
+                add("addParents" to parent)
+                if (now.isNotEmpty()) add("removeParents" to now.joinToString(","))
+            }
+            add("fields" to "id")
+        }
+        val body = buildJsonObject { put("name", JsonPrimitive(to.last())) }.toString()
+        // HttpURLConnection can't send PATCH; Google's APIs take the method override
+        val r = call(
+            "move", "POST", "$api/drive/v3/files/$id?" + form(*params.toTypedArray()),
+            listOf("Content-Type" to "application/json; charset=UTF-8", "X-HTTP-Method-Override" to "PATCH"),
+            ByteArraySource(body.toByteArray()),
+        )
+        if (r.status == 404) {
+            plainFolders.clear()
+            throw CloudException.NotFound(from.key)
+        }
+        if (r.status != 200) throw driveError("move", r)
+        return from
+    }
+
     override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
         val id = checkId(remote.key)
         val r = call("download", "GET", "$api/drive/v3/files/$id?alt=media", maxResponse = maxLen)

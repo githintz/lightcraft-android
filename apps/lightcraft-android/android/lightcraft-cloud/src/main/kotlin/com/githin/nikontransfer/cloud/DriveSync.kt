@@ -128,6 +128,38 @@ class DriveSync private constructor(
     /** The placement rules changed here and not saved yet, null when none. */
     fun changedRules(): PlacementRules? = rulesChange
 
+    /** This device's thumbnail index ([ThumbPacks]) as last read or written here; null until first needed. */
+    private var ownThumbs: ThumbPacks.Index? = null
+
+    private fun ownThumbs(): ThumbPacks.Index = ownThumbs ?: run {
+        val e = manifest.get(ThumbPacks.indexId(fleet.device))?.takeIf { !it.trashed && it.content != null }
+        val read = e?.let { fleet.restore(it) }?.let { runCatching { ThumbPacks.Index.fromJson(it) }.getOrNull() } ?: ThumbPacks.Index()
+        read.without(read.packs.keys.filter { manifest.get(it)?.takeIf { p -> !p.trashed } == null }.toSet()).also { ownThumbs = it }
+    }
+
+    /**
+     * Keep [thumbs] (key: the file's content id → JPEG bytes) as one thumbnail pack on the
+     * accounts [on] ([ThumbPacks]): the pack is stored now and this device's index rewritten;
+     * both are in the manifest with the next [save]. Returns where each thumbnail packed is (those
+     * past a pack's limits, or too large, are left out: pack them next time).
+     */
+    fun storeThumbPack(thumbs: List<Pair<String, ByteArray>>, on: Set<String>): Map<String, ThumbPacks.Spot> = synchronized(edits) {
+        checkWritable()
+        if (fleet.accounts.none { it.id in on && it.settings.acceptsUploads }) throw CloudException.Unsupported("no account to keep thumbnails on")
+        val (bytes, items) = ThumbPacks.pack(thumbs)
+        if (items.isEmpty()) return emptyMap()
+        val id = ThumbPacks.PACK_PREFIX + hex(ByteArray(8).also(rng::fill))
+        fleet.storeEverywhere(id, id, Availability.STANDARD, bytes, only = on)
+        val index = ownThumbs().plus(id, items)
+        val indexId = ThumbPacks.indexId(fleet.device)
+        // the index's last copies go once a manifest without them is saved
+        val gone = fleet.storeEverywhere(indexId, indexId, Availability.STANDARD, index.toJson(), only = on)
+        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+        ownThumbs = index
+        changed()
+        items.mapValues { (_, v) -> ThumbPacks.Spot(id, v.first, v.second) }
+    }
+
     /** Shutterkeep's placement rules ([PlacementRules]): read from the library, or as changed here. */
     fun placementRules(): PlacementRules = fleet.rules
 
@@ -290,10 +322,10 @@ class DriveSync private constructor(
         checkWritable()
         check(pulled) { "pull() first" }
         val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
-        if (backups.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
-        val todo = manifest.entries()
-            .filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() && it.replicas.keys.none { a -> a in backups } && !fleet.inPlace(it) }
-            .toList()
+        if (backups.isEmpty() && fleet.rules.backupFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
+        fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !ThumbPacks.isThumbs(e.id) &&
+            if (fleet.inPlace(e)) fleet.lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { a -> a in backups }
+        val todo = manifest.entries().filter { needs(it) }.toList()
         var files = 0
         var bytes = 0L
         val failed = ArrayList<Pair<String, String>>()
@@ -303,12 +335,14 @@ class DriveSync private constructor(
             if (stop() || bytes >= maxBytes) break
             i++
             val e = manifest.get(first.id) ?: continue
-            if (e.trashed || e.replicas.keys.any { it in backups }) continue
-            val largest = fleet.accounts.filter { it.id in backups && it.settings.acceptsUploads }.maxOfOrNull { a ->
+            if (!needs(e)) continue
+            // a file read in place: a backup account, else another main account (only read from the archive)
+            val inPlace = fleet.inPlace(e)
+            val largest = fleet.accounts.filter { (it.id in backups || inPlace) && it.id !in e.replicas && it.settings.acceptsUploads }.maxOfOrNull { a ->
                 listOfNotNull(a.provider.info.maxFileSize, fleet.rules.rule(a.id).maxFileSize).minOrNull() ?: Long.MAX_VALUE
             } ?: 0
             if (BlobCrypto.encryptedLen(e.size) > largest) { tooLarge += e.name; continue }
-            val to = fleet.backupTarget(e)
+            val to = fleet.backupTarget(e) ?: if (inPlace) fleet.extraCopyTarget(e) else null
             if (to == null) {
                 failed += e.name to "no backup account has room for it"
                 continue
@@ -325,6 +359,10 @@ class DriveSync private constructor(
                 files++
                 bytes += e.size
                 changed()
+            } catch (ex: CloudException.Transient) {
+                // the network, or the archive's daily allowance: the rest waits for the next run
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+                return StorageRunResult(files, bytes, failed, todo.size - i, tooLarge)
             } catch (ex: CloudException) {
                 failed += e.name to (ex.message ?: ex.javaClass.simpleName)
             }
@@ -764,9 +802,13 @@ class DriveSync private constructor(
      */
     @StorageManagerApi
     fun addSource(source: PlainSource, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
-        val r = adoptPlain(source.account, source.path, onProgress, stop)
+        PlainPath.check(source.path)
+        val account = fleet.account(source.account) ?: throw CloudException.NotFound(source.account)
+        // remembered as soon as the folder is known to be there, so a first read that stops or
+        // fails part-way is carried on by the next one (what it read is kept)
+        account.provider.listPlain(source.path)
         if (source !in fleet.rules.sources) setPlacementRules(fleet.rules.withSource(source, keep = true))
-        return r
+        return adoptPlain(source.account, source.path, onProgress, stop)
     }
 
     /** Read every remembered plain folder ([PlacementRules.sources]) again; each one's result or why it failed. */
@@ -829,7 +871,15 @@ class DriveSync private constructor(
                     val content = adoptedContent(accountId, ref, l.size, l.stamp)
                     val had = known[ref]
                     if (had == null) {
-                        val id = derivedId("plain", accountId, ref)
+                        // an id already used by a file since moved away (renameWithFiles) gets a new one
+                        var id = derivedId("plain", accountId, ref)
+                        var n = 0
+                        while (true) {
+                            val there = manifest.get(id) ?: break
+                            val at = there.replicas[accountId]?.let { PlainKey.remote(it).key }
+                            if (at == null || at == ref || ++n > 8) break
+                            id = derivedId("plain", accountId, ref, n.toString())
+                        }
                         val there = manifest.get(id)
                         if (there != null) {
                             known[ref] = id to false
@@ -844,7 +894,9 @@ class DriveSync private constructor(
                         added++
                     } else if (!had.second) {
                         val e = manifest.get(had.first) ?: continue
-                        if (e.content != content || e.size != l.size) {
+                        // the label of a file not read yet: a file moved by Shutterkeep keeps its old
+                        // one (its edits and thumbnails go by it), so only a new size counts as a change
+                        if (e.size != l.size) {
                             fleet.record(OpKind.SetContent(e.id, content, l.size))
                             changedFiles++
                         }
@@ -882,6 +934,87 @@ class DriveSync private constructor(
         synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t) }
         changed()
         id
+    }
+
+    /** What a rename or move did to the files on the accounts ([renameWithFiles], [moveWithFiles]). */
+    data class FilesMoved(val moved: Int, val failed: List<Pair<String, String>>)
+
+    /**
+     * [rename], and the plain files of [id] (everything in it, for a folder) renamed or moved on
+     * their accounts to match ([Provider.movePlain]). A file that can't be moved stays where it was
+     * and still opens (its copy is found by its reference); it is listed in [FilesMoved.failed].
+     */
+    fun renameWithFiles(id: String, name: String): Pair<String, FilesMoved> = synchronized(edits) {
+        val before = mapOf(id to manifest.path(id))
+        val got = rename(id, name)
+        got to followOnDrive(before)
+    }
+
+    /** [move], with the plain files following on their accounts (see [renameWithFiles]). */
+    fun moveWithFiles(ids: List<String>, parent: String?): Pair<Int, FilesMoved> = synchronized(edits) {
+        val before = ids.associateWith { manifest.path(it) }
+        val n = move(ids, parent)
+        n to followOnDrive(before)
+    }
+
+    private fun followOnDrive(before: Map<String, List<String>>): FilesMoved {
+        var moved = 0
+        val failed = ArrayList<Pair<String, String>>()
+        fun moveOne(f: Entry, account: String, to: List<String>) {
+            val key = f.replicas[account] ?: return
+            val a = fleet.account(account) ?: run { failed += f.name to "its account isn't on this device"; return }
+            try {
+                val ref = a.provider.movePlain(PlainKey.remote(key), to)
+                val newKey = PlainKey.of(ref, PlainKey.isChecked(key))
+                if (newKey != key) fleet.record(OpKind.AddReplica(f.id, account, newKey))
+                moved++
+            } catch (e: CloudException) {
+                failed += f.name to (e.message ?: e.javaClass.simpleName)
+            }
+        }
+        for ((id, old) in before) {
+            val e = manifest.get(id) ?: continue
+            val now = manifest.path(id)
+            if (now == old) continue
+            if (e.kind == EntryKind.FILE) {
+                for ((a, k) in e.replicas.toList()) if (PlainKey.isPlain(k)) moveOne(e, a, now)
+                continue
+            }
+            // a folder: every file in it, by account; in one step where the account can
+            val files = ArrayList<Entry>()
+            val queue = ArrayDeque(listOf(id to 0))
+            while (queue.isNotEmpty()) {
+                val (p, depth) = queue.removeFirst()
+                for (c in manifest.children(p)) {
+                    if (c.trashed) continue
+                    if (c.kind == EntryKind.FILE) files += c else if (depth < Manifest.MAX_DEPTH) queue += c.id to depth + 1
+                }
+            }
+            val byAccount = LinkedHashMap<String, MutableList<Entry>>()
+            for (f in files) for ((a, k) in f.replicas) if (PlainKey.isPlain(k)) byAccount.getOrPut(a) { ArrayList() } += f
+            val oldPrefix = "/" + old.joinToString("/") + "/"
+            for ((a, fs) in byAccount) {
+                val provider = fleet.account(a)?.provider
+                val whole = provider != null && fs.all { PlainKey.remote(it.replicas.getValue(a)).key.startsWith(oldPrefix) } &&
+                    try {
+                        provider.movePlainFolder(old, now)
+                    } catch (ex: CloudException) {
+                        false
+                    }
+                if (whole) {
+                    for (f in fs) {
+                        val key = f.replicas.getValue(a)
+                        val ref = RemoteRef("/" + now.joinToString("/") + "/" + PlainKey.remote(key).key.removePrefix(oldPrefix))
+                        fleet.record(OpKind.AddReplica(f.id, a, PlainKey.of(ref, PlainKey.isChecked(key))))
+                        moved++
+                    }
+                } else {
+                    for (f in fs) moveOne(f, a, manifest.path(f.id))
+                }
+            }
+        }
+        if (moved > 0) changed()
+        return FilesMoved(moved, failed)
     }
 
     /** Rename [id] (made unique in its folder, like "name (1).ext"). Returns the name it got. */

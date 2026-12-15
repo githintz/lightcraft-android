@@ -130,6 +130,51 @@ class WebDavProvider(
         return out.sortedBy { it.name }
     }
 
+    override fun movePlain(from: RemoteRef, to: List<String>): RemoteRef {
+        PlainPath.check(to)
+        if (to.firstOrNull() == appFolder) throw CloudException.Denied("that is the library's own folder")
+        val src = plainPath(from.key)
+        var dir = plainBase
+        for (seg in to.dropLast(1)) {
+            dir += enc(seg) + "/"
+            mkcol(dir)
+        }
+        var n = 0
+        while (n < MAX_NUMBERED) {
+            val name = if (n == 0) to.last() else PlainPath.numbered(to.last(), n)
+            val target = dir + enc(name)
+            if (target == src) return from
+            // never over another file: "Overwrite: F" makes the server refuse (412) instead
+            val r = call("move", "MOVE", src, listOf("Destination" to url(target), "Overwrite" to "F"))
+            when (r.status) {
+                201, 204 -> return RemoteRef("/" + (to.dropLast(1) + name).joinToString("/"))
+                412 -> n++
+                404 -> throw CloudException.NotFound(from.key)
+                else -> throw error("move", r)
+            }
+        }
+        throw CloudException.Transient("too many files named like ${to.last()} on \"$label\"")
+    }
+
+    override fun movePlainFolder(from: List<String>, to: List<String>): Boolean {
+        PlainPath.check(from)
+        PlainPath.check(to)
+        if (from.firstOrNull() == appFolder || to.firstOrNull() == appFolder) return false
+        var dir = plainBase
+        for (seg in to.dropLast(1)) {
+            dir += enc(seg) + "/"
+            mkcol(dir)
+        }
+        val src = plainBase + from.joinToString("") { enc(it) + "/" }
+        val dest = plainBase + to.joinToString("") { enc(it) + "/" }
+        val r = call("move folder", "MOVE", src, listOf("Destination" to url(dest), "Overwrite" to "F"))
+        return when (r.status) {
+            201, 204 -> true
+            404, 409, 412 -> false
+            else -> throw error("move folder", r)
+        }
+    }
+
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
         config.maxFileSize?.let { if (data.size > it) throw CloudException.TooLarge(data.size, it) }
         PlainPath.check(path)

@@ -110,8 +110,35 @@ class Fleet(
     /** Whether any copy of [e] is read in place ([inPlace]). */
     fun inPlace(e: Entry): Boolean = rules.sources.isNotEmpty() && e.replicas.keys.any { inPlace(e, it) }
 
-    /** What [storedOn] counts, less files read in place: what rebalancing may move. */
-    fun movableOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas && !inPlace(it, account) }.sumOf { it.size }
+    /**
+     * Whether [e], a file read in place, is in a folder set to keep a backup copy
+     * ([PlacementRules.backupFolders]): the backup copies it to another account.
+     */
+    fun wantsBackup(e: Entry): Boolean {
+        val folders = rules.backupFolders
+        if (folders.isEmpty() || !inPlace(e)) return false
+        var cur = manifest.effectiveParent(e.id)
+        repeat(Manifest.MAX_DEPTH) {
+            val p = cur ?: return false
+            if (p in folders) return true
+            cur = manifest.effectiveParent(p)
+        }
+        return false
+    }
+
+    /** Whether [e] (a file read in place that [wantsBackup]) has no copy yet besides the ones read in place. */
+    fun lacksBackup(e: Entry): Boolean = wantsBackup(e) && e.replicas.keys.all { inPlace(e, it) }
+
+    /**
+     * Whether [e]'s copy on [account] stays where it is: a file read in place ([inPlace]) and
+     * any other copy of it (its backup copy: never moved back onto the archive), or a thumbnail
+     * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose. Rebalancing
+     * doesn't move it.
+     */
+    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e)
+
+    /** What [storedOn] counts, less what stays where it is ([keptWhereItIs]): what rebalancing may move. */
+    fun movableOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas && !keptWhereItIs(it, account) }.sumOf { it.size }
 
     /**
      * The accounts as placement sees them. A backup account takes a new file only when [backups]
@@ -250,13 +277,20 @@ class Fleet(
 
     /**
      * Store small [data] as [id] on every account that accepts uploads (LightCraft's "everywhere"
-     * items, like the drive's `meta.drive`). Returns the previous content's copies, now unused.
+     * items, like the drive's `meta.drive`); with [only], on those of [only]. Returns the previous
+     * content's copies, now unused.
      */
-    fun storeEverywhere(id: String, name: String, level: Availability, data: ByteArray): List<Triple<String, String, ContentId>> {
+    fun storeEverywhere(
+        id: String,
+        name: String,
+        level: Availability,
+        data: ByteArray,
+        only: Set<String>? = null,
+    ): List<Triple<String, String, ContentId>> {
         val content = ContentId.of(data)
         val existing = manifest.get(id)
         val same = existing != null && existing.content == content && !existing.trashed
-        val open = accounts.filter { it.settings.acceptsUploads }
+        val open = accounts.filter { it.settings.acceptsUploads && (only == null || it.id in only) }
         val holding = if (same) existing!!.replicas.keys.filter { account(it) != null } else emptyList()
         if (same && open.all { it.id in holding }) return emptyList()
         var gone = emptyList<Triple<String, String, ContentId>>()
@@ -649,7 +683,9 @@ class Fleet(
     fun readOrder(entry: Entry): List<Pair<String, String>> {
         val r = rules
         return entry.replicas.entries.sortedWith(
-            compareBy<Map.Entry<String, String>> { if (r.rule(it.key).role == AccountRole.BACKUP) 1 else 0 }
+            // a file read in place is read from another copy when it has one (the archive's account may be rationed)
+            compareBy<Map.Entry<String, String>> { if (inPlace(entry, it.key)) 1 else 0 }
+                .thenBy { if (r.rule(it.key).role == AccountRole.BACKUP) 1 else 0 }
                 .thenByDescending { account(it.key)?.settings?.speed?.rank ?: 0 },
         ).map { it.key to it.value }
     }

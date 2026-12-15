@@ -128,10 +128,11 @@ fun Fleet.balance(): BalanceReport {
     val backups = accounts.filter { r.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
     var files = 0
     var bytes = 0L
-    if (backups.isNotEmpty()) {
+    if (backups.isNotEmpty() || r.backupFolders.isNotEmpty()) {
         for (e in manifest.entries()) {
-            if (e.trashed || e.content == null || e.replicas.isEmpty() || inPlace(e)) continue
-            if (e.replicas.keys.none { it in backups }) {
+            if (e.trashed || e.content == null || e.replicas.isEmpty() || ThumbPacks.isThumbs(e.id)) continue
+            val lacking = if (inPlace(e)) lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { it in backups }
+            if (lacking) {
                 files++
                 bytes += e.size
             }
@@ -169,7 +170,7 @@ internal fun Fleet.planMoves(maxBytes: Long): List<BalanceMove> {
     for (from in targets.keys.sortedByDescending { (stored[it] ?: 0) - targets[it]!! }) {
         var excess = (stored[from] ?: 0) - targets[from]!!
         if (excess <= slack) continue
-        for (e in entries.filter { from in it.replicas && !inPlace(it, from) }.sortedByDescending { it.size }) {
+        for (e in entries.filter { from in it.replicas && !keptWhereItIs(it, from) }.sortedByDescending { it.size }) {
             if (excess <= slack || planned >= maxBytes) break
             if (e.size > excess + slack) continue
             val size = BlobCrypto.encryptedLen(e.size)
@@ -196,6 +197,21 @@ internal fun Fleet.planMoves(maxBytes: Long): List<BalanceMove> {
  */
 internal fun Fleet.backupTarget(entry: Entry): String? {
     val candidates = placementAccounts(entry.replicas.keys, backups = true).filter { it.acceptsUploads }
+    if (candidates.isEmpty()) return null
+    val req = PlacementRequest(BlobCrypto.encryptedLen(entry.size), Availability.ARCHIVE, 1)
+    return try {
+        Placement.choose(candidates, req, Weights()).firstOrNull()?.id
+    } catch (e: PlacementError) {
+        null
+    }
+}
+
+/**
+ * Where a backup copy of a file read in place goes when no backup account takes it: a main
+ * account without a copy (placement's choice); null when none can take it.
+ */
+internal fun Fleet.extraCopyTarget(entry: Entry): String? {
+    val candidates = placementAccounts(entry.replicas.keys).filter { it.acceptsUploads }
     if (candidates.isEmpty()) return null
     val req = PlacementRequest(BlobCrypto.encryptedLen(entry.size), Availability.ARCHIVE, 1)
     return try {

@@ -152,6 +152,24 @@ class AdoptPlainTest {
     }
 
     @Test
+    fun `a folder is remembered from the start of its first read, and only if it is there`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000008")
+        val account = s.fleet.accounts.first().id
+        val root = plainRoot(dir, account)
+        for (d in 1..5) write(root, "Photos/2021/2021-03-0$d/x.jpg", bytes(50, d))
+        assertFailsWith<CloudException.NotFound> { s.addSource(PlainSource(account, listOf("Nothing here"))) }
+        assertTrue(s.placementRules().sources.isEmpty())
+        var calls = 0
+        val first = s.addSource(PlainSource(account, listOf("Photos")), stop = { ++calls > 2 })
+        assertTrue(first.stopped)
+        assertEquals(listOf(PlainSource(account, listOf("Photos"))), s.placementRules().sources)
+        val again = s.rescanSources()
+        assertEquals(5, again.single().second.getOrThrow().added + first.added)
+        assertEquals(5, s.manifest.entries().count { it.kind == EntryKind.FILE && it.name == "x.jpg" })
+    }
+
+    @Test
     fun `placement rules keep their sources`() {
         val r = PlacementRules().withSource(PlainSource("acct-od", listOf("Photos")), keep = true)
         val back = PlacementRules.fromJson(r.toJson())
@@ -180,5 +198,109 @@ class AdoptPlainTest {
         assertEquals(0, s.balance().unbackedFiles - s.manifest.entries().count { e -> !e.trashed && e.content != null && e.replicas.isNotEmpty() && b !in e.replicas && !s.fleet.inPlace(e) })
         s.backUp(Long.MAX_VALUE)
         assertTrue(adopted.all { b !in s.manifest.get(it.id)!!.replicas }, "nothing backed up")
+    }
+
+    private fun snapshot(root: File): Map<String, String> = root.walkTopDown().filter { it.isFile }
+        .associate { it.relativeTo(root).path to ContentId.of(it.readBytes()).hex }
+
+    private fun folderId(s: DriveSync, path: String) = s.manifest.entries().first { it.kind == EntryKind.FOLDER && !it.trashed && pathOf(s, it.id) == path }.id
+
+    @Test
+    fun `an album set to keep a backup copy is copied to another account, the archive only read`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000010")
+        val (a, b) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        s.setAccountSettings(b, s.accountSettings().getValue(b).copy(acceptsUploads = true))
+        val root = plainRoot(dir, a)
+        for (i in 0 until 4) write(root, "Photos/2019/2019-06-14 Venice/DSC_%04d.NEF".format(i), bytes(150_000, i))
+        for (i in 0 until 3) write(root, "Photos/2019/2019-06-20/DSC_%04d.NEF".format(i + 10), bytes(120_000, i + 10))
+        s.addSource(PlainSource(a, listOf("Photos")))
+        val before = snapshot(root)
+        val venice = folderId(s, "Photos/2019/2019-06-14 Venice")
+        val inVenice = { e: Entry -> pathOf(s, e.id).startsWith("Photos/2019/2019-06-14 Venice/") }
+
+        // nothing asked yet: nothing to copy
+        assertEquals(0, s.backUp(Long.MAX_VALUE).files)
+        // b is a main account here: the copy goes there, as there is no backup account
+        s.setPlacementRules(s.placementRules().withBackupFolders(listOf(venice), keep = true))
+        assertEquals(4, s.balance().unbackedFiles)
+        val r = s.backUp(Long.MAX_VALUE)
+        assertEquals(4, r.files, "$r")
+        val files = s.manifest.entries().filter { it.kind == EntryKind.FILE && !it.trashed && pathOf(s, it.id).startsWith("Photos/") }.toList()
+        assertTrue(files.filter(inVenice).all { b in it.replicas }, "the album is backed up")
+        assertTrue(files.filterNot(inVenice).none { b in it.replicas }, "the rest isn't")
+        assertEquals(0, s.balance().unbackedFiles)
+        assertEquals(before, snapshot(root), "the archive folder is unchanged")
+
+        // the backup copy is read first, stays put when rebalancing, and reads back as the file
+        val one = files.first { inVenice(it) && it.name == "DSC_0000.NEF" }
+        assertEquals(b, s.fleet.readOrder(s.manifest.get(one.id)!!).first().first)
+        s.setPlacementRules(s.placementRules().copy(mode = SplitMode.SHARE).withRule(a, AccountRule(share = 0.9)).withRule(b, AccountRule(share = 0.1)))
+        assertTrue(s.fleet.planMoves(Long.MAX_VALUE).none { m -> files.any { it.id == m.id } })
+        val out = File(temp, "back.nef")
+        s.download(one.id, out)
+        assertContentEquals(bytes(150_000, 0), out.readBytes())
+
+        // a second run copies nothing more; the setting survives being saved and read back
+        assertEquals(0, s.backUp(Long.MAX_VALUE).files)
+        assertEquals(setOf(venice), PlacementRules.fromJson(s.placementRules().toJson()).backupFolders)
+        assertTrue(s.placementRules().withBackupFolders(listOf(venice), keep = false).backupFolders.isEmpty())
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test
+    fun `renaming or moving with the files moves them on the account, and a scan then sees no change`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000011")
+        val a = s.fleet.accounts.first().id
+        val root = plainRoot(dir, a)
+        for (i in 0 until 3) write(root, "Photos/2019/2019-06-14/DSC_%04d.NEF".format(i), bytes(50_000, i))
+        write(root, "Photos/2019/2019-06-20/DSC_0100.NEF", bytes(40_000, 100))
+        s.addSource(PlainSource(a, listOf("Photos")))
+        val file = s.manifest.entries().first { pathOf(s, it.id) == "Photos/2019/2019-06-14/DSC_0000.NEF" }
+        val content = file.content
+
+        // without the files: only the library's view changes
+        s.rename(file.id, "first.NEF")
+        assertTrue(File(root, "Photos/2019/2019-06-14/DSC_0000.NEF").isFile)
+        s.rename(file.id, "DSC_0000.NEF")
+
+        // a file renamed with its file
+        val (got, r1) = s.renameWithFiles(file.id, "Gondola.NEF")
+        assertEquals("Gondola.NEF", got)
+        assertEquals(1, r1.moved, "$r1")
+        assertTrue(File(root, "Photos/2019/2019-06-14/Gondola.NEF").isFile)
+        assertFalse(File(root, "Photos/2019/2019-06-14/DSC_0000.NEF").exists())
+        assertEquals("/Photos/2019/2019-06-14/Gondola.NEF", PlainKey.remote(s.manifest.get(file.id)!!.replicas.getValue(a)).key)
+
+        // a day folder renamed: the whole folder moves in one step
+        val day = folderId(s, "Photos/2019/2019-06-14")
+        val (_, r2) = s.renameWithFiles(day, "2019-06-14 Venice")
+        assertEquals(3, r2.moved, "$r2")
+        assertTrue(r2.failed.isEmpty())
+        assertTrue(File(root, "Photos/2019/2019-06-14 Venice/Gondola.NEF").isFile)
+        assertFalse(File(root, "Photos/2019/2019-06-14").exists())
+
+        // a file moved to another folder
+        val other = s.manifest.entries().first { pathOf(s, it.id) == "Photos/2019/2019-06-20/DSC_0100.NEF" }
+        val (n, r3) = s.moveWithFiles(listOf(other.id), folderId(s, "Photos/2019/2019-06-14 Venice"))
+        assertEquals(1, n)
+        assertEquals(1, r3.moved)
+        assertTrue(File(root, "Photos/2019/2019-06-14 Venice/DSC_0100.NEF").isFile)
+
+        // the moved files still open, keep their content id (edits and thumbnails go by it), and a scan changes nothing
+        val out = File(temp, "moved.nef")
+        s.download(file.id, out)
+        assertContentEquals(bytes(50_000, 0), out.readBytes())
+        assertEquals(content, s.manifest.get(file.id)!!.content)
+        val again = s.adoptPlain(a, listOf("Photos"))
+        assertEquals(0, again.added, "$again")
+        assertEquals(0, again.changed, "$again")
+        assertEquals(0, again.gone, "$again")
+
+        // a new file where a moved one was gets an entry of its own
+        write(root, "Photos/2019/2019-06-20/DSC_0100.NEF", bytes(30_000, 7))
+        assertEquals(1, s.adoptPlain(a, listOf("Photos")).added)
+        assertTrue(s.manifest.get(other.id)!!.replicas.getValue(a).contains("Venice"))
     }
 }
