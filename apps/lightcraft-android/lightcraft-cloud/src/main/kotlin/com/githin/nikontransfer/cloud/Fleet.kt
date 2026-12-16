@@ -120,7 +120,7 @@ class Fleet(
      */
     fun wantsBackup(e: Entry): Boolean {
         val folders = rules.backupFolders
-        if (folders.isEmpty() || !inPlace(e)) return false
+        if (folders.isEmpty() || !inPlace(e) || archived(e)) return false
         var cur = manifest.effectiveParent(e.id)
         repeat(Manifest.MAX_DEPTH) {
             val p = cur ?: return false
@@ -139,7 +139,45 @@ class Fleet(
      * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose. Rebalancing
      * doesn't move it.
      */
-    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e)
+    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e) || archived(e)
+
+    /**
+     * Whether [e] is in an archived folder ([PlacementRules.archivedFolders], or below one) while
+     * archiving is on: it keeps one copy only ([archiveDrops]).
+     */
+    fun archived(e: Entry, folders: Set<String> = rules.archivedFolders): Boolean {
+        if (!rules.archiveSubs || folders.isEmpty()) return false
+        var cur = manifest.effectiveParent(e.id)
+        repeat(Manifest.MAX_DEPTH) {
+            val p = cur ?: return false
+            if (p in folders) return true
+            cur = manifest.effectiveParent(p)
+        }
+        return false
+    }
+
+    /**
+     * The copies of [e] that archiving removes ([archived]): for a file read in place, every copy
+     * but the ones where it is read (they are never touched); for another file, its copies on main
+     * accounts once it has one on a backup account (none before: the backup makes that first).
+     * Only accounts this device uses, so it can remove them. [folders]: the archived folders, as
+     * set or as they would be.
+     */
+    fun archiveDrops(e: Entry, folders: Set<String> = rules.archivedFolders): List<String> {
+        if (e.trashed || e.content == null || ThumbPacks.isThumbs(e.id) || !archived(e, folders)) return emptyList()
+        val drops = if (inPlace(e)) {
+            e.replicas.keys.filter { !inPlace(e, it) }
+        } else {
+            val r = rules
+            if (e.replicas.keys.none { r.rule(it).role == AccountRole.BACKUP }) return emptyList()
+            e.replicas.keys.filter { r.rule(it).role != AccountRole.BACKUP }
+        }
+        return drops.filter { account(it) != null }
+    }
+
+    /** The copies [archiveDrops] keeps: the ones read in place, else those on backup accounts. */
+    internal fun archiveKeeps(e: Entry): List<String> =
+        if (inPlace(e)) e.replicas.keys.filter { inPlace(e, it) } else e.replicas.keys.filter { rules.rule(it).role == AccountRole.BACKUP }
 
     /** What [storedOn] counts, less what stays where it is ([keptWhereItIs]): what rebalancing may move. */
     fun movableOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas && !keptWhereItIs(it, account) }.sumOf { it.size }
