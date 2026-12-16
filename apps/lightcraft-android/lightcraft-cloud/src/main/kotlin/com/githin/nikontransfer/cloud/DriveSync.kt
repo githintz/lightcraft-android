@@ -1,0 +1,1416 @@
+package com.githin.nikontransfer.cloud
+
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
+
+/** Where uploads go in the drive and how they're stored. */
+data class UploadOptions(
+    /** The top folder in the drive ("Shutterlink"). */
+    val folder: String = "Shutterlink",
+    /** Year and day folders below it (`2026/2026-12-07`), like LightCraft's import. */
+    val byDate: Boolean = true,
+    val level: Availability = Availability.STANDARD,
+    /** Copies on different providers (as many as there are, up to this). */
+    val copies: Int = 1,
+)
+
+/** A photo or video to upload. [captured] picks the day folder (today when unknown). */
+/** A file in the library's drive: its id, folders and name, size, and content (SHA-256 hex). */
+data class CloudFile(val id: String, val path: List<String>, val size: Long, val sha256: String)
+
+data class PhotoFile(val name: String, val source: ByteSource, val captured: LocalDate?)
+
+/**
+ * What moving an account's copies elsewhere did: [moved] copied to another account, [dropped]
+ * (another account already had a copy), what [failed] (name and why), and how many copies are
+ * [left] on it.
+ */
+data class DrainResult(val moved: Int, val dropped: Int, val failed: List<Pair<String, String>>, val left: Int)
+
+sealed class UploadResult {
+    abstract val entryId: String
+    abstract val path: List<String>
+
+    data class Stored(override val entryId: String, override val path: List<String>, val accounts: List<String>) : UploadResult()
+    /** It was already in that folder (uploaded before, by this phone or another device). */
+    data class AlreadyThere(override val entryId: String, override val path: List<String>, val trashed: Boolean) : UploadResult()
+}
+
+/**
+ * Shutterlink's side of LightCraft's drive: photos stored as drive items (`drive.<16 hex>`)
+ * in folders like `Shutterlink/2026/2026-12-07`, with the same encryption, placement, manifest and
+ * `meta.drive` as LightCraft's own drive (LightCraft docs/cloud-drive.md), so LightCraft and the
+ * Storage Distributor dashboard show them like files added there.
+ *
+ * Every change is merged with the accounts' newest manifest before it is saved, and the phone's
+ * own copy is kept in [localDir] (encrypted with the data key), so nothing another device wrote
+ * is lost and an interrupted run picks up where it stopped.
+ *
+ * Folder and file ids are derived from their place and content, so the same photo uploaded twice
+ * (a lost local copy, two runs at once) is still one item.
+ */
+class DriveSync private constructor(
+    val fleet: Fleet,
+    private val localDir: File?,
+    val meta: DriveMeta,
+    /** Vault accounts this device can't use yet (other providers), with why. */
+    val skipped: List<Pair<AccountSecret, String>>,
+    /** Which versions of the apps may use the library, from its vault ([LibraryLevel]). */
+    val requires: Requires,
+    private val now: () -> Long,
+    private val rng: Random,
+) {
+    /** Changes made, and how many of them are saved to the accounts (a change during a save stays unsaved). */
+    @Volatile private var changes = 0L
+    @Volatile private var saved = 0L
+    @Volatile private var pulled = false
+    /** Stored copies of files deleted forever, deleted once a manifest without them is saved. */
+    private val purge = ArrayList<Triple<String, String, ContentId>>()
+    /** Organising changes one at a time (an upload's own changes go on meanwhile: the manifest is thread-safe). */
+    private val edits = Any()
+    private var settingsContent: ContentId? = null
+    private var metaContent: ContentId? = null
+    /** The `cloud.settings` entry as last read (null: none, or not read yet). */
+    private var settingsBytes: ByteArray? = null
+    /** Account settings changed here and not saved yet (null: forget that account's). */
+    private val settingsChanges = LinkedHashMap<String, AccountSettings?>()
+    private var rulesContent: ContentId? = null
+    /** Placement rules changed here and not saved yet. */
+    @Volatile
+    private var rulesChange: PlacementRules? = null
+
+    val manifest: Manifest get() = fleet.manifest
+
+    /**
+     * Whether this app may change the library: false when a newer version of the apps raised the
+     * level it requires. Then the library can still be read, and every change throws
+     * [CloudException.NeedsUpdate] before anything is written.
+     */
+    val writable: Boolean get() = LibraryLevel.canWrite(requires)
+
+    private fun checkWritable() = LibraryLevel.checkWrite(requires)
+
+    /** Read the accounts' newest manifest, drive metadata and account settings, and fold them in. */
+    fun pull() {
+        fleet.loadManifest(fleet.manifest)
+        if (!pulled) fleet.refreshQuotas()
+        pulled = true
+        // read again only when another device saved new metadata (what was read is merged in already)
+        manifest.get(DriveMeta.ID)?.takeIf { it.content != null && it.content != metaContent }?.let { e ->
+            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
+                runCatching { DriveMeta.fromJson(bytes) }.getOrNull()?.let { m ->
+                    synchronized(meta) { meta.merge(m) }
+                    metaContent = e.content
+                }
+            }
+        }
+        manifest.get(CloudSettingsEntry.ID)?.takeIf { it.content != settingsContent }?.let { e ->
+            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
+                val settings = CloudSettingsEntry.accounts(bytes)
+                for (a in fleet.accounts) settings[a.id]?.let { a.settings = it }
+                settingsContent = e.content
+                settingsBytes = bytes
+            }
+        }
+        synchronized(settingsChanges) { for ((id, s) in settingsChanges) if (s != null) fleet.account(id)?.settings = s }
+        manifest.get(PlacementRules.ID)?.takeIf { !it.trashed && it.content != rulesContent }?.let { e ->
+            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
+                runCatching { PlacementRules.fromJson(bytes) }.getOrNull()?.let { fleet.rules = it }
+                rulesContent = e.content
+            }
+        }
+        rulesChange?.let { fleet.rules = it }
+        persist()
+    }
+
+    /** The placement rules changed here and not saved yet, null when none. */
+    fun changedRules(): PlacementRules? = rulesChange
+
+    /** This device's thumbnail index ([ThumbPacks]) as last read or written here; null until first needed. */
+    private var ownThumbs: ThumbPacks.Index? = null
+
+    private fun ownThumbs(): ThumbPacks.Index = ownThumbs ?: run {
+        val e = manifest.get(ThumbPacks.indexId(fleet.device))?.takeIf { !it.trashed && it.content != null }
+        val read = e?.let { fleet.restore(it) }?.let { runCatching { ThumbPacks.Index.fromJson(it) }.getOrNull() } ?: ThumbPacks.Index()
+        read.without(read.packs.keys.filter { manifest.get(it)?.takeIf { p -> !p.trashed } == null }.toSet()).also { ownThumbs = it }
+    }
+
+    /**
+     * Keep [thumbs] (key: the file's content id → JPEG bytes) as one thumbnail pack on the
+     * accounts [on] ([ThumbPacks]): the pack is stored now and this device's index rewritten;
+     * both are in the manifest with the next [save]. Returns where each thumbnail packed is (those
+     * past a pack's limits, or too large, are left out: pack them next time).
+     */
+    fun storeThumbPack(thumbs: List<Pair<String, ByteArray>>, on: Set<String>): Map<String, ThumbPacks.Spot> = synchronized(edits) {
+        checkWritable()
+        if (fleet.accounts.none { it.id in on && it.settings.acceptsUploads }) throw CloudException.Unsupported("no account to keep thumbnails on")
+        val (bytes, items) = ThumbPacks.pack(thumbs)
+        if (items.isEmpty()) return emptyMap()
+        val id = ThumbPacks.PACK_PREFIX + hex(ByteArray(8).also(rng::fill))
+        fleet.storeEverywhere(id, id, Availability.STANDARD, bytes, only = on)
+        val index = ownThumbs().plus(id, items)
+        val indexId = ThumbPacks.indexId(fleet.device)
+        // the index's last copies go once a manifest without them is saved
+        val gone = fleet.storeEverywhere(indexId, indexId, Availability.STANDARD, index.toJson(), only = on)
+        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+        ownThumbs = index
+        changed()
+        items.mapValues { (_, v) -> ThumbPacks.Spot(id, v.first, v.second) }
+    }
+
+    /** Shutterkeep's placement rules ([PlacementRules]): read from the library, or as changed here. */
+    fun placementRules(): PlacementRules = fleet.rules
+
+    /**
+     * Set the placement rules (backup accounts, largest files, how new files are split): used
+     * here at once, and saved to the library's `cloud.placement` entry with the next [save], so
+     * every device with the shared library places files the same way. Works offline; the whole
+     * set is written, the later change winning.
+     */
+    @StorageManagerApi
+    fun setPlacementRules(rules: PlacementRules) {
+        checkWritable()
+        for ((_, r) in rules.accounts) {
+            r.share?.let { if (it !in 0.0..1.0) throw CloudException.InvalidName("a share is from 0 to 100 %") }
+            r.maxFileSize?.let { if (it <= 0) throw CloudException.InvalidName("the largest file must be more than 0") }
+        }
+        fleet.rules = rules
+        rulesChange = rules
+        changed()
+    }
+
+    /** The account settings changed here and not saved yet (what this device knows best). */
+    fun changedSettings(): Map<String, AccountSettings> = synchronized(settingsChanges) { settingsChanges.filterValues { it != null }.mapValues { it.value!! } }
+
+    /** The settings of every account this device uses (defaults until [pull] read them). */
+    fun accountSettings(): Map<String, AccountSettings> = fleet.accounts.associate { it.id to it.settings }
+
+    /**
+     * Set the account [id]'s limit, speed, priority and whether it takes new files: used here at
+     * once, and saved to the library's `cloud.settings` entry with the next [save], so every
+     * device places files the same way. Works offline.
+     */
+    @StorageManagerApi
+    fun setAccountSettings(id: String, settings: AccountSettings) = synchronized(edits) {
+        checkWritable()
+        val a = fleet.account(id) ?: throw CloudException.NotFound("no account $id on this device")
+        settings.cap?.let { if (it < 0) throw CloudException.InvalidName("a limit can't be negative") }
+        if (settings.priority !in 0.0..1.0) throw CloudException.InvalidName("the priority is from 0 to 1")
+        a.settings = settings
+        synchronized(settingsChanges) { settingsChanges[id] = settings }
+        changed()
+    }
+
+    /** The copies (stored blobs) the manifest has on [account], in the trash too. */
+    fun copiesOn(account: String): List<Entry> = manifest.entries().filter { it.content != null && account in it.replicas }.toList()
+
+    /**
+     * Move every copy off [account], which stops taking new files first: a file another account
+     * (of this library, the phone's or not) has a copy of loses the one there; any other file is
+     * copied to an account placement picks, checked as it is read. The copies on [account] are
+     * deleted once a manifest without them is saved. [afterEach] runs after each file (to save
+     * now and then); [stop] ends it between files. A file that can't be moved (no room, a damaged
+     * copy, the account unreachable) is listed and keeps its copy there.
+     */
+    @StorageManagerApi
+    fun drain(
+        account: String,
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
+        afterEach: () -> Unit = {},
+    ): DrainResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val a = fleet.account(account) ?: throw CloudException.NotFound("no account $account on this device")
+        if (a.settings.acceptsUploads) setAccountSettings(account, a.settings.copy(acceptsUploads = false))
+        val known = fleet.accounts.map { it.id }.toSet() + skipped.map { it.first.id }
+        val todo = copiesOn(account)
+        var moved = 0
+        var dropped = 0
+        val failed = ArrayList<Pair<String, String>>()
+        for ((i, first) in todo.withIndex()) {
+            if (stop()) break
+            val e = manifest.get(first.id) ?: continue
+            val key = e.replicas[account] ?: continue
+            val content = e.content ?: continue
+            val total = BlobCrypto.encryptedLen(e.size)
+            onProgress(i, todo.size, e.name, 0, total)
+            try {
+                if (e.replicas.keys.any { it != account && it in known }) {
+                    fleet.record(OpKind.RemoveReplica(e.id, account))
+                    dropped++
+                } else {
+                    val (to, newKey) = fleet.moveReplica(e, account) { onProgress(i, todo.size, e.name, it, total) }
+                    // deleted for good meanwhile: the new copy goes too
+                    if (manifest.get(e.id) == null) fleet.deleteUnused(listOf(Triple(to, newKey, content)))
+                    moved++
+                }
+                synchronized(purge) { purge += Triple(account, key, content) }
+                changed()
+            } catch (ex: CloudException) {
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+            }
+            afterEach()
+        }
+        return DrainResult(moved, dropped, failed, copiesOn(account).size)
+    }
+
+    /** How far the main accounts are from the split rules' targets, and what has no backup copy. */
+    fun balance(): BalanceReport = fleet.balance()
+
+    /**
+     * Move files between the main accounts towards the split rules' targets ([balance]), at most
+     * [maxBytes] of them: each is copied to its new account (checked as it is read), then the old
+     * copy is dropped from the manifest and deleted after the next [save]. [stop] ends it between
+     * files; [afterEach] runs after each (to save now and then). A file that can't be moved keeps
+     * its copy where it is and is listed.
+     */
+    @StorageManagerApi
+    fun rebalance(
+        maxBytes: Long,
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
+        afterEach: () -> Unit = {},
+    ): StorageRunResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val moves = fleet.planMoves(maxBytes)
+        var files = 0
+        var bytes = 0L
+        val failed = ArrayList<Pair<String, String>>()
+        var i = 0
+        for (m in moves) {
+            if (stop()) break
+            val e = manifest.get(m.id)
+            val content = e?.content
+            if (e == null || content == null || e.trashed || m.from !in e.replicas || m.to in e.replicas) { i++; continue }
+            val key = e.replicas[m.from]!!
+            val total = BlobCrypto.encryptedLen(e.size)
+            onProgress(i, moves.size, e.name, 0, total)
+            try {
+                val newKey = fleet.copyReplica(e, m.from, m.to) { onProgress(i, moves.size, e.name, it, total) }
+                fleet.record(OpKind.RemoveReplica(e.id, m.from))
+                if (manifest.get(e.id) == null) fleet.deleteUnused(listOf(Triple(m.to, newKey, content)))
+                synchronized(purge) { purge += Triple(m.from, key, content) }
+                files++
+                bytes += e.size
+                changed()
+            } catch (ex: CloudException) {
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+            }
+            i++
+            afterEach()
+        }
+        return StorageRunResult(files, bytes, failed, moves.size - i)
+    }
+
+    /**
+     * Copy files with no copy on a backup account to one ([Fleet.backupTarget]), at most
+     * [maxBytes] of them, in the manifest's order. The copy is read from a main account (checked as it is
+     * read) and recorded; nothing is removed. Files no backup account can take (too large, no
+     * room) are listed in [StorageRunResult.tooLarge] or [StorageRunResult.failed].
+     */
+    @StorageManagerApi
+    fun backUp(
+        maxBytes: Long,
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
+        afterEach: () -> Unit = {},
+    ): StorageRunResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
+        if (backups.isEmpty() && fleet.rules.backupFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
+        fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !ThumbPacks.isThumbs(e.id) &&
+            if (fleet.inPlace(e)) fleet.lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { a -> a in backups }
+        val todo = manifest.entries().filter { needs(it) }.toList()
+        var files = 0
+        var bytes = 0L
+        val failed = ArrayList<Pair<String, String>>()
+        val tooLarge = ArrayList<String>()
+        var i = 0
+        for (first in todo) {
+            if (stop() || bytes >= maxBytes) break
+            i++
+            val e = manifest.get(first.id) ?: continue
+            if (!needs(e)) continue
+            // a file read in place: a backup account, else another main account (only read from the archive)
+            val inPlace = fleet.inPlace(e)
+            val largest = fleet.accounts.filter { (it.id in backups || inPlace) && it.id !in e.replicas && it.settings.acceptsUploads }.maxOfOrNull { a ->
+                listOfNotNull(a.provider.info.maxFileSize, fleet.rules.rule(a.id).maxFileSize).minOrNull() ?: Long.MAX_VALUE
+            } ?: 0
+            if (BlobCrypto.encryptedLen(e.size) > largest) { tooLarge += e.name; continue }
+            val to = fleet.backupTarget(e) ?: if (inPlace) fleet.extraCopyTarget(e) else null
+            if (to == null) {
+                failed += e.name to "no backup account has room for it"
+                continue
+            }
+            val from = fleet.readOrder(e).firstOrNull { it.first != to && fleet.account(it.first) != null }?.first
+            if (from == null) {
+                failed += e.name to "no account this phone uses has a copy"
+                continue
+            }
+            val total = BlobCrypto.encryptedLen(e.size)
+            onProgress(i - 1, todo.size, e.name, 0, total)
+            try {
+                fleet.copyReplica(e, from, to) { onProgress(i - 1, todo.size, e.name, it, total) }
+                files++
+                bytes += e.size
+                changed()
+            } catch (ex: CloudException.Transient) {
+                // the network, or the archive's daily allowance: the rest waits for the next run
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+                return StorageRunResult(files, bytes, failed, todo.size - i, tooLarge)
+            } catch (ex: CloudException) {
+                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+            }
+            afterEach()
+        }
+        return StorageRunResult(files, bytes, failed, todo.size - i, tooLarge)
+    }
+
+    /**
+     * Check that every copy the manifest has on the backup accounts is still there (one listing
+     * per account): a missing one is dropped from the manifest, so the next [backUp] copies the
+     * file again. How many were missing. An account that can't be listed is skipped.
+     */
+    @StorageManagerApi
+    fun checkBackups(): Int {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        var missing = 0
+        for (a in fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }) {
+            val listed = try {
+                a.provider.list("blobs/").map { it.remote.key }.toHashSet()
+            } catch (e: CloudException) {
+                continue
+            }
+            for (e in manifest.entries().toList()) {
+                val key = e.replicas[a.id] ?: continue
+                if (PlainKey.isPlain(key)) continue // outside the app folder: checked when read
+                if (key !in listed) {
+                    fleet.record(OpKind.RemoveReplica(e.id, a.id))
+                    missing++
+                }
+            }
+        }
+        if (missing > 0) changed()
+        return missing
+    }
+
+    /**
+     * Delete the library from [account] (no copies of files may be left on it: [drain] and
+     * [save] first): its blobs, manifest snapshots, vault, link files and account marker. Nothing else in
+     * the account's app folder is touched. How many objects were deleted.
+     */
+    @StorageManagerApi
+    fun wipe(account: String): Int {
+        checkWritable()
+        val a = fleet.account(account) ?: throw CloudException.NotFound("no account $account on this device")
+        if (copiesOn(account).isNotEmpty()) throw CloudException.Denied("files are still stored on that account")
+        var n = 0
+        for (l in a.provider.list()) {
+            val v = l.name.value
+            if (v.startsWith("blobs/") || v.startsWith(ObjectName.SNAPSHOT_PREFIX) || v.startsWith("manifest/") || l.name == ObjectName.VAULT || v == ACCOUNT_MARKER || v.startsWith(Links.PREFIX)) {
+                a.provider.delete(l.remote)
+                n++
+            }
+        }
+        return n
+    }
+
+    /** Stop keeping settings for the account [id] (it is being removed from the library). */
+    @StorageManagerApi
+    fun forgetAccountSettings(id: String) = synchronized(edits) {
+        checkWritable()
+        synchronized(settingsChanges) { settingsChanges[id] = null }
+        changed()
+    }
+
+    /** The folder for a photo taken on [captured], made when missing. */
+    fun folderFor(options: UploadOptions, captured: LocalDate?): String {
+        val day = captured ?: java.time.Instant.ofEpochMilli(now()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val names = listOf(cleanName(options.folder) ?: "Shutterlink") +
+            if (options.byDate) listOf("%04d".format(day.year), day.toString()) else emptyList()
+        var parent: String? = null
+        for ((i, n) in names.withIndex()) {
+            parent = if (options.byDate && i == names.lastIndex) dayFolder(parent!!, day) else folder(parent, n)
+        }
+        return parent!!
+    }
+
+    /**
+     * The day folder for [day] in the year folder [parent]: `2025-06-13`, or the one this made
+     * before and the user renamed or moved, else the only folder there labelled for that day
+     * (`2025-06-13 Venice`, [dayFolderName]), else a new `2025-06-13`.
+     */
+    private fun dayFolder(parent: String, day: LocalDate): String {
+        val plain = day.toString()
+        val here = manifest.children(parent).filter { isDriveFolder(it) }
+        here.firstOrNull { it.name == plain }?.let { return it.id }
+        val derived = derivedId("folder", parent, plain.lowercase())
+        manifest.get(derived)?.takeIf { !it.trashed }?.let { return derived }
+        val name = dayFolderName(day, here.map { it.name })
+        if (name != plain) here.firstOrNull { it.name == name }?.let { return it.id }
+        return folder(parent, plain)
+    }
+
+    /** The folder at [names] (top first), made where missing. */
+    fun folderPath(names: List<String>): String {
+        require(names.isNotEmpty()) { "no folder" }
+        var parent: String? = null
+        for (n in names) parent = folder(parent, cleanName(n) ?: "folder")
+        return parent!!
+    }
+
+    private fun folder(parent: String?, name: String): String {
+        manifest.children(parent).firstOrNull { isDriveFolder(it) && it.name == name }?.let { return it.id }
+        val id = derivedId("folder", parent ?: "root", name.lowercase())
+        val e = manifest.get(id)
+        if (e != null && !e.trashed) return id // renamed or moved by the user: still ours
+        fleet.record(OpKind.Create(Entry.folder(id, name, parent)))
+        val t = now()
+        synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t) }
+        // while a folder is read in place, its new folders are written with its files now and then
+        if (adopting) synchronized(this) { changes++ } else changed()
+        return id
+    }
+
+    /**
+     * Upload [file] into its folder: hashed, then encrypted while it's sent to the account(s)
+     * placement picks, in [folders] (top first; null: by [options] and the capture date).
+     * [onProgress] gets (bytes hashed or sent, of how many) for each pass. [encrypt]: true or
+     * false to force the form, null to follow the folder's setting ([PlacementRules.encrypts]).
+     */
+    fun upload(
+        file: PhotoFile,
+        options: UploadOptions,
+        folders: List<String>? = null,
+        encrypt: Boolean? = null,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): UploadResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
+        val parent = if (folders.isNullOrEmpty()) folderFor(options, file.captured) else folderPath(folders)
+        return store(file, parent, options.level, options.copies, content, onProgress, encrypt = encrypt)
+    }
+
+    /**
+     * The drive file [id], decrypted into [target] (replaced) and checked against its content id,
+     * from whichever account holding it answers. [onProgress] gets (bytes written, size).
+     */
+    fun download(id: String, target: File, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        val e = manifest.get(id)?.takeIf { it.kind == EntryKind.FILE } ?: throw CloudException.NotFound(id)
+        val content = e.content ?: throw CloudException.Corrupt("$id has no content")
+        var last: Exception = CloudException.NotFound("no account holds $id")
+        for ((accountId, key) in fleet.readOrder(e)) {
+            val a = fleet.account(accountId) ?: continue
+            try {
+                target.outputStream().buffered(1 shl 20).use { out ->
+                    a.provider.openStored(fleet.dataKey, key, e.size).copyTo(out, content) { onProgress(it, e.size) }
+                }
+                return
+            } catch (ex: CloudException) {
+                last = ex
+            }
+        }
+        target.delete()
+        throw last
+    }
+
+    /**
+     * Upload [file] into the drive folder [parent] (null: the top of My Drive), like a file added
+     * in the dashboard: a sibling with the same name makes it "name (1).ext". Fails with
+     * [CloudException.NotFound] when the folder is gone and [CloudException.Denied] when it's in
+     * the bin. A file that changes while it is sent is undone ([CloudException.Corrupt]).
+     */
+    fun uploadTo(
+        file: PhotoFile,
+        parent: String?,
+        level: Availability,
+        copies: Int,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): UploadResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        synchronized(edits) { checkFolder(parent) }
+        val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
+        return store(file, parent, level, copies, content, onProgress, drive = true)
+    }
+
+    private fun checkFolder(parent: String?) {
+        if (parent == null) return
+        val f = manifest.get(parent)
+        if (f == null || f.kind != EntryKind.FOLDER || !f.id.startsWith(PREFIX)) throw CloudException.NotFound("that folder is no longer in the drive")
+        if (inBin(parent)) throw CloudException.Denied("that folder is in the bin")
+    }
+
+    /** A folder [id] or one above it is in the bin. */
+    private fun inBin(id: String): Boolean {
+        var cur: String? = id
+        var depth = 0
+        while (cur != null && depth++ < Manifest.MAX_DEPTH) {
+            val e = manifest.get(cur) ?: return true
+            if (e.trashed) return true
+            cur = manifest.effectiveParent(cur)
+        }
+        return false
+    }
+
+    private fun store(
+        file: PhotoFile,
+        parent: String?,
+        level: Availability,
+        copies: Int,
+        content: ContentId,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit,
+        drive: Boolean = false,
+        encrypt: Boolean? = null,
+    ): UploadResult {
+        val name = cleanName(file.name) ?: "file"
+        val size = file.source.size
+        val id = derivedId("file", parent ?: "root", name, content.hex)
+        // the name is chosen and the entry made under the organising lock, so a rename or a new
+        // folder at the same moment can't take the same name
+        val (entry, before) = synchronized(edits) {
+            if (drive) checkFolder(parent)
+            manifest.get(id)?.let { e ->
+                if (e.trashed || e.replicas.isNotEmpty()) return UploadResult.AlreadyThere(id, manifest.path(id), e.trashed)
+            }
+            manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && it.content == content && it.name.equals(name, ignoreCase = true) && it.replicas.isNotEmpty() }
+                ?.let { return UploadResult.AlreadyThere(it.id, manifest.path(it.id), it.trashed) }
+            val taken = manifest.children(parent).filter { it.id != id && it.id.startsWith(PREFIX) && !it.trashed }.map { it.name }
+            val entry = Entry.file(id, uniqueName(name, taken), parent, content, size, level)
+            val before = manifest.get(id)
+            if (before == null) fleet.record(OpKind.Create(entry.copy(replicas = emptyMap(), trashed = false)))
+            entry to before
+        }
+        val total = BlobCrypto.encryptedLen(size)
+        val source = VerifyingSource(file.source, content)
+        val keys = ArrayList<Pair<String, String>>()
+        val on = try {
+            fleet.storeFile(
+                entry, copies, source, content, { onProgress("Uploading", it, total) },
+                onStored = { a, k -> synchronized(keys) { keys += a to k } },
+                plain = plainPath(entry, encrypt),
+            ).also { source.verify() }
+        } catch (e: SourceChangedException) {
+            undo(id, before, content, keys)
+            throw CloudException.Corrupt("${entry.name} changed while it was being uploaded. Try again once it's saved.")
+        } catch (e: Exception) {
+            // no account took it, it was stopped, or the file couldn't be read any more: nothing half-made is left
+            val gone = manifest.get(id) == null
+            undo(id, before, content, keys)
+            if (gone && e !is CloudException) throw CloudException.NotFound("the folder was deleted while ${entry.name} was being uploaded")
+            throw e
+        } finally {
+            changed()
+        }
+        synchronized(edits) {
+            if (manifest.get(id) == null) {
+                // deleted for good while it was being sent (its folder, say): its stored copies go too
+                fleet.deleteUnused(synchronized(keys) { keys.map { (a, k) -> Triple(a, k, content) } })
+                throw CloudException.NotFound("the folder was deleted while ${entry.name} was being uploaded")
+            }
+            val t = now()
+            synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t) }
+        }
+        changed()
+        return UploadResult.Stored(id, manifest.path(id), on)
+    }
+
+    /**
+     * Where [entry] goes as a plain copy (its folders' names, then its own), or null when its
+     * folder (or one above) is set to encrypted, or [PlacementRules.encryptByDefault] says so.
+     */
+    private fun plainPath(entry: Entry, encrypt: Boolean? = null): List<String>? {
+        if (encrypt ?: fleet.rules.encrypts(entry.parent) { manifest.effectiveParent(it) }) return null
+        val folders = entry.parent?.let { manifest.path(it) }.orEmpty()
+        return runCatching { PlainPath.check(folders + entry.name) }.getOrNull()
+    }
+
+    /** Take back what was stored for [id] since [before]: the copies made (their blobs too) and the entry if it was new. */
+    private fun undo(id: String, before: Entry?, content: ContentId, keys: List<Pair<String, String>>): Unit = synchronized(edits) {
+        val e = manifest.get(id)
+        if (e == null) {
+            // deleted for good meanwhile: what this upload stored goes
+            fleet.deleteUnused(synchronized(keys) { keys.map { (a, k) -> Triple(a, k, content) } })
+            return
+        }
+        val added = e.replicas.filterKeys { before?.replicas?.containsKey(it) != true }
+        for (a in added.keys) fleet.record(OpKind.RemoveReplica(id, a))
+        if (before == null) fleet.record(OpKind.Delete(id))
+        fleet.deleteUnused(added.map { (a, k) -> Triple(a, k, content) })
+    }
+
+    /**
+     * Save changes to the accounts: merged with their newest manifest first, then the drive
+     * metadata and the manifest; then the stored copies of files deleted forever are deleted.
+     */
+    fun save() {
+        val upTo = changes
+        if (upTo == saved && synchronized(purge) { purge.isEmpty() }) return
+        checkWritable()
+        pull() // another device may have saved meanwhile
+        saveSettings()
+        saveRules()
+        val gone = fleet.storeEverywhere(DriveMeta.ID, DriveMeta.FILE, Availability.INSTANT, metaJson())
+        fleet.deleteUnused(gone)
+        fleet.saveManifest()
+        // only now that no saved manifest refers to them (unless the same content is still used)
+        val purging = synchronized(purge) { purge.toList() }
+        if (purging.isNotEmpty()) {
+            fleet.deleteUnused(purging)
+            synchronized(purge) { purge.removeAll(purging.toSet()) }
+        }
+        saved = upTo
+        persist()
+    }
+
+    // ---- LightCraft's edit records (`lcedit.*`): one small file per photo and device, beside the
+    // library's photos, holding the photo's develop settings (LIGHTCRAFT_ANDROID_PLAN.md, step 2)
+
+    /** The edit records in the library that can be read (not in the trash, stored somewhere). */
+    fun editRecords(): List<Entry> =
+        manifest.entries().filter { it.id.startsWith(EDIT_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+
+    /** Edit record [id], checked against its content id. */
+    fun readEditRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(EDIT_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no edit record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("edit record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /**
+     * Store [data] as edit record [id], replacing what it held, on up to two accounts. The copies
+     * of what it held before are deleted with the next [save].
+     */
+    fun writeEditRecord(id: String, data: ByteArray) {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        require(id.startsWith(EDIT_PREFIX)) { "not an edit record: $id" }
+        require(data.size <= EDIT_MAX) { "an edit record of ${data.size} bytes" }
+        val content = ContentId.of(data)
+        val gone = synchronized(edits) {
+            val before = manifest.get(id)
+            if (before != null && before.content == content && !before.trashed && before.replicas.isNotEmpty()) return
+            val old = before?.content?.takeIf { it != content }?.let { c -> before.replicas.map { (a, k) -> Triple(a, k, c) } }.orEmpty()
+            fleet.storeFile(Entry.file(id, EDIT_NAME, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
+            old
+        }
+        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+        changed()
+    }
+
+    /** The placement rules changed here, written over the copy read. */
+    private fun saveRules() {
+        val r = rulesChange ?: return
+        val bytes = r.toJson()
+        fleet.deleteUnused(fleet.storeEverywhere(PlacementRules.ID, PlacementRules.NAME, Availability.INSTANT, bytes))
+        rulesContent = ContentId.of(bytes)
+        if (rulesChange === r) rulesChange = null
+    }
+
+    /** The account settings changed here, written over the newest `cloud.settings` read. */
+    private fun saveSettings() {
+        val pending = synchronized(settingsChanges) { LinkedHashMap(settingsChanges) }
+        if (pending.isEmpty()) return
+        val e = manifest.get(CloudSettingsEntry.ID)
+        // not written over a copy that couldn't be read (LightCraft's other settings are in it)
+        if (e != null && !e.trashed && e.content != settingsContent) throw CloudException.Transient("couldn't read the library's account settings")
+        val bytes = CloudSettingsEntry.withAccounts(settingsBytes.takeIf { e != null && !e.trashed }, pending)
+        fleet.deleteUnused(fleet.storeEverywhere(CloudSettingsEntry.ID, CloudSettingsEntry.NAME, Availability.INSTANT, bytes))
+        settingsBytes = bytes
+        settingsContent = ContentId.of(bytes)
+        synchronized(settingsChanges) { for ((id, s) in pending) if (settingsChanges[id] == s) settingsChanges.remove(id) }
+    }
+
+    val unsaved: Boolean get() = changes != saved || synchronized(purge) { purge.isNotEmpty() }
+
+    /** Reading a plain folder in place ([adoptPlain]), which writes the phone's copy itself now and then. */
+    @Volatile private var adopting = false
+
+    private fun changed() {
+        synchronized(this) { changes++ }
+        persist()
+    }
+
+    /**
+     * Fold in another copy of this library's manifest and drive metadata (the phone's read-only
+     * view, say), so items it shows can be changed here without reading the accounts first.
+     */
+    fun takeIn(snapshot: ByteArray, metaJson: ByteArray) = takeIn(Manifest.fromSnapshot(snapshot), metaJson)
+
+    /** As [takeIn], from the other copy's manifest itself (this device's other view: no copy made). */
+    fun takeIn(other: Manifest, metaJson: ByteArray) {
+        val otherMeta = DriveMeta.fromJson(metaJson)
+        manifest.merge(other)
+        synchronized(meta) { meta.merge(otherMeta) }
+        persist()
+    }
+
+    /** The drive metadata as JSON (`drive.json`). */
+    fun metaJson(): ByteArray = synchronized(meta) { meta.toJson() }
+
+    // ---- Organising, as LightCraft's drive.mkdir, rename, move, star, trash, restore, delete
+    // (crates/engine/src/cmd/drive.rs). Works offline: saved with the next save().
+
+    /** A folder to put things in: the top (null or "root"), or a drive folder not in the trash. */
+    private fun targetFolder(id: String?): String? = when {
+        id == null || id == "" || id == ROOT -> null
+        id == "lib" || id.startsWith("lib.") -> throw CloudException.Denied("the LightCraft Library folder is managed by the library's backup")
+        else -> {
+            val e = manifest.get(id)
+            when {
+                e != null && id.startsWith(PREFIX) && e.kind == EntryKind.FOLDER && !hidden(e) -> id
+                e != null && e.kind == EntryKind.FOLDER -> throw CloudException.Denied("that folder is in the trash")
+                else -> throw CloudException.NotFound("that folder is no longer in the drive")
+            }
+        }
+    }
+
+    /** The entry or a folder above it is in the trash. */
+    private fun hidden(e: Entry): Boolean = e.trashed || trashedAbove(e.id)
+
+    private fun trashedAbove(id: String): Boolean {
+        var cur = manifest.effectiveParent(id)
+        repeat(Manifest.MAX_DEPTH) {
+            val p = cur ?: return false
+            val pe = manifest.get(p) ?: return false
+            if (pe.trashed) return true
+            cur = manifest.effectiveParent(p)
+        }
+        return false
+    }
+
+    /** A drive item the user may change (not the LightCraft Library's). */
+    private fun ownItem(id: String): Entry {
+        if (!id.startsWith(PREFIX)) throw CloudException.Denied("files in the LightCraft Library folder are managed by the library's backup")
+        return manifest.get(id) ?: throw CloudException.NotFound("that item is no longer in the drive")
+    }
+
+    private fun siblingNames(parent: String?, except: String?): List<String> =
+        manifest.children(parent).filter { it.id.startsWith(PREFIX) && !it.trashed && it.id != except }.map { it.name }
+
+    private fun touch(ids: Collection<String>) {
+        val t = now()
+        synchronized(meta) { for (id in ids) meta.items[id] = (meta.items[id] ?: ItemMeta()).copy(modified = t) }
+    }
+
+    /**
+     * Take [source] into the library ([adoptPlain]) and remember it in the placement rules, so
+     * [rescanSources] reads it again later. Manager only: the rules are Shutterkeep's.
+     */
+    @StorageManagerApi
+    fun addSource(source: PlainSource, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
+        PlainPath.check(source.path)
+        val account = fleet.account(source.account) ?: throw CloudException.NotFound(source.account)
+        // remembered as soon as the folder is known to be there, so a first read that stops or
+        // fails part-way is carried on by the next one (what it read is kept)
+        account.provider.listPlain(source.path)
+        if (source !in fleet.rules.sources) setPlacementRules(fleet.rules.withSource(source, keep = true))
+        return adoptPlain(source.account, source.path, onProgress, stop)
+    }
+
+    /** Read every remembered plain folder ([PlacementRules.sources]) again; each one's result or why it failed. */
+    fun rescanSources(onProgress: (PlainSource, Int) -> Unit = { _, _ -> }, stop: () -> Boolean = { false }): List<Pair<PlainSource, Result<AdoptResult>>> =
+        fleet.rules.sources.filter { fleet.account(it.account) != null }.map { src ->
+            src to runCatching { adoptPlain(src.account, src.path, { onProgress(src, it) }, stop) }.onFailure {
+                if (it !is CloudException) throw it
+            }
+        }
+
+    /** What [adoptPlain] did. */
+    data class AdoptResult(val folders: Int, val added: Int, val changed: Int, val gone: Int, val stopped: Boolean)
+
+    /**
+     * Take the plain folder [top] on account [accountId] (and every folder in it) into the
+     * library where it is: each file becomes an entry at the same path, its copy the file itself
+     * (an unchecked plain copy, `plain?:`), nothing downloaded or uploaded. Folders that are
+     * already in the library (Shutterlink's day folders, say) are the same folders; files already
+     * kept by the library are left alone. Run again, it adds new files, notes changed ones and
+     * removes entries whose file is gone (only after reading every folder without an error).
+     * [onProgress] gets the files seen so far; [stop] ends it early (nothing removed then).
+     */
+    fun adoptPlain(accountId: String, top: List<String>, onProgress: (Int) -> Unit = {}, stop: () -> Boolean = { false }): AdoptResult {
+        adopting = true
+        try {
+            return adoptPlainHere(accountId, top, onProgress, stop)
+        } finally {
+            adopting = false
+        }
+    }
+
+    private fun adoptPlainHere(accountId: String, top: List<String>, onProgress: (Int) -> Unit, stop: () -> Boolean): AdoptResult {
+        checkWritable()
+        require(top.isNotEmpty()) { "choose a folder" }
+        PlainPath.check(top)
+        val account = fleet.account(accountId) ?: throw CloudException.NotFound(accountId)
+        if (!account.provider.plainFiles) throw CloudException.Unsupported("${account.provider.info.label} can't keep plain files")
+        // the account's plain copies the library knows: reference → entry, and whether checked
+        val known = HashMap<String, Pair<String, Boolean>>()
+        for (e in manifest.entries()) {
+            val k = e.replicas[accountId] ?: continue
+            if (PlainKey.isPlain(k)) known[PlainKey.remote(k).key] = e.id to PlainKey.isChecked(k)
+        }
+        val seen = HashSet<String>()
+        var folders = 0
+        var added = 0
+        var changedFiles = 0
+        var files = 0
+        val queue = ArrayDeque(listOf(top))
+        // the phone's copy is written now and then while reading, not after each folder
+        var unwritten = false
+        var written = System.currentTimeMillis()
+        fun noteChange() {
+            synchronized(this) { changes++ }
+            unwritten = true
+            if (System.currentTimeMillis() - written >= PERSIST_EVERY) { persist(); unwritten = false; written = System.currentTimeMillis() }
+        }
+        while (queue.isNotEmpty()) {
+            if (stop()) {
+                if (unwritten) persist()
+                return AdoptResult(folders, added, changedFiles, 0, stopped = true)
+            }
+            val path = queue.removeFirst()
+            val listing = account.provider.listPlain(path)
+            account.note(true)
+            folders++
+            synchronized(edits) {
+                checkWritable()
+                val before = added + changedFiles
+                val changesBefore = synchronized(this) { changes }
+                val folderId = folderPath(path)
+                val names = HashSet(siblingNames(folderId, null).map { it.lowercase() })
+                for (l in listing) {
+                    if (skipPlain(l.name)) continue
+                    if (l.folder) {
+                        if (path.size < PlainPath.MAX_DEPTH - 1) queue += path + l.name
+                        continue
+                    }
+                    files++
+                    val ref = l.ref.key
+                    seen += ref
+                    val content = adoptedContent(accountId, ref, l.size, l.stamp)
+                    val had = known[ref]
+                    if (had == null) {
+                        // an id already used by a file since moved away (renameWithFiles) gets a new one
+                        var id = derivedId("plain", accountId, ref)
+                        var n = 0
+                        while (true) {
+                            val there = manifest.get(id) ?: break
+                            val at = there.replicas[accountId]?.let { PlainKey.remote(it).key }
+                            if (at == null || at == ref || ++n > 8) break
+                            id = derivedId("plain", accountId, ref, n.toString())
+                        }
+                        val there = manifest.get(id)
+                        if (there != null) {
+                            known[ref] = id to false
+                            continue
+                        }
+                        val clean = cleanName(l.name) ?: continue
+                        val name = uniqueName(clean, names)
+                        names += name.lowercase()
+                        fleet.record(OpKind.Create(Entry.file(id, name, folderId, content, l.size, Availability.STANDARD)))
+                        fleet.record(OpKind.AddReplica(id, accountId, PlainKey.of(l.ref, checked = false)))
+                        known[ref] = id to false
+                        added++
+                    } else if (!had.second) {
+                        val e = manifest.get(had.first) ?: continue
+                        // the label of a file not read yet: a file moved by Shutterkeep keeps its old
+                        // one (its edits and thumbnails go by it), so only a new size counts as a change
+                        if (e.size != l.size) {
+                            fleet.record(OpKind.SetContent(e.id, content, l.size))
+                            changedFiles++
+                        }
+                    }
+                }
+                // a folder with nothing new isn't a change: a read again finding nothing saves nothing
+                if (added + changedFiles > before || synchronized(this) { changes } != changesBefore) noteChange()
+            }
+            onProgress(files)
+        }
+        if (unwritten) persist()
+        // files gone from the folder: their unchecked copies go, and entries left with none
+        val under = "/" + top.joinToString("/") + "/"
+        var gone = 0
+        synchronized(edits) {
+            for ((ref, v) in known) {
+                val (id, checked) = v
+                if (checked || ref in seen || !ref.startsWith(under)) continue
+                val e = manifest.get(id) ?: continue
+                fleet.record(OpKind.RemoveReplica(id, accountId))
+                if (e.replicas.size <= 1) fleet.record(OpKind.Delete(id))
+                gone++
+            }
+            if (gone > 0) changed()
+        }
+        return AdoptResult(folders, added, changedFiles, gone, stopped = false)
+    }
+
+    /** A new folder [name] in [parent] (null or "root": the top), made unique there. Returns its id. */
+    fun mkdir(parent: String?, name: String): String = synchronized(edits) {
+        checkWritable()
+        val clean = cleanName(name) ?: throw CloudException.InvalidName("the folder needs a name")
+        val p = targetFolder(parent)
+        val id = PREFIX + hex(ByteArray(8).also(rng::fill))
+        fleet.record(OpKind.Create(Entry.folder(id, uniqueName(clean, siblingNames(p, null)), p)))
+        val t = now()
+        synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t) }
+        changed()
+        id
+    }
+
+    /** What a rename or move did to the files on the accounts ([renameWithFiles], [moveWithFiles]). */
+    data class FilesMoved(val moved: Int, val failed: List<Pair<String, String>>)
+
+    /**
+     * [rename], and the plain files of [id] (everything in it, for a folder) renamed or moved on
+     * their accounts to match ([Provider.movePlain]). A file that can't be moved stays where it was
+     * and still opens (its copy is found by its reference); it is listed in [FilesMoved.failed].
+     */
+    fun renameWithFiles(id: String, name: String): Pair<String, FilesMoved> = synchronized(edits) {
+        val before = mapOf(id to manifest.path(id))
+        val got = rename(id, name)
+        got to followOnDrive(before)
+    }
+
+    /** [move], with the plain files following on their accounts (see [renameWithFiles]). */
+    fun moveWithFiles(ids: List<String>, parent: String?): Pair<Int, FilesMoved> = synchronized(edits) {
+        val before = ids.associateWith { manifest.path(it) }
+        val n = move(ids, parent)
+        n to followOnDrive(before)
+    }
+
+    private fun followOnDrive(before: Map<String, List<String>>): FilesMoved {
+        var moved = 0
+        val failed = ArrayList<Pair<String, String>>()
+        fun moveOne(f: Entry, account: String, to: List<String>) {
+            val key = f.replicas[account] ?: return
+            val a = fleet.account(account) ?: run { failed += f.name to "its account isn't on this device"; return }
+            try {
+                val ref = a.provider.movePlain(PlainKey.remote(key), to)
+                val newKey = PlainKey.of(ref, PlainKey.isChecked(key))
+                if (newKey != key) fleet.record(OpKind.AddReplica(f.id, account, newKey))
+                moved++
+            } catch (e: CloudException) {
+                failed += f.name to (e.message ?: e.javaClass.simpleName)
+            }
+        }
+        for ((id, old) in before) {
+            val e = manifest.get(id) ?: continue
+            val now = manifest.path(id)
+            if (now == old) continue
+            if (e.kind == EntryKind.FILE) {
+                for ((a, k) in e.replicas.toList()) if (PlainKey.isPlain(k)) moveOne(e, a, now)
+                continue
+            }
+            // a folder: every file in it, by account; in one step where the account can
+            val files = ArrayList<Entry>()
+            val queue = ArrayDeque(listOf(id to 0))
+            while (queue.isNotEmpty()) {
+                val (p, depth) = queue.removeFirst()
+                for (c in manifest.children(p)) {
+                    if (c.trashed) continue
+                    if (c.kind == EntryKind.FILE) files += c else if (depth < Manifest.MAX_DEPTH) queue += c.id to depth + 1
+                }
+            }
+            val byAccount = LinkedHashMap<String, MutableList<Entry>>()
+            for (f in files) for ((a, k) in f.replicas) if (PlainKey.isPlain(k)) byAccount.getOrPut(a) { ArrayList() } += f
+            val oldPrefix = "/" + old.joinToString("/") + "/"
+            for ((a, fs) in byAccount) {
+                val provider = fleet.account(a)?.provider
+                val whole = provider != null && fs.all { PlainKey.remote(it.replicas.getValue(a)).key.startsWith(oldPrefix) } &&
+                    try {
+                        provider.movePlainFolder(old, now)
+                    } catch (ex: CloudException) {
+                        false
+                    }
+                if (whole) {
+                    for (f in fs) {
+                        val key = f.replicas.getValue(a)
+                        val ref = RemoteRef("/" + now.joinToString("/") + "/" + PlainKey.remote(key).key.removePrefix(oldPrefix))
+                        fleet.record(OpKind.AddReplica(f.id, a, PlainKey.of(ref, PlainKey.isChecked(key))))
+                        moved++
+                    }
+                } else {
+                    for (f in fs) moveOne(f, a, manifest.path(f.id))
+                }
+            }
+        }
+        if (moved > 0) changed()
+        return FilesMoved(moved, failed)
+    }
+
+    /** Rename [id] (made unique in its folder, like "name (1).ext"). Returns the name it got. */
+    fun rename(id: String, name: String): String = synchronized(edits) {
+        checkWritable()
+        val clean = cleanName(name) ?: throw CloudException.InvalidName("the name can't be empty")
+        val e = ownItem(id)
+        val unique = uniqueName(clean, siblingNames(manifest.effectiveParent(id), id))
+        if (unique != e.name) {
+            fleet.record(OpKind.Rename(id, unique))
+            touch(listOf(id))
+            changed()
+        }
+        unique
+    }
+
+    /** Move [ids] into [parent] (null or "root": the top), renamed when the name is taken there. Returns how many moved. */
+    fun move(ids: List<String>, parent: String?): Int = synchronized(edits) {
+        checkWritable()
+        val target = targetFolder(parent)
+        // a folder can't go inside itself
+        var cur = target
+        repeat(Manifest.MAX_DEPTH) {
+            val c = cur ?: return@repeat
+            if (c in ids) throw CloudException.Denied("a folder can't be moved into itself")
+            cur = manifest.effectiveParent(c)
+        }
+        var moved = 0
+        for (id in ids) {
+            val e = ownItem(id)
+            if (manifest.effectiveParent(id) == target) continue
+            val name = uniqueName(e.name, siblingNames(target, id))
+            if (name != e.name) fleet.record(OpKind.Rename(id, name))
+            fleet.record(OpKind.Move(id, target))
+            moved++
+        }
+        if (moved > 0) {
+            touch(ids)
+            changed()
+        }
+        moved
+    }
+
+    /** Star or unstar [ids] (as LightCraft: the item's modified time isn't changed). */
+    fun star(ids: List<String>, starred: Boolean) = synchronized(edits) {
+        checkWritable()
+        for (id in ids) ownItem(id)
+        synchronized(meta) {
+            for (id in ids) {
+                val m = meta.items[id] ?: ItemMeta()
+                meta.items[id] = m.copy(starred = starred, modified = maxOf(m.modified, 1))
+            }
+        }
+        changed()
+    }
+
+    /** Put the drive item [id] in the bin, when it's there and not in it already. */
+    fun trash(id: String) {
+        val e = manifest.get(id) ?: return
+        if (e.trashed) return
+        trash(listOf(id))
+    }
+
+    /** Move [ids] to the trash; their stored copies stay until they're deleted forever. */
+    fun trash(ids: List<String>): Int = synchronized(edits) {
+        checkWritable()
+        for (id in ids) ownItem(id)
+        val t = now()
+        for (id in ids) {
+            fleet.record(OpKind.SetTrashed(id, true))
+            synchronized(meta) { meta.items[id] = (meta.items[id] ?: ItemMeta()).copy(trashedAt = t) }
+        }
+        changed()
+        ids.size
+    }
+
+    /** Out of the trash, into their folder (or the top when it is gone or in the trash, like Drive). */
+    fun restore(ids: List<String>): Int = synchronized(edits) {
+        checkWritable()
+        var n = 0
+        for (id in ids) {
+            val e = ownItem(id)
+            if (!e.trashed) continue
+            val was = manifest.effectiveParent(id)
+            val parent = was?.takeIf { p -> manifest.get(p)?.let { !hidden(it) } == true }
+            if (parent != was) fleet.record(OpKind.Move(id, null))
+            val name = uniqueName(e.name, siblingNames(parent, id))
+            if (name != e.name) fleet.record(OpKind.Rename(id, name))
+            fleet.record(OpKind.SetTrashed(id, false))
+            synchronized(meta) { meta.items[id] = (meta.items[id] ?: ItemMeta()).copy(trashedAt = null) }
+            n++
+        }
+        changed()
+        n
+    }
+
+    /** Delete [ids] and everything in them for good. Their stored copies go after the next save. Returns how many items. */
+    fun deleteForever(ids: List<String>): Int = synchronized(edits) {
+        checkWritable()
+        for (id in ids) ownItem(id)
+        val byParent = HashMap<String, MutableList<String>>()
+        for (e in manifest.entries()) {
+            if (!e.id.startsWith(PREFIX)) continue
+            manifest.effectiveParent(e.id)?.let { byParent.getOrPut(it) { ArrayList() } += e.id }
+        }
+        val all = ArrayList<String>()
+        val seen = HashSet<String>()
+        val stack = ArrayDeque(ids)
+        while (stack.isNotEmpty()) {
+            val id = stack.removeLast()
+            if (!seen.add(id)) continue
+            byParent[id]?.let { stack.addAll(it) }
+            all += id
+        }
+        val gone = ArrayList<Triple<String, String, ContentId>>()
+        for (id in all) {
+            val e = manifest.get(id) ?: continue
+            e.content?.let { c -> for ((a, k) in e.replicas) gone += Triple(a, k, c) }
+            fleet.record(OpKind.Delete(id))
+            synchronized(meta) { meta.items.remove(id) }
+        }
+        synchronized(purge) { purge += gone }
+        changed()
+        all.size
+    }
+
+    /** Delete everything in the trash for good. Returns how many items. */
+    fun emptyTrash(): Int {
+        checkWritable()
+        val ids = manifest.entries().filter { it.id.startsWith(PREFIX) && it.trashed && !trashedAbove(it.id) }.map { it.id }.toList()
+        return if (ids.isEmpty()) 0 else deleteForever(ids)
+    }
+
+    /**
+     * The files in the drive under the top folder [top] (any device's, LightCraft's too), not in
+     * the bin: what's in the cloud, for the phone's library view.
+     */
+    fun filesIn(top: String): List<CloudFile> {
+        val want = (cleanName(top) ?: return emptyList()).lowercase()
+        val m = manifest
+        val out = ArrayList<CloudFile>()
+        for (e in m.entries()) {
+            if (e.kind != EntryKind.FILE || e.trashed || !e.id.startsWith(PREFIX) || e.content == null) continue
+            // every folder above it is there and not in the bin
+            var ok = true
+            var cur = m.effectiveParent(e.id)
+            var depth = 0
+            while (cur != null && depth++ < Manifest.MAX_DEPTH) {
+                val f = m.get(cur)
+                if (f == null || f.trashed) { ok = false; break }
+                cur = m.effectiveParent(cur)
+            }
+            if (!ok) continue
+            val path = m.path(e.id)
+            if (path.size < 2 || path.first().lowercase() != want) continue
+            out += CloudFile(e.id, path, e.size, e.content.hex)
+        }
+        return out
+    }
+
+    @Synchronized
+    private fun persist() {
+        val dir = localDir ?: return
+        dir.mkdirs()
+        LocalManifest.save(dir, manifest, fleet.parts)
+        fleet.unusedParts()?.let { writeAtomic(File(dir, UNUSED_PARTS_FILE), it) }
+        writeAtomic(File(dir, DriveMeta.FILE), metaJson())
+        writeAtomic(File(dir, DIRTY_FILE), if (changes != saved) byteArrayOf(1) else byteArrayOf(0))
+        val pending = synchronized(purge) { purge.toList() }
+        val purgeFile = File(dir, PURGE_FILE)
+        if (pending.isEmpty()) {
+            purgeFile.delete()
+        } else {
+            val json = kotlinx.serialization.json.JsonArray(pending.map { (a, k, c) ->
+                kotlinx.serialization.json.JsonArray(listOf(a, k, c.hex).map(::JsonPrimitive))
+            }).toString().toByteArray(Charsets.UTF_8)
+            writeAtomic(purgeFile, BlobCrypto.encrypt(fleet.dataKey, json))
+        }
+        val rulesFile = File(dir, RULES_FILE)
+        val rules = rulesChange
+        if (rules == null) rulesFile.delete() else writeAtomic(rulesFile, BlobCrypto.encrypt(fleet.dataKey, rules.toJson()))
+        val changes = synchronized(settingsChanges) { LinkedHashMap(settingsChanges) }
+        val settingsFile = File(dir, SETTINGS_FILE)
+        if (changes.isEmpty()) {
+            settingsFile.delete()
+        } else {
+            val json = kotlinx.serialization.json.JsonObject(changes.mapValues { (_, s) -> s?.toJson() ?: kotlinx.serialization.json.JsonNull })
+            writeAtomic(settingsFile, BlobCrypto.encrypt(fleet.dataKey, json.toString().toByteArray(Charsets.UTF_8)))
+        }
+    }
+
+    companion object {
+        /** While a folder is read in place, how often the phone's copy of the library is written (ms). */
+        const val PERSIST_EVERY = 20_000L
+
+        const val PREFIX = "drive."
+
+        /** LightCraft's edit records: `lcedit.<photo>.<device>` ([editRecordId]). */
+        const val EDIT_PREFIX = "lcedit."
+        const val EDIT_NAME = "lightcraft edit"
+        const val EDIT_MAX = 2 shl 20
+        private const val EDIT_COPIES = 2
+
+        /** The edit records of the photo stored as [photoEntry] start with this. */
+        fun editRecordPrefix(photoEntry: String): String = EDIT_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."
+
+        /** The edit record device [device] keeps for the photo stored as [photoEntry]. */
+        fun editRecordId(photoEntry: String, device: String): String =
+            editRecordPrefix(photoEntry) + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+        const val MANIFEST_FILE = "manifest.enc"
+        /** Parts on the accounts that no index names, and since when ([Fleet.unusedParts]). */
+        const val UNUSED_PARTS_FILE = "unused-parts.json"
+        private const val DIRTY_FILE = "unsaved"
+
+        /** Whether the copy kept in [dir] has changes not saved to the accounts yet (without opening it). */
+        fun hasUnsaved(dir: File): Boolean = File(dir, DIRTY_FILE).takeIf { it.isFile }?.readBytes()?.firstOrNull() == 1.toByte()
+        private const val PURGE_FILE = "purge.enc"
+        private const val SETTINGS_FILE = "settings.enc"
+        private const val RULES_FILE = "placement.enc"
+        /** Each account's `account.json`: which vault account it is. */
+        const val ACCOUNT_MARKER = "account.json"
+        /** The top of My Drive, as LightCraft's drive.list calls it. */
+        const val ROOT = "root"
+
+        /**
+         * The vault's accounts this device can open ([providerFor] returns null for the others),
+         * with the copy kept in [localDir] (null: none).
+         */
+        fun open(
+            vault: Vault,
+            device: String,
+            localDir: File?,
+            providerFor: (AccountSecret) -> Provider?,
+            rng: Random = Random.SECURE,
+            now: () -> Long = System::currentTimeMillis,
+        ): DriveSync {
+            val skipped = ArrayList<Pair<AccountSecret, String>>()
+            val accounts = vault.accounts.mapNotNull { s ->
+                try {
+                    providerFor(s)?.let { Account(s.id, it) } ?: run { skipped += s to "${s.provider} accounts aren't supported on the phone yet"; null }
+                } catch (e: CloudException) {
+                    skipped += s to (e.message ?: "can't be opened")
+                    null
+                }
+            }
+            if (accounts.isEmpty()) {
+                throw CloudException.Unsupported(
+                    if (vault.accounts.isEmpty()) "This LightCraft library has no storage accounts yet"
+                    else "None of this library's storage accounts can be used from the phone (only Google Drive for now)",
+                )
+            }
+            var manifest = Manifest()
+            val parts = ManifestParts(vault.dataKey, localDir?.let(LocalManifest::store) ?: MemoryPartStore(), rng)
+            val meta = DriveMeta()
+            var dirty = false
+            val purge = ArrayList<Triple<String, String, ContentId>>()
+            if (localDir != null) {
+                LocalManifest.load(localDir, vault.dataKey, parts)?.let { manifest = it }
+                File(localDir, DriveMeta.FILE).takeIf { it.isFile }?.let { f -> runCatching { meta.merge(DriveMeta.fromJson(f.readBytes())) } }
+                dirty = File(localDir, DIRTY_FILE).takeIf { it.isFile }?.readBytes()?.firstOrNull() == 1.toByte()
+                File(localDir, PURGE_FILE).takeIf { it.isFile }?.let { f ->
+                    runCatching {
+                        val arr = kotlinx.serialization.json.Json.parseToJsonElement(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 64L shl 20).toString(Charsets.UTF_8))
+                        for (t in arr.jsonArray) {
+                            val (a, k, c) = t.jsonArray.map { it.jsonPrimitive.content }
+                            purge += Triple(a, k, ContentId.parse(c))
+                        }
+                    }
+                }
+            }
+            val settings = LinkedHashMap<String, AccountSettings?>()
+            File(localDir ?: File("."), SETTINGS_FILE).takeIf { localDir != null && it.isFile }?.let { f ->
+                runCatching {
+                    val o = kotlinx.serialization.json.Json.parseToJsonElement(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 1L shl 20).toString(Charsets.UTF_8)).jsonObject
+                    for ((id, v) in o) settings[id] = if (v is kotlinx.serialization.json.JsonNull) null else AccountSettings.fromJson(v)
+                }
+            }
+            val rules = File(localDir ?: File("."), RULES_FILE).takeIf { localDir != null && it.isFile }?.let { f ->
+                runCatching { PlacementRules.fromJson(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 1L shl 20)) }.getOrNull()
+            }
+            val fleet = Fleet(accounts, vault.dataKey, device, manifest, rng).also { f ->
+                f.parts = parts
+                f.writeParts = vault.requires.read >= LibraryLevel.PARTS
+                localDir?.let { File(it, UNUSED_PARTS_FILE) }?.takeIf { it.isFile }?.let { runCatching { f.useUnusedParts(it.readBytes()) } }
+            }
+            return DriveSync(fleet, localDir, meta, skipped, vault.requires, now, rng).also {
+                if (dirty) it.changes = 1
+                rules?.let { r -> it.rulesChange = r; it.fleet.rules = r }
+                it.purge += purge
+                it.settingsChanges += settings
+                for ((id, s) in settings) if (s != null) it.fleet.account(id)?.settings = s
+            }
+        }
+
+        /** A provider for the account kinds the phone supports (Google Drive). */
+        fun defaultProvider(http: Http = UrlConnectionHttp(), davHttp: Http = OkHttpTransport()): (AccountSecret) -> Provider? = { s ->
+            when (s.provider) {
+                "gdrive" -> GoogleDriveProvider(GoogleDriveConfig.fromJson(s.config), s.label, http)
+                "webdav" -> WebDavProvider(WebDavConfig.fromJson(s.config), s.label, davHttp)
+                else -> null
+            }
+        }
+
+        /** A new id for this device in manifest stamps ("dev-" and 16 hex digits, as LightCraft's). */
+        fun newDeviceId(rng: Random = Random.SECURE): String = "dev-" + hex(ByteArray(8).also(rng::fill))
+
+        /** Names a plain folder listing passes over: hidden files and the clutter systems leave. */
+        fun skipPlain(name: String): Boolean =
+            name.startsWith(".") || name.startsWith("@") || name.startsWith("#") || name.lowercase() in setOf("thumbs.db", "desktop.ini")
+
+        /**
+         * The content id given to a file taken into the library where it is: from where it is,
+         * its size and its stamp, as its real content isn't read. It changes when the file does.
+         */
+        fun adoptedContent(account: String, ref: String, size: Long, stamp: String): ContentId =
+            ContentId.of("lightcraft adopted\u0000$account\u0000$ref\u0000$size\u0000$stamp".toByteArray(Charsets.UTF_8))
+
+        internal fun derivedId(vararg parts: String): String =
+            PREFIX + hex(sha256(("shutterlink\u0000" + parts.joinToString("\u0000")).toByteArray(Charsets.UTF_8))).take(16)
+
+        /**
+         * Which of the folders named [existing] (in a year folder) takes photos taken on [day]:
+         * the one named `2025-06-13`; else the only one labelled for that day (`2025-06-13 Venice`,
+         * the date then a space); else `2025-06-13` (to be made). A day split into several labelled
+         * folders gets a plain one, so new photos aren't guessed into the wrong event.
+         */
+        fun dayFolderName(day: LocalDate, existing: Collection<String>): String {
+            val plain = day.toString()
+            if (plain in existing) return plain
+            return existing.filter { it.startsWith("$plain ") && it.length > plain.length + 1 }.singleOrNull() ?: plain
+        }
+
+        private fun isDriveFolder(e: Entry) = e.id.startsWith(PREFIX) && e.kind == EntryKind.FOLDER && !e.trashed
+
+        /** LightCraft's drive name rules: no `/` or `\` (made `-`), no control characters, at most 255 bytes. */
+        fun cleanName(name: String): String? {
+            var out = name.trim().map { if (it == '/' || it == '\\') '-' else it }.filterNot(Char::isISOControl).joinToString("")
+            while (out.toByteArray(Charsets.UTF_8).size > 255) out = out.dropLast(1)
+            out = out.trim()
+            return out.takeIf { it.isNotEmpty() && it != "." && it != ".." }
+        }
+
+        /** [name], or "name (1).ext" and so on when a sibling has it (ignoring case), like LightCraft's drive. */
+        fun uniqueName(name: String, taken: Collection<String>): String {
+            val lower = taken.map { it.lowercase() }.toSet()
+            if (name.lowercase() !in lower) return name
+            val dot = name.lastIndexOf('.')
+            val (base, ext) = if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
+            for (i in 1 until 100_000) {
+                val c = "$base ($i)$ext"
+                if (c.lowercase() !in lower) return c
+            }
+            return "$base (${System.currentTimeMillis()})$ext"
+        }
+
+        internal fun writeAtomic(f: File, data: ByteArray) {
+            val tmp = File(f.parentFile, ".${f.name}.tmp")
+            tmp.writeBytes(data)
+            try {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
+}
