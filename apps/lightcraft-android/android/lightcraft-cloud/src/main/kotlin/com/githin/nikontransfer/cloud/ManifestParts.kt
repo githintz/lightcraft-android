@@ -41,6 +41,12 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
     private var members: Array<MutableSet<String>> = emptyArray()
     private var ids: Array<Part?> = emptyArray()
     private var last: Manifest? = null
+    private val merged = HashSet<String>()
+    private var mergedFor: Manifest? = null
+
+    /** Goes up each time [noteMerged] learns a key: whether there is more to save ([LocalManifest.saveMerged]). */
+    @Volatile var mergedVersion = 0L
+        private set
 
     /** One part as listed in an index. */
     data class Part(val id: String, val records: Int)
@@ -90,7 +96,67 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
             if (!store.has(id)) store.put(id, BlobCrypto.encrypt(dataKey, gzip(json), rng))
             ids[s] = Part(id, recs.size)
         }
-        return ids.filterNotNull()
+        return ids.filterNotNull().also { list -> noteMerged(manifest, list.map { it.id }) }
+    }
+
+    /**
+     * Whether [key] (a part id, or [indexKey]/[snapshotKey]) is already folded into [into]: a
+     * manifest only grows by merging, so what it took in once needs no second read. Kept per
+     * manifest (another one starts empty), and saved with the phone's copy ([LocalManifest]).
+     */
+    @Synchronized
+    fun wasMerged(into: Manifest?, key: String): Boolean = into != null && mergedFor === into && key in merged
+
+    /** Note that [keys] are folded into [into] (see [wasMerged]). */
+    @Synchronized
+    fun noteMerged(into: Manifest, keys: Collection<String>) {
+        if (mergedFor !== into) {
+            mergedFor = into
+            merged.clear()
+        }
+        if (merged.addAll(keys)) mergedVersion++
+    }
+
+    /** What [wasMerged] knows for [into] (a copy). */
+    @Synchronized
+    fun mergedKeys(into: Manifest): Set<String> = if (mergedFor === into) HashSet(merged) else emptySet()
+
+    /** Forget the noted keys of [into] that are not in [keep] (gone from every account), so the list stays small. */
+    @Synchronized
+    fun retainMerged(into: Manifest, keep: Set<String>) {
+        if (mergedFor !== into) return
+        val mine = ids.mapNotNullTo(HashSet()) { it?.id }
+        merged.retainAll { it in keep || it in mine }
+    }
+
+    /**
+     * Take [list] (the index [manifest] was just loaded from, whole) as its parts as they stand, so
+     * the next [parts] makes again only the parts changed since: without this the first save after
+     * opening builds every part again (seconds with tens of thousands of files). Left as it was
+     * when the records don't split into exactly those parts.
+     */
+    @Synchronized
+    fun prime(manifest: Manifest, list: List<Part>) {
+        manifest.withRecords { records ->
+            val n = shardCount(records.size)
+            val mem = Array<MutableSet<String>>(n) { HashSet() }
+            val of = HashMap<String, Int>(records.size * 2)
+            for ((id, r) in records) {
+                val s = shardFor(r.parent.value, n)
+                mem[s].add(id)
+                of[id] = s
+            }
+            val used = (0 until n).filter { mem[it].isNotEmpty() }
+            if (used.size != list.size || used.indices.any { mem[used[it]].size != list[it].records }) return@withRecords
+            shards = n
+            members = mem
+            shardOf.clear()
+            shardOf.putAll(of)
+            ids = arrayOfNulls(n)
+            used.forEachIndexed { i, s -> ids[s] = list[i] }
+            seen = manifest.changeCount
+            last = manifest
+        }
     }
 
     /** Forget what was written, so the next [parts] builds every part again (another manifest). */
@@ -115,6 +181,7 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
     /** Fold part [id] ([cipher], encrypted) into [into]. */
     fun mergeInto(into: Manifest, id: String, cipher: ByteArray, clock: Long) {
         into.mergeRecordsJson(clock, open(id, cipher))
+        noteMerged(into, listOf(id))
     }
 
     /** The records of part [id], checked against its id. */
@@ -153,6 +220,12 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
         /** Largest part read back, unpacked. */
         const val MAX_PART = 64L * 1024 * 1024
         const val MAX_INDEX = 4L * 1024 * 1024
+
+        /** [wasMerged]'s key for the index saved at [clock] (an index's name carries its clock, and it is never rewritten). */
+        fun indexKey(clock: Long) = "i:" + java.lang.Long.toUnsignedString(clock)
+
+        /** [wasMerged]'s key for the snapshot saved at [clock]. */
+        fun snapshotKey(clock: Long) = "s:" + java.lang.Long.toUnsignedString(clock)
 
         fun shardCount(records: Int): Int {
             var n = 1
@@ -275,12 +348,39 @@ object LocalManifest {
     /** The index before the last save, kept with its parts in case the last one can't be read whole. */
     const val PREVIOUS_FILE = "manifest-index.prev.enc"
     const val PARTS_DIR = "manifest-parts"
+    /** The parts, indexes and snapshots from the accounts already in the saved copy ([ManifestParts.wasMerged]), so a refresh skips them. */
+    const val MERGED_FILE = "manifest-merged.txt"
+
+    private fun sha256(b: ByteArray): String = hex(java.security.MessageDigest.getInstance("SHA-256").digest(b))
+
+    private fun mergedFile(index: ByteArray, keys: Set<String>): ByteArray =
+        (listOf(sha256(index)) + keys.sorted()).joinToString("\n").toByteArray(Charsets.UTF_8)
+
+    /**
+     * Save only what [manifest] took in ([ManifestParts.wasMerged]) next to the copy already in
+     * [dir]: for when the manifest is the same as that copy (nothing changed since it was saved or
+     * loaded), so it needn't be saved again.
+     */
+    fun saveMerged(dir: File, manifest: Manifest, parts: ManifestParts) {
+        val index = File(dir, INDEX_FILE).takeIf { it.isFile }?.readBytes() ?: return
+        DriveSync.writeAtomic(File(dir, MERGED_FILE), mergedFile(index, parts.mergedKeys(manifest)))
+    }
+
+    /** The keys saved with [index] ([MERGED_FILE]'s first line is its hash), else none. */
+    private fun mergedKeys(dir: File, index: ByteArray): List<String> {
+        val f = File(dir, MERGED_FILE).takeIf { it.isFile } ?: return emptyList()
+        val lines = runCatching { f.readText(Charsets.UTF_8).split('\n') }.getOrNull() ?: return emptyList()
+        if (lines.firstOrNull() != sha256(index)) return emptyList()
+        return lines.drop(1).filter { it.isNotEmpty() }
+    }
 
     fun store(dir: File): PartStore = DirPartStore(File(dir, PARTS_DIR))
 
     /** Save [manifest] in [dir] with [parts] (whose store is [store] of [dir]). */
     fun save(dir: File, manifest: Manifest, parts: ManifestParts) {
         dir.mkdirs()
+        // what the manifest took in so far, noted before its parts are made: all of it is in them
+        val merged = parts.mergedKeys(manifest)
         val clock = manifest.clock
         var list = parts.parts(manifest)
         if (list.any { parts.stored(it.id) == null }) {
@@ -290,7 +390,11 @@ object LocalManifest {
         val index = File(dir, INDEX_FILE)
         val previous = index.takeIf { it.isFile }?.readBytes()
         previous?.let { DriveSync.writeAtomic(File(dir, PREVIOUS_FILE), it) }
-        DriveSync.writeAtomic(index, parts.index(clock, list))
+        val indexBytes = parts.index(clock, list)
+        DriveSync.writeAtomic(index, indexBytes)
+        // after the index: the keys belong to the copy just saved (named by its hash), so a copy
+        // left from before is never taken to hold what only a later one has
+        DriveSync.writeAtomic(File(dir, MERGED_FILE), mergedFile(indexBytes, merged))
         File(dir, DriveSync.MANIFEST_FILE).delete()
         val keep = list.mapTo(HashSet()) { it.id }
         previous?.let { runCatching { parts.readIndex(it).second.mapTo(keep) { p -> p.id } } }
@@ -302,21 +406,44 @@ object LocalManifest {
      * the one before; failing both, every part of either that can be read (and the older
      * single-file copy, `manifest.enc`, if still there).
      */
+    /** Run [each] over [items] on up to one thread per core (in turn when there are few). */
+    internal fun <T> parallel(items: List<T>, each: (T) -> Unit) {
+        val threads = minOf(Runtime.getRuntime().availableProcessors(), items.size / 2).coerceAtMost(8)
+        if (threads <= 1) { items.forEach(each); return }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        try {
+            pool.invokeAll(items.map { item -> java.util.concurrent.Callable { each(item) } }).forEach { it.get() }
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        } finally {
+            pool.shutdown()
+        }
+    }
+
     fun load(dir: File, dataKey: Key, parts: ManifestParts): Manifest? {
         fun read(f: File, into: Manifest): Boolean? {
             if (!f.isFile) return null
             val (clock, list) = runCatching { parts.readIndex(f.readBytes()) }.getOrNull() ?: return false
             into.advanceClock(clock)
-            var whole = true
-            for (p in list) {
+            // the parts are opened (decrypted, unpacked, parsed) on every core at once: with tens
+            // of thousands of files one after another takes seconds on a phone
+            val whole = java.util.concurrent.atomic.AtomicBoolean(true)
+            parallel(list) { p ->
                 val cipher = parts.stored(p.id)
-                if (cipher == null || runCatching { parts.mergeInto(into, p.id, cipher, clock) }.isFailure) whole = false
+                if (cipher == null || runCatching { parts.mergeInto(into, p.id, cipher, clock) }.isFailure) whole.set(false)
             }
-            return whole
+            return whole.get()
         }
         val last = Manifest()
         val lastWhole = read(File(dir, INDEX_FILE), last)
-        if (lastWhole == true) return last
+        if (lastWhole == true) {
+            runCatching {
+                val bytes = File(dir, INDEX_FILE).readBytes()
+                parts.noteMerged(last, mergedKeys(dir, bytes))
+                parts.prime(last, parts.readIndex(bytes).second)
+            }
+            return last
+        }
         val prev = Manifest()
         val prevWhole = read(File(dir, PREVIOUS_FILE), prev)
         if (prevWhole == true && lastWhole == null) return prev

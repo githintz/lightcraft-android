@@ -76,6 +76,7 @@ class DriveSync private constructor(
     /** Organising changes one at a time (an upload's own changes go on meanwhile: the manifest is thread-safe). */
     private val edits = Any()
     private var settingsContent: ContentId? = null
+    private var metaContent: ContentId? = null
     /** The `cloud.settings` entry as last read (null: none, or not read yet). */
     private var settingsBytes: ByteArray? = null
     /** Account settings changed here and not saved yet (null: forget that account's). */
@@ -101,9 +102,13 @@ class DriveSync private constructor(
         fleet.loadManifest(fleet.manifest)
         if (!pulled) fleet.refreshQuotas()
         pulled = true
-        manifest.get(DriveMeta.ID)?.let { e ->
+        // read again only when another device saved new metadata (what was read is merged in already)
+        manifest.get(DriveMeta.ID)?.takeIf { it.content != null && it.content != metaContent }?.let { e ->
             runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
-                runCatching { DriveMeta.fromJson(bytes) }.getOrNull()?.let { m -> synchronized(meta) { meta.merge(m) } }
+                runCatching { DriveMeta.fromJson(bytes) }.getOrNull()?.let { m ->
+                    synchronized(meta) { meta.merge(m) }
+                    metaContent = e.content
+                }
             }
         }
         manifest.get(CloudSettingsEntry.ID)?.takeIf { it.content != settingsContent }?.let { e ->
@@ -304,6 +309,77 @@ class DriveSync private constructor(
             afterEach()
         }
         return StorageRunResult(files, bytes, failed, moves.size - i)
+    }
+
+    /**
+     * Archive ([Fleet.archived]): remove the copies [Fleet.archiveDrops] names, after checking
+     * that a copy it keeps is there (in a listing of its folder, or by reading its first bytes).
+     * Only copies are removed: a file read in place is never touched, and nothing goes when its
+     * kept copy can't be found. How many files lost copies, and the bytes freed.
+     */
+    @StorageManagerApi
+    fun archive(
+        stop: () -> Boolean = { false },
+        onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
+    ): StorageRunResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        if (!fleet.rules.archiveSubs || fleet.rules.archivedFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
+        val todo = manifest.entries().filter { fleet.archiveDrops(it).isNotEmpty() }.toList()
+        if (todo.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
+        val blobs = HashMap<String, Set<String>?>()
+        val folders = HashMap<Pair<String, List<String>>, Map<String, Long>?>()
+        fun there(e: Entry, account: String, key: String): Boolean {
+            val a = fleet.account(account) ?: return false
+            val ref = PlainKey.remote(key)
+            return try {
+                when {
+                    !PlainKey.isPlain(key) -> blobs.getOrPut(account) {
+                        runCatching { a.provider.list("blobs/").map { it.remote.key }.toHashSet() }.getOrNull()
+                    }?.contains(key) == true
+                    ref.key.startsWith("/") -> {
+                        val path = ref.key.trim('/').split('/')
+                        val listed = folders.getOrPut(account to path.dropLast(1)) {
+                            runCatching { a.provider.listPlain(path.dropLast(1)).filter { !it.folder }.associate { it.name to it.size } }.getOrNull()
+                        } ?: return false
+                        val size = listed[path.last()] ?: return false
+                        size == 0L || size == e.size
+                    }
+                    else -> a.provider.getRange(ref, 0, 1).size == 1 || e.size == 0L
+                }
+            } catch (ex: CloudException) {
+                false
+            }
+        }
+        var files = 0
+        var bytes = 0L
+        val failed = ArrayList<Pair<String, String>>()
+        var i = 0
+        for (first in todo) {
+            if (stop()) break
+            onProgress(i, todo.size, first.name)
+            i++
+            val e = manifest.get(first.id) ?: continue
+            val drops = fleet.archiveDrops(e)
+            if (drops.isEmpty()) continue
+            val keep = fleet.archiveKeeps(e).firstOrNull { k -> there(e, k, e.replicas[k]!!) }
+            if (keep == null) {
+                failed += e.name to "its archive copy couldn't be found, so its other copies stay"
+                continue
+            }
+            val content = e.content ?: continue
+            for (from in drops) {
+                val key = e.replicas[from] ?: continue
+                // never a copy read in place (archiveDrops leaves them out; checked again here)
+                if (fleet.inPlace(e, from)) continue
+                fleet.record(OpKind.RemoveReplica(e.id, from))
+                synchronized(purge) { purge += Triple(from, key, content) }
+            }
+            files++
+            bytes += e.size * drops.size
+            changed()
+        }
+        return StorageRunResult(files, bytes, failed, todo.size - i)
     }
 
     /**
@@ -1256,6 +1332,9 @@ class DriveSync private constructor(
         /** Parts on the accounts that no index names, and since when ([Fleet.unusedParts]). */
         const val UNUSED_PARTS_FILE = "unused-parts.json"
         private const val DIRTY_FILE = "unsaved"
+
+        /** Whether the copy kept in [dir] has changes not saved to the accounts yet (without opening it). */
+        fun hasUnsaved(dir: File): Boolean = File(dir, DIRTY_FILE).takeIf { it.isFile }?.readBytes()?.firstOrNull() == 1.toByte()
         private const val PURGE_FILE = "purge.enc"
         private const val SETTINGS_FILE = "settings.enc"
         private const val RULES_FILE = "placement.enc"

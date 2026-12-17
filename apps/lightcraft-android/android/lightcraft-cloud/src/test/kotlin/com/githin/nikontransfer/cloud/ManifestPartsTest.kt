@@ -19,6 +19,11 @@ class ManifestPartsTest {
     /** A folder account that counts what is stored. */
     private class Counting(val inner: FolderProvider) : Provider by inner {
         val puts = ArrayList<String>()
+        val gets = ArrayList<String>()
+        override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
+            gets += remote.key.substringAfterLast('/')
+            return inner.get(remote, maxLen)
+        }
         override fun put(name: ObjectName, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
             puts += name.value
             return inner.put(name, data, onProgress)
@@ -27,6 +32,7 @@ class ManifestPartsTest {
 
     private fun account(id: String) = Account(id, Counting(FolderProvider(File(temp, id).also { it.mkdirs() }, id)))
     private fun puts(a: Account) = (a.provider as Counting).puts
+    private fun gets(a: Account) = (a.provider as Counting).gets
 
     private fun fleet(device: String, accounts: List<Account>, local: File? = null) =
         Fleet(accounts, key, device, Manifest()).also {
@@ -227,6 +233,88 @@ class ManifestPartsTest {
         LocalManifest.save(dir, back, parts)
         assertTrue(!File(dir, DriveSync.MANIFEST_FILE).exists())
         assertEquals(names(m), names(assertNotNull(LocalManifest.load(dir, key, ManifestParts(key, LocalManifest.store(dir))))))
+    }
+
+    @Test
+    fun `a refresh reads only what it hasn't taken in yet`() {
+        val a = account("acct-a")
+        val one = fleet("dev-partstest000020", listOf(a))
+        fill(one.manifest, "dev-partstest000020", days = 40, perDay = 100)
+        one.saveManifest()
+        val two = fleet("dev-partstest000021", listOf(a))
+        two.loadManifest(two.manifest)
+        assertEquals(names(one.manifest), names(two.manifest))
+        assertTrue(gets(a).size > 4)
+
+        // nothing new: the listing only
+        gets(a).clear()
+        assertTrue(two.loadManifest(two.manifest) === two.manifest)
+        assertEquals(emptyList(), gets(a))
+
+        // one photo more on the other device: its new index and the one part that changed
+        one.manifest.record("dev-partstest000020", OpKind.Create(Entry.file("drive.new2", "DSC_8888.NEF", "drive.d5", ContentId.of("n2".toByteArray()), 9, Availability.STANDARD)))
+        one.saveManifest()
+        gets(a).clear()
+        two.loadManifest(two.manifest)
+        assertEquals("DSC_8888.NEF", two.manifest.get("drive.new2")?.name)
+        assertEquals(1, gets(a).count { it.startsWith("index-") }, "${gets(a)}")
+        assertEquals(1, gets(a).count { it.startsWith("part-") }, "${gets(a)}")
+
+        // its own saved index is not read back either
+        two.manifest.record("dev-partstest000021", OpKind.Rename("drive.f1-1", "Mine.NEF"))
+        two.saveManifest()
+        gets(a).clear()
+        two.loadManifest(two.manifest)
+        assertEquals(emptyList(), gets(a))
+    }
+
+    @Test
+    fun `the phone's copy remembers what it took in, for the next start`() {
+        val a = account("acct-a")
+        val one = fleet("dev-partstest000022", listOf(a))
+        fill(one.manifest, "dev-partstest000022", days = 30, perDay = 50)
+        one.saveManifest()
+        val dir = File(temp, "phone2")
+        val first = fleet("dev-partstest000023", listOf(a), local = dir)
+        first.loadManifest(first.manifest)
+        LocalManifest.save(dir, first.manifest, first.parts)
+
+        // the app starts again: the saved copy, and nothing read from the account but the listing
+        val parts = ManifestParts(key, LocalManifest.store(dir))
+        val back = assertNotNull(LocalManifest.load(dir, key, parts))
+        val again = Fleet(listOf(a), key, "dev-partstest000023", back).also { it.writeParts = true; it.parts = parts }
+        gets(a).clear()
+        again.loadManifest(again.manifest)
+        assertEquals(emptyList(), gets(a))
+        assertEquals(names(one.manifest), names(again.manifest))
+
+        // a list saved for another copy of the manifest is not trusted
+        File(dir, LocalManifest.MERGED_FILE).writeText("0".repeat(64) + "\n" + File(dir, LocalManifest.MERGED_FILE).readText().substringAfter('\n'))
+        val parts3 = ManifestParts(key, LocalManifest.store(dir))
+        val third = Fleet(listOf(a), key, "dev-partstest000023", assertNotNull(LocalManifest.load(dir, key, parts3))).also { it.writeParts = true; it.parts = parts3 }
+        gets(a).clear()
+        third.loadManifest(third.manifest)
+        assertEquals(1, gets(a).count { it.startsWith("index-") }, "${gets(a)}")
+        assertEquals(names(one.manifest), names(third.manifest))
+    }
+
+    @Test
+    fun `after opening the phone's copy, a save writes only the changed part`() {
+        val dir = File(temp, "phone3")
+        val m = Manifest()
+        fill(m, "dev-partstest000030", days = 40, perDay = 60)
+        LocalManifest.save(dir, m, ManifestParts(key, LocalManifest.store(dir)))
+        val before = File(dir, LocalManifest.PARTS_DIR).listFiles()!!.map { it.name }.toSet()
+
+        val parts = ManifestParts(key, LocalManifest.store(dir))
+        val back = assertNotNull(LocalManifest.load(dir, key, parts))
+        back.record("dev-partstest000030", OpKind.Rename("drive.f7-2", "Again.NEF"))
+        LocalManifest.save(dir, back, parts)
+        val after = File(dir, LocalManifest.PARTS_DIR).listFiles()!!.map { it.name }.toSet()
+        assertEquals(1, (after - before).size, "one part written: ${after - before}")
+        val again = assertNotNull(LocalManifest.load(dir, key, ManifestParts(key, LocalManifest.store(dir))))
+        assertEquals(names(back), names(again))
+        assertEquals("Again.NEF", again.get("drive.f7-2")!!.name)
     }
 
     @Test

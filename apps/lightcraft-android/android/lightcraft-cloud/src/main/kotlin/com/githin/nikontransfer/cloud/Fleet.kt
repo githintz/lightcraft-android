@@ -77,8 +77,9 @@ class Fleet(
 
     /** Read every account's quota; the accounts that couldn't be reached, with why. */
     fun refreshQuotas(): List<Pair<String, Exception>> {
-        val errors = ArrayList<Pair<String, Exception>>()
-        for (a in accounts) {
+        val errors = java.util.Collections.synchronizedList(ArrayList<Pair<String, Exception>>())
+        // every account at once: each answer takes a second or more (a WebDAV one longer)
+        fun read(a: Account) {
             try {
                 a.quota = a.provider.quota()
                 a.note(true)
@@ -87,7 +88,10 @@ class Fleet(
                 errors += a.id to e
             }
         }
-        return errors
+        val others = accounts.drop(1).map { a -> Thread { read(a) }.also { it.start() } }
+        accounts.firstOrNull()?.let(::read)
+        others.forEach { it.join() }
+        return errors.toList()
     }
 
     /** Plaintext bytes of this library's files the manifest has on [account]. */
@@ -116,7 +120,7 @@ class Fleet(
      */
     fun wantsBackup(e: Entry): Boolean {
         val folders = rules.backupFolders
-        if (folders.isEmpty() || !inPlace(e)) return false
+        if (folders.isEmpty() || !inPlace(e) || archived(e)) return false
         var cur = manifest.effectiveParent(e.id)
         repeat(Manifest.MAX_DEPTH) {
             val p = cur ?: return false
@@ -135,7 +139,45 @@ class Fleet(
      * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose. Rebalancing
      * doesn't move it.
      */
-    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e)
+    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e) || archived(e)
+
+    /**
+     * Whether [e] is in an archived folder ([PlacementRules.archivedFolders], or below one) while
+     * archiving is on: it keeps one copy only ([archiveDrops]).
+     */
+    fun archived(e: Entry, folders: Set<String> = rules.archivedFolders): Boolean {
+        if (!rules.archiveSubs || folders.isEmpty()) return false
+        var cur = manifest.effectiveParent(e.id)
+        repeat(Manifest.MAX_DEPTH) {
+            val p = cur ?: return false
+            if (p in folders) return true
+            cur = manifest.effectiveParent(p)
+        }
+        return false
+    }
+
+    /**
+     * The copies of [e] that archiving removes ([archived]): for a file read in place, every copy
+     * but the ones where it is read (they are never touched); for another file, its copies on main
+     * accounts once it has one on a backup account (none before: the backup makes that first).
+     * Only accounts this device uses, so it can remove them. [folders]: the archived folders, as
+     * set or as they would be.
+     */
+    fun archiveDrops(e: Entry, folders: Set<String> = rules.archivedFolders): List<String> {
+        if (e.trashed || e.content == null || ThumbPacks.isThumbs(e.id) || !archived(e, folders)) return emptyList()
+        val drops = if (inPlace(e)) {
+            e.replicas.keys.filter { !inPlace(e, it) }
+        } else {
+            val r = rules
+            if (e.replicas.keys.none { r.rule(it).role == AccountRole.BACKUP }) return emptyList()
+            e.replicas.keys.filter { r.rule(it).role != AccountRole.BACKUP }
+        }
+        return drops.filter { account(it) != null }
+    }
+
+    /** The copies [archiveDrops] keeps: the ones read in place, else those on backup accounts. */
+    internal fun archiveKeeps(e: Entry): List<String> =
+        if (inPlace(e)) e.replicas.keys.filter { inPlace(e, it) } else e.replicas.keys.filter { rules.rule(it).role == AccountRole.BACKUP }
 
     /** What [storedOn] counts, less what stays where it is ([keptWhereItIs]): what rebalancing may move. */
     fun movableOn(account: String): Long = manifest.entries().filter { !it.trashed && account in it.replicas && !keptWhereItIs(it, account) }.sumOf { it.size }
@@ -478,9 +520,18 @@ class Fleet(
         val partsAt = HashMap<String, MutableList<Pair<Account, RemoteRef>>>()
         var lastError: Exception? = null
         var listedAny = false
+        var listedAll = true
+        // every account listed at once: each listing waits on its own server
+        val listings = HashMap<Account, Result<List<Listed>>>()
+        val listers = accounts.drop(1).map { a ->
+            Thread { val r = runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }; synchronized(listings) { listings[a] = r } }.also { it.start() }
+        }
+        accounts.firstOrNull()?.let { a -> val r = runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }; synchronized(listings) { listings[a] = r } }
+        listers.forEach { it.join() }
         for (a in accounts) {
             try {
-                for (l in a.provider.list(ObjectName.MANIFEST_PREFIX)) {
+                val listed = listings.getValue(a).getOrThrow()
+                for (l in listed) {
                     ObjectName.snapshotClock(l.name)?.let { snaps += Triple(it, a, l.remote) }
                     ObjectName.indexClock(l.name)?.let { indexes += Triple(it, a, l.remote) }
                     ObjectName.partId(l.name)?.let { partsAt.getOrPut(it) { ArrayList() } += a to l.remote }
@@ -488,6 +539,7 @@ class Fleet(
                 listedAny = true
             } catch (e: CloudException) {
                 lastError = e
+                listedAll = false
             }
         }
         if (!listedAny && lastError != null) throw lastError
@@ -496,7 +548,12 @@ class Fleet(
         indexes.sortWith(newestFirst)
         var merged: Manifest? = null
         var found = false
-        for ((_, a, remote) in snaps.take(MAX_SNAPSHOT_READS)) {
+        for ((clock, a, remote) in snaps.take(MAX_SNAPSHOT_READS)) {
+            if (parts.wasMerged(into, ManifestParts.snapshotKey(clock))) {
+                found = true
+                if (merged == null) merged = into
+                continue
+            }
             val m = try {
                 val cipher = a.provider.get(remote, BlobCrypto.encryptedLen(Manifest.MAX_SNAPSHOT, BlobCrypto.MIN_SEGMENT))
                 Manifest.fromSnapshot(BlobCrypto.decrypt(dataKey, cipher, Manifest.MAX_SNAPSHOT))
@@ -510,6 +567,7 @@ class Fleet(
             }
             found = true
             merged = (merged ?: into)?.also { it.merge(m) } ?: m
+            merged?.let { parts.noteMerged(it, listOf(ManifestParts.snapshotKey(clock))) }
         }
         // indexes: each part once, from this device's copy when it has one
         val done = HashSet<String>()
@@ -518,6 +576,14 @@ class Fleet(
         for ((clock, a, remote) in indexes) {
             if (readIndexes >= MAX_SNAPSHOT_READS) break
             if (!seenClocks.add(clock)) continue // the same index on another account
+            if (parts.wasMerged(into, ManifestParts.indexKey(clock))) {
+                // taken in on an earlier refresh (or saved from here): nothing new in it
+                readIndexes++
+                found = true
+                if (merged == null) merged = into
+                into?.advanceClock(clock)
+                continue
+            }
             val list = try {
                 parts.readIndex(a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_INDEX, BlobCrypto.MIN_SEGMENT))).second
             } catch (e: CloudException.Transient) {
@@ -532,8 +598,11 @@ class Fleet(
             found = true
             val target = merged ?: (into ?: Manifest()).also { merged = it }
             target.advanceClock(clock)
+            var whole = true
             for (p in list) {
                 if (!done.add(p.id)) continue
+                // a part already taken in (the same records, from this or another device) is skipped
+                if (parts.wasMerged(target, p.id)) continue
                 try {
                     val cipher = parts.stored(p.id) ?: readPart(p.id, partsAt[p.id].orEmpty())
                     parts.mergeInto(target, p.id, cipher, clock)
@@ -541,8 +610,17 @@ class Fleet(
                     throw e
                 } catch (e: CloudException) {
                     lastError = e
+                    whole = false
                 }
             }
+            if (whole) parts.noteMerged(target, listOf(ManifestParts.indexKey(clock)))
+        }
+        // forget keys no account lists any more, so the list doesn't grow for ever
+        if (listedAll && into != null) {
+            val keep = HashSet<String>(partsAt.keys)
+            snaps.mapTo(keep) { ManifestParts.snapshotKey(it.first) }
+            indexes.mapTo(keep) { ManifestParts.indexKey(it.first) }
+            parts.retainMerged(into, keep)
         }
         if (!found && lastError != null && (snaps.isNotEmpty() || indexes.isNotEmpty())) throw lastError
         return if (found) merged else null
@@ -624,6 +702,7 @@ class Fleet(
                 }
                 // the index last: it names only parts already there
                 a.provider.put(name, ByteArraySource(index))
+                parts.noteMerged(manifest, listOf(ManifestParts.indexKey(clock)))
                 saved++
                 forgetOld(a)
             } catch (e: CloudException) {

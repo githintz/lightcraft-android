@@ -254,6 +254,23 @@ object LinkClaims {
 
     class KeyPair internal constructor(internal val private: PrivateKey, val public: ByteArray) {
         override fun toString(): String = "LinkClaims.KeyPair(…)"
+
+        /**
+         * The private half (PKCS#8), to keep a code's claim key while its link isn't finished, so
+         * a claim that arrives after the code's screen closed can still be read. Keep it protected
+         * (the manager's device only) and delete it once the link is finished or cancelled.
+         */
+        fun privateEncoded(): ByteArray = private.encoded
+
+        companion object {
+            /** A key pair kept with [privateEncoded] and [public]. */
+            fun restore(privateEncoded: ByteArray, public: ByteArray): KeyPair {
+                val k = runCatching { KeyFactory.getInstance("EC").generatePrivate(java.security.spec.PKCS8EncodedKeySpec(privateEncoded)) }
+                    .getOrElse { throw CloudException.Corrupt("claim key") }
+                publicKey(public)
+                return KeyPair(k, public)
+            }
+        }
     }
 
     /** What a claim says: the device's link key and its name. */
@@ -272,7 +289,7 @@ object LinkClaims {
         return KeyPair(kp.private, kp.public.encoded)
     }
 
-    private fun publicKey(encoded: ByteArray): ECPublicKey {
+    internal fun publicKey(encoded: ByteArray): ECPublicKey {
         if (encoded.size > MAX_PUBLIC) throw CloudException.Corrupt("claim key")
         val k = runCatching { KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded)) as ECPublicKey }
             .getOrElse { throw CloudException.Corrupt("claim key") }

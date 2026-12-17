@@ -165,6 +165,10 @@ class LinksTest {
         val claim = LinkClaims.open(claims.single(), link.id, claimKey)
         assertEquals("Shutterlink on the Pixel", claim.label)
         assertFailsWith<CloudException.Denied> { LinkClaims.open(claims.single(), link.id, LinkClaims.newKeyPair()) }
+        // the claim key as kept while the link wasn't finished (Shutterkeep closed meanwhile) reads it too
+        val kept2 = LinkClaims.KeyPair.restore(claimKey.privateEncoded(), claimKey.public)
+        assertEquals("Shutterlink on the Pixel", LinkClaims.open(claims.single(), link.id, kept2).label)
+        assertFailsWith<CloudException.Corrupt> { LinkClaims.KeyPair.restore(ByteArray(10), claimKey.public) }
         manager = manager.withLink(LinkSecret(link.id, claim.label, claim.key, 0))
         publish()
         assertTrue(LinkClaims.read(providers.getValue("a"), link.id).isEmpty(), "the claim is removed with the next publish")

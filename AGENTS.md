@@ -1,0 +1,184 @@
+# AGENTS.md: LightCraft Android (githintz/lightcraft-android)
+
+This file is the **master living documentation** for this fork's work, and the place where every
+agent (Claude, Gemini/Antigravity, Copilot or a person) **records its changes**. Read it before you
+touch the code. Update it before you finish.
+
+This repository is a **public** fork of the upstream LightCraft for Android project (Rust raw editor
+with a Kotlin/Compose UI). The fork's work so far is one thing: connecting LightCraft Android to the
+**Shutterkeep** cloud library, so the library's photos appear in LightCraft and edits sync between
+devices. The other two apps of that system live in private repos; the hub document for the whole
+system is **AGENTS.md in githintz/storage-distributor** (Shutterkeep).
+
+| Repo | App | Working branch |
+|---|---|---|
+| githintz/lightcraft-android (public fork) — **this repo** | **LightCraft Android** | `claude/shutterkeep-link-1796770322` |
+| githintz/storage-distributor (private) | **Shutterkeep**, the library's storage manager; source of the shared library | `ccr-36ce4113-a8p2al` |
+| githintz/Nikon-transfer (private) | **Shutterlink**, camera to phone, backs up into the library | `claude/shutterkeep-client-1796744726` |
+
+Nothing has been merged to `main` yet: all of the fork's work is on the working branch above.
+
+---
+
+## 1. Rules for every agent (read first)
+
+1. **Record every change in section 8 (Change log)** of this file, in the same commit: date, agent,
+   build, what and why, files, tests, what is still unchecked.
+2. **Keep `docs/shutterkeep.md` current** (the user-facing description of the Shutterkeep link) and
+   the plan in storage-distributor's `android/docs/LIGHTCRAFT_ANDROID_PLAN.md` when the plan moves.
+3. **This repo is public.** Never commit secrets, keystores other than the committed debug key,
+   tokens, personal data or email addresses. Don't describe the private repos' secrets here.
+4. **Do not edit `apps/lightcraft-android/android/lightcraft-cloud/`.** It is a locked copy of the
+   shared storage library. Its source is `android/lightcraft-cloud` in storage-distributor; change it
+   there and copy it with `android/tools/shared-library/sync.sh <this repo>/apps/lightcraft-android/android`.
+   CI runs `lightcraft-cloud/check-shared.sh`, which fails if the copy differs.
+5. **Licences**: MIT OR Apache-2.0 project; new dependencies only Apache-2.0, MIT or BSD. No Google
+   Play services (F-Droid builds must work the same).
+6. **No server and no analytics.** LightCraft is local; the only network use is the user's own
+   storage accounts through the link.
+7. **Upstream code**: keep changes to upstream files small and focused so the fork can follow
+   upstream. The Rust engine is upstream's; add only what the cloud link needs.
+8. **Tests**: Kotlin unit tests in `app/src/test`, instrumented tests in `app/src/androidTest`
+   (`shutterkeep/`); shared-library tests use kotlin.test. Run them before pushing.
+9. **Commits** in plain words, no model names/IDs; no pull requests (especially not upstream) unless
+   the owner asks.
+
+---
+
+## 2. What LightCraft Android is
+
+A non-destructive photo editor and raw developer: the LightCraft Rust engine (workspace v0.20,
+crates under `crates/`, bound to Kotlin through UniFFI in `apps/lightcraft-android/src/lib.rs`) and
+a Kotlin/Jetpack Compose UI. Package `ai.storyteller.lightcraft`, minSdk 29. Its library is a
+LightCraft library folder in the app's files (`catalog.snap`, `catalog.log`, presets, originals).
+
+### What the fork added (the Shutterkeep link)
+
+User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distributor
+`android/docs/LIGHTCRAFT_ANDROID_PLAN.md`.
+
+- **Phase 1 (done, tested on a phone):** Menu › Shutterkeep: link with a code/QR from Shutterkeep
+  (no passphrase), see the library's accounts, unlink. Share › Save to Shutterkeep: the export waits
+  in an outbox and a WorkManager worker stores it under `LightCraft/<year>/<day>/` in the library.
+- **Phase 2 step 1 (built, emulator test):** the whole library's photos (drive files and desktop
+  LightCraft's originals, not videos, not the `LightCraft/` folder) appear in LightCraft's catalog as
+  ordinary photos. Grid previews are ranged reads of each file's embedded preview (512 px). Opening
+  one edits a smart preview at once (`MobileSession.cloudPreview`) while the original downloads in
+  the background (ring in the top bar); the original replaces it on zoom, "Full quality" or export
+  (`cloudOriginalArrived`). White balance on the preview carries over as Kelvin. New photos: on
+  start/resume (at most every 10 min), Menu › Shutterkeep › Refresh, and a worker every 6 h.
+  Engine additions: `add_cloud_photos`, `photo.reload`, `cloud_preview`.
+- **Phase 2 step 2 (built, emulator test):** edits, ratings, flags and colour labels sync between
+  devices as small encrypted **edit records** in the library (`lcedit.<photo hash>.<device hash>`,
+  one per device per photo; JSON with the develop settings and an optional 512 px thumbnail). The
+  later edit wins; the other stays one step back in the photo's history ("From Pixel 8"). Offline
+  edits wait in `filesDir/shutterkeep/edits-out`.
+- **Phase 2 step 3 (later):** desktop LightCraft on Windows reading and writing the same records
+  (needs the owner's go-ahead for changes in the desktop repo).
+
+### Code
+
+`apps/lightcraft-android/android/app/src/main/java/ai/storyteller/lightcraft/shutterkeep/`:
+
+| File | What it does |
+|---|---|
+| `Shutterkeep.kt` | the link: stored code (encrypted with a Keystore key), opening the library through the shared library |
+| `LinkScreens.kt` | Menu › Shutterkeep screens: link (scan/paste/Send), accounts, unlink, refresh |
+| `CloudLibrary.kt`, `CloudPhotos.kt` | which library photos LightCraft shows, previews, `filesDir/shutterkeep/photos.json`, adding/removing them in the catalog |
+| `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
+| `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
+| `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
+
+Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
+
+---
+
+## 3. Building and testing
+
+Requirements: JDK 17+, Android SDK, Rust (`rust-toolchain.toml`), `cargo-ndk` 4.1.2 and NDK
+29.0.14206865 (the Gradle build compiles the Rust engine for each ABI through cargo-ndk).
+
+```bash
+cd apps/lightcraft-android/android
+./gradlew :lightcraft-cloud:test :app:testDebugUnitTest      # unit tests
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest    # debug APK + instrumented tests
+./gradlew :app:assembleRelease -Plightcraft.abis=arm64-v8a     # release-like build for one ABI
+```
+
+Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
+builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
+so they install over each other. **The last build sent to the owner is dev-22**.
+
+CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
+debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
+`release.yml` (tagged releases, two APKs, F-Droid reproducible). **GitHub Actions is blocked on the
+owner's account as of 2026-12-17** (payment / spending limit); builds are made locally meanwhile.
+
+---
+
+## 4. Current state and open work (2026-12-17)
+
+- Linked on the owner's phone and working with the Shutterkeep library (~85k files, level-2
+  "manifest in parts" format, plain and encrypted files).
+- Not yet confirmed on real devices: library photos at scale, edit sync between two devices, AI
+  masks looking the same on both.
+- Open: LightCraft exports into the album's `Edited` folder (Shutterkeep shows `Edited` as a tab);
+  desktop LightCraft (Windows) reading level-2 libraries and edit records; Play Store name/package
+  (the fork can't publish as upstream's name); F-Droid "NonFreeNet" anti-feature question.
+
+---
+
+## 5. The shared library in short
+
+`lightcraft-cloud` implements LightCraft's cloud format in Kotlin: vault, manifest (CRDT, in parts
+for large libraries), encrypted blobs and plain copies, Google Drive and WebDAV providers, link
+codes, version rules (`requires`), media listing, trips and album folders. A library at a higher
+`requires` level than this copy understands is refused read-only, so all three apps must be
+updated together when the level rises. Full spec: storage-distributor `android/docs/STORAGE.md`.
+
+---
+
+## 6. Things that bite
+
+- The Rust build prints "no craft-fonts embedded" — harmless (CJK text renders as boxes).
+- A sync from storage-distributor fails if its `lightcraft-cloud` has uncommitted changes.
+- Leaving a photo before its original finishes downloading cancels the download; it restarts next
+  time.
+
+---
+
+## 7. Documents
+
+- `docs/shutterkeep.md`: what linking gives the user (keep current).
+- `README.md`: upstream's README (leave mostly as is).
+- storage-distributor `android/docs/LIGHTCRAFT_ANDROID_PLAN.md`, `android/docs/STORAGE.md`.
+
+---
+
+## 8. Change log
+
+Newest first. **Every agent appends an entry here for each change, in the same commit.**
+
+```
+### YYYY-MM-DD — <short title> (<agent>, <build e.g. dev-23>)
+- What and why:
+- Files:
+- Tests run / results:
+- Not yet checked (needs a phone):
+```
+
+### 2026-12-17 — Shared library synced; AGENTS.md added (Claude)
+- Copied the shared library at storage-distributor 0be6e11 (this copy was several syncs behind:
+  archiving, refresh reading only changed manifest parts, thumbnail/plain-folder fixes, restorable
+  link claim keys). Added this AGENTS.md for handover.
+- Tests: `:lightcraft-cloud:test`, app Kotlin compile.
+
+### History before AGENTS.md (summary)
+- 2026-12-08/09: CI for pushes (build, tests, `dev-N`, emulator smoke); shared library copied in;
+  phase 1: linking UI, Save to Shutterkeep with outbox and worker.
+- 2026-12-09/10: phase 2 step 1 (library photos, previews, background refresh) and step 2 (edit
+  records synced); Rust `cloud_preview` from the embedded JPEG, WB carried to Kelvin; open at once
+  from the preview with a background download and progress ring, Full quality toggle (dev-8).
+- 2026-12-10 → 12-16: shared library re-synced with each Shutterkeep format change (single-use
+  link codes, plain files, manifest in parts level 2, folders read in place, thumbnails, trips).
+  Builds up to dev-22.

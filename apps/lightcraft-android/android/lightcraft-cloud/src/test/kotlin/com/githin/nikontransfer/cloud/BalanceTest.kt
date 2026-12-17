@@ -119,4 +119,34 @@ class BalanceTest {
         assertEquals(1, s.backUp(Long.MAX_VALUE).files)
         assertEquals(setOf("acct-a", "acct-b"), s.manifest.get(small[0].first)!!.replicas.keys)
     }
+
+    @Test
+    fun `an archived folder's files keep only their backup copy, once they have one`() {
+        val dir = library()
+        val s = open(dir, "dev-balancetest0003")
+        s.setAccountSettings("acct-a", AccountSettings(cap = 100 * mb))
+        s.setAccountSettings("acct-b", AccountSettings(cap = 100 * mb))
+        s.setPlacementRules(PlacementRules(accounts = mapOf("acct-b" to AccountRule(role = AccountRole.BACKUP))))
+        val lights = s.folderPath(listOf("Astro", "2024-03-04 Orion", "Lights"))
+        val subs = (0 until 3).map { i ->
+            val data = ByteArray(mb.toInt()) { (it * 7 + i).toByte() }
+            s.uploadTo(PhotoFile("DSC_$i.NEF", ByteArraySource(data), null), lights, Availability.STANDARD, 1).entryId to data
+        }
+        val other = upload(s, 50)
+        s.setPlacementRules(s.placementRules().withArchive(folders = setOf(lights)))
+        // no backup copy yet: nothing removed
+        assertEquals(0, s.archive().files)
+        assertTrue(subs.all { (id, _) -> s.manifest.get(id)!!.replicas.keys == setOf("acct-a") })
+        s.backUp(Long.MAX_VALUE)
+        val r = s.archive()
+        assertEquals(3, r.files, "$r")
+        s.save()
+        for ((id, data) in subs) {
+            val e = s.manifest.get(id)!!
+            assertEquals(setOf("acct-b"), e.replicas.keys)
+            assertContentEquals(data, s.fleet.restore(e))
+        }
+        assertEquals(setOf("acct-a", "acct-b"), s.manifest.get(other.first)!!.replicas.keys, "the rest keeps both copies")
+        assertTrue(s.fleet.planMoves(Long.MAX_VALUE).none { m -> subs.any { it.first == m.id } })
+    }
 }

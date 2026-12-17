@@ -87,6 +87,9 @@ class MediaLibrary private constructor(
 
         val EMPTY = MediaLibrary(emptyList(), emptyList(), 0)
 
+        /** A library built before (kept on the phone to show at once), as [build] gave it. */
+        fun of(items: List<MediaItem>, albums: List<Album>, version: Long): MediaLibrary = MediaLibrary(items, albums, version)
+
         /** LightCraft's id for a folder of originals (`drive::library_dir_id`): `lib.dir.` + 16 hex of SHA-256(path). */
         fun libraryDirId(dir: String): String {
             val d = MessageDigest.getInstance("SHA-256").digest(dir.toByteArray(Charsets.UTF_8))
@@ -105,16 +108,19 @@ class MediaLibrary private constructor(
             val items = ArrayList<MediaItem>()
             val folderDates = HashMap<String, Long?>()
 
-            fun trashedAbove(id: String): Boolean {
-                var cur = manifest.effectiveParent(id)
-                repeat(Manifest.MAX_DEPTH) {
-                    val p = cur ?: return false
-                    val pe = byId[p] ?: return false
-                    if (pe.trashed) return true
-                    cur = manifest.effectiveParent(p)
-                }
-                return false
+            // a folder's answers are worked out once: tens of thousands of files share a few thousand folders
+            val folderTrashed = HashMap<String, Boolean>()
+            fun trashedFrom(folder: String?, depth: Int = 0): Boolean {
+                val p = folder ?: return false
+                if (depth >= Manifest.MAX_DEPTH) return false
+                folderTrashed[p]?.let { return it }
+                val pe = byId[p]
+                val t = pe != null && (pe.trashed || trashedFrom(manifest.effectiveParent(p), depth + 1))
+                folderTrashed[p] = t
+                return t
             }
+            val folderPaths = HashMap<String, List<String>>()
+            fun folderPath(folder: String): List<String> = folderPaths.getOrPut(folder) { manifest.path(folder) }
 
             for (e in entries) {
                 if (e.kind != EntryKind.FILE || e.trashed) continue
@@ -128,13 +134,14 @@ class MediaLibrary private constructor(
                     }
                     e.id.startsWith(DRIVE_PREFIX) -> {
                         val kind = MediaKind.of(e.name)
-                        if (kind !in kinds || trashedAbove(e.id)) continue
-                        val m = meta.items[e.id]
+                        if (kind !in kinds) continue
                         val parent = manifest.effectiveParent(e.id)
+                        if (trashedFrom(parent)) continue
+                        val m = meta.items[e.id]
                         val album = parent ?: ROOT_ALBUM
-                        val path = manifest.path(e.id).joinToString("/")
+                        val path = if (parent == null) e.name else (folderPath(parent) + e.name).joinToString("/")
                         val t = taken(content.hex)
-                        val named = if (t != null) null else NamedDate.ofName(e.name) ?: folderDates.getOrPut(album) { NamedDate.ofFolders(manifest.path(album)) }
+                        val named = if (t != null) null else NamedDate.ofName(e.name) ?: folderDates.getOrPut(album) { NamedDate.ofFolders(if (parent == null) manifest.path(album) else folderPath(parent)) }
                         items += MediaItem(e.id, e.name, kind, MediaSource.DRIVE, e.size, content.hex, album, path, m?.added?.takeIf { it > 0 }, m?.starred == true, e.replicas.size, t, named)
                     }
                 }
@@ -149,7 +156,7 @@ class MediaLibrary private constructor(
                     first.source == MediaSource.LIBRARY -> dirName(first.path).let { d -> (baseName(d).ifEmpty { d.ifEmpty { "Originals" } }) to d }
                     id == ROOT_ALBUM -> "My Drive" to ""
                     else -> {
-                        val folderPath = manifest.path(id)
+                        val folderPath = folderPath(id)
                         (folderPath.lastOrNull() ?: "Folder") to folderPath.joinToString("/")
                     }
                 }

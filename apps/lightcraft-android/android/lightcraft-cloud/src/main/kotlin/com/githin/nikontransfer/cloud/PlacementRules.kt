@@ -94,6 +94,18 @@ data class PlacementRules(
      * none: an archive isn't copied about unless asked.
      */
     val backupFolders: Set<String> = emptySet(),
+    /**
+     * Whether [archivedFolders] are archived: their files keep one copy only, the one on the
+     * archive ([Fleet.archived]). On unless turned off.
+     */
+    val archiveSubs: Boolean = true,
+    /**
+     * Drive folders whose files keep one copy only: a file read in place keeps the copy where it
+     * is, any other file its copy on a backup account; the rest are removed at the next rebalance
+     * ([DriveSync.archive]). A folder inside one counts too. Shutterkeep sets them (an astro
+     * session's subs once it is stacked).
+     */
+    val archivedFolders: Set<String> = emptySet(),
     private val unknown: Map<String, JsonElement> = emptyMap(),
 ) {
     fun withSource(source: PlainSource, keep: Boolean): PlacementRules =
@@ -119,6 +131,10 @@ data class PlacementRules(
         return encryptByDefault
     }
 
+    /** With the archived folders set to [folders] (and archiving on or off, [on]). */
+    fun withArchive(on: Boolean = archiveSubs, folders: Set<String> = archivedFolders): PlacementRules =
+        copy(archiveSubs = on, archivedFolders = folders)
+
     fun withEncryption(folder: String, encrypted: Boolean?): PlacementRules =
         copy(encryptedFolders = LinkedHashMap(encryptedFolders).apply { if (encrypted == null) remove(folder) else put(folder, encrypted) })
 
@@ -135,6 +151,10 @@ data class PlacementRules(
         })
         if (sources.isNotEmpty()) put("sources", kotlinx.serialization.json.JsonArray(sources.map { it.toJson() }))
         if (backupFolders.isNotEmpty()) put("backupFolders", kotlinx.serialization.json.JsonArray(backupFolders.sorted().map { JsonPrimitive(it) }))
+        if (!archiveSubs || archivedFolders.isNotEmpty()) put("archive", buildJsonObject {
+            put("on", JsonPrimitive(archiveSubs))
+            put("folders", kotlinx.serialization.json.JsonArray(archivedFolders.sorted().map { JsonPrimitive(it) }))
+        })
     }).toString().toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -157,7 +177,10 @@ data class PlacementRules(
                 sources = runCatching { o["sources"]?.jsonArray }.getOrNull().orEmpty().mapNotNull { PlainSource.fromJson(it) },
                 backupFolders = runCatching { o["backupFolders"]?.jsonArray }.getOrNull().orEmpty()
                     .mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.toSet(),
-                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts", "encryption", "sources", "backupFolders") },
+                archiveSubs = runCatching { o["archive"]?.jsonObject?.get("on")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
+                archivedFolders = runCatching { o["archive"]?.jsonObject?.get("folders")?.jsonArray }.getOrNull().orEmpty()
+                    .mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.toSet(),
+                unknown = o.filterKeys { it !in setOf("version", "mode", "accounts", "encryption", "sources", "backupFolders", "archive") },
             )
         }
     }

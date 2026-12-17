@@ -350,6 +350,10 @@ class Manifest {
         synchronized(this) { mergeRecords(clock, parsed) }
     }
 
+    /** The ids of the records changed after change number [count] ([changeCount]). */
+    @Synchronized
+    fun changedSince(count: Long): List<String> = records.entries.filter { it.value.changed > count }.map { it.key }
+
     /** How many records it holds, deleted entries included. */
     @Synchronized
     fun recordCount(): Int = records.size

@@ -1,0 +1,274 @@
+package com.githin.nikontransfer.cloud
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * A folder of albums, such as a trip ("Venice 2025"): a name and the albums ([Album.id])
+ * it groups. Nothing is moved: the albums stay where they are, and an album can be in several
+ * folders. A deleted folder is kept as a tombstone ([deleted]) so a device that hasn't seen the
+ * delete doesn't bring it back.
+ */
+data class AlbumFolder(
+    val id: String,
+    val name: String,
+    /** The albums in it, in the order they were added. */
+    val albums: List<String>,
+    /** The photo shown on its tile (a media item id); null: the newest photo of its albums. */
+    val cover: String? = null,
+    val created: Long,
+    /** When it was last changed, on whichever device (ms): the later change wins. */
+    val modified: Long,
+    val deleted: Boolean = false,
+    /**
+     * The trip going on now: new day albums dated after its last day join it ([TripGrowth]), until
+     * a few days pass with none. One folder at a time has it (turning it on turns it off elsewhere).
+     */
+    val addsNewDays: Boolean = false,
+    /**
+     * While [addsNewDays]: day albums from this day on (`YYYY-MM-DD`) join it, even when it has no
+     * day yet or its last day is long past (a trip started, or picked up again, from Shutterlink).
+     */
+    val joinFrom: String? = null,
+)
+
+/**
+ * What was written about one astro session ([AstroSession.id]) and the subs marked to leave out of
+ * the stack (media item ids). Marking changes nothing on the drive: moving the marked subs into a
+ * `Rejected` folder is a separate step the user takes.
+ */
+data class AstroNote(
+    val session: String,
+    val notes: String,
+    val marked: Set<String>,
+    /** When it was last changed, on whichever device (ms): the later change wins. */
+    val modified: Long,
+)
+
+/**
+ * The library's album folders: the manifest entry `meta.folders`, stored like `meta.drive` (every
+ * account, encrypted with the data key). Shutterkeep makes and edits them; Shutterlink only picks
+ * the trip new photos join and starts one ([setAddsNewDays], [create]), saved with [TripFolders].
+ *
+ * Copies merge folder by folder: the later [AlbumFolder.modified] wins whole, a delete winning a
+ * tie. So two devices that change different folders offline both keep their change; two that
+ * change the same folder keep the later one.
+ */
+class AlbumFolders(
+    private val folders: MutableMap<String, AlbumFolder> = sortedMapOf(),
+    /** Notes and marked subs of astro sessions, kept with the folders (merged the same way, session by session). */
+    private val notes: MutableMap<String, AstroNote> = sortedMapOf(),
+) {
+    /** Every folder, tombstones included. */
+    fun all(): List<AlbumFolder> = synchronized(this) { folders.values.toList() }
+
+    /** The folders not deleted, by name. */
+    fun live(): List<AlbumFolder> = all().filter { !it.deleted }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+    fun get(id: String): AlbumFolder? = synchronized(this) { folders[id] }?.takeIf { !it.deleted }
+
+    /** The folders [album] is in. */
+    fun containing(album: String): List<AlbumFolder> = live().filter { album in it.albums }
+
+    /** Fold in another copy (another device's, the accounts'). Returns whether anything changed. */
+    fun merge(other: AlbumFolders): Boolean = synchronized(this) {
+        var changed = false
+        for (f in other.all()) {
+            val mine = folders[f.id]
+            if (mine == null || wins(f, mine)) {
+                folders[f.id] = f
+                changed = true
+            }
+        }
+        for (n in other.astroNotes().values) {
+            val mine = notes[n.session]
+            if (mine == null || n.modified > mine.modified || (n.modified == mine.modified && n.toString() > mine.toString())) {
+                notes[n.session] = n
+                changed = true
+            }
+        }
+        changed
+    }
+
+    fun copy(): AlbumFolders = synchronized(this) { AlbumFolders(folders.toSortedMap(), notes.toSortedMap()) }
+
+    // ---- astro sessions' notes and marked subs
+
+    fun astroNotes(): Map<String, AstroNote> = synchronized(this) { HashMap(notes) }
+
+    /** Set what is written about [session] (blank clears it). */
+    fun setAstroNotes(session: String, text: String, now: Long) = changeNote(session, now) { it.copy(notes = text.trim().take(MAX_NOTES)) }
+
+    /** Mark [items] of [session] to leave out of the stack, or ([on] false) unmark them. */
+    fun mark(session: String, items: Collection<String>, on: Boolean, now: Long) =
+        changeNote(session, now) { it.copy(marked = if (on) it.marked + items else it.marked - items.toSet()) }
+
+    private fun changeNote(session: String, now: Long, f: (AstroNote) -> AstroNote) = synchronized(this) {
+        val cur = notes[session] ?: AstroNote(session, "", emptySet(), 0)
+        val next = f(cur)
+        if (next.notes == cur.notes && next.marked == cur.marked) return@synchronized
+        notes[session] = next.copy(modified = maxOf(now, cur.modified + 1))
+    }
+
+    // ---- changes (each stamps the folder's `modified` with [now])
+
+    /** A new folder called [name] holding [albums]; its id. */
+    fun create(
+        name: String,
+        albums: List<String>,
+        now: Long,
+        rng: Random = Random.SECURE,
+        addsNewDays: Boolean = false,
+        joinFrom: String? = null,
+    ): String {
+        val clean = cleanName(name)
+        val id = "fold-" + ByteArray(8).also(rng::fill).joinToString("") { "%02x".format(it) }
+        if (addsNewDays) stopAddingNewDays(except = null, now = now)
+        put(AlbumFolder(id, clean, albums.distinct(), null, now, now, addsNewDays = addsNewDays, joinFrom = joinFrom?.takeIf { addsNewDays }))
+        return id
+    }
+
+    /**
+     * Whether new day albums join the folder ([AlbumFolder.addsNewDays]); on turns it off in the
+     * others. [joinFrom]: day albums from that day on join it ([AlbumFolder.joinFrom]).
+     */
+    fun setAddsNewDays(id: String, on: Boolean, now: Long, joinFrom: String? = null) {
+        if (on) stopAddingNewDays(except = id, now = now)
+        change(id, now) { it.copy(addsNewDays = on, joinFrom = if (on) joinFrom ?: it.joinFrom else null) }
+    }
+
+    /** The folder new day albums join now, if any (the later change, when two devices each turned one on). */
+    fun growing(): AlbumFolder? = live().filter { it.addsNewDays }.maxWithOrNull(compareBy<AlbumFolder> { it.modified }.thenBy { it.id })
+
+    private fun stopAddingNewDays(except: String?, now: Long) {
+        for (f in live()) if (f.addsNewDays && f.id != except) change(f.id, now) { it.copy(addsNewDays = false, joinFrom = null) }
+    }
+
+    fun rename(id: String, name: String, now: Long) = change(id, now) { it.copy(name = cleanName(name)) }
+
+    /** Add [albums] to the folder (those already in it stay where they are). */
+    fun add(id: String, albums: List<String>, now: Long) = change(id, now) { it.copy(albums = (it.albums + albums).distinct()) }
+
+    /** Take [albums] out of the folder (the albums themselves aren't touched). */
+    fun remove(id: String, albums: Collection<String>, now: Long) = change(id, now) { f ->
+        val gone = albums.toSet()
+        f.copy(albums = f.albums.filter { it !in gone })
+    }
+
+    /** Show [item] on the folder's tile (null: the newest photo). */
+    fun setCover(id: String, item: String?, now: Long) = change(id, now) { it.copy(cover = item) }
+
+    /** Delete the folder: only the grouping goes, never an album or a photo. */
+    fun delete(id: String, now: Long) = change(id, now) { it.copy(albums = emptyList(), cover = null, deleted = true, addsNewDays = false, joinFrom = null) }
+
+    private fun change(id: String, now: Long, f: (AlbumFolder) -> AlbumFolder) {
+        val cur = get(id) ?: throw CloudException.NotFound("that folder is gone")
+        // later than the change it replaces, even if this phone's clock is behind
+        put(f(cur).copy(modified = maxOf(now, cur.modified + 1)))
+    }
+
+    private fun put(f: AlbumFolder) = synchronized(this) { folders[f.id] = f }
+
+    fun toJson(): ByteArray = buildJsonObject {
+        put("format", JsonPrimitive(FORMAT))
+        put("version", JsonPrimitive(VERSION))
+        put("folders", JsonObject(all().associate { f ->
+            f.id to buildJsonObject {
+                put("name", JsonPrimitive(f.name))
+                put("albums", JsonArray(f.albums.map(::JsonPrimitive)))
+                put("cover", f.cover?.let(::JsonPrimitive) ?: JsonNull)
+                put("created", JsonPrimitive(f.created))
+                put("modified", JsonPrimitive(f.modified))
+                put("deleted", JsonPrimitive(f.deleted))
+                if (f.addsNewDays) put("addsNewDays", JsonPrimitive(true))
+                f.joinFrom?.let { put("joinFrom", JsonPrimitive(it)) }
+            }
+        }.toSortedMap()))
+        val n = astroNotes()
+        if (n.isNotEmpty()) put("astro", JsonObject(n.mapValues { (_, a) ->
+            buildJsonObject {
+                put("notes", JsonPrimitive(a.notes))
+                put("marked", JsonArray(a.marked.sorted().map(::JsonPrimitive)))
+                put("modified", JsonPrimitive(a.modified))
+            }
+        }.toSortedMap()))
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    companion object {
+        const val ID = "meta.folders"
+        const val NAME = "album folders"
+        const val FORMAT = "shutterkeep-album-folders"
+        const val VERSION = 1
+        const val MAX_NAME = 100
+        const val MAX_NOTES = 4000
+
+        /** The most the phone reads back of its own copy. */
+        const val MAX_BYTES = 16L shl 20
+
+        /** [name] trimmed; throws [CloudException.InvalidName] when empty or too long. */
+        fun cleanName(name: String): String {
+            val n = name.trim().replace(Regex("\\s+"), " ")
+            if (n.isEmpty()) throw CloudException.InvalidName("a folder needs a name")
+            if (n.length > MAX_NAME) throw CloudException.InvalidName("that name is too long (at most $MAX_NAME characters)")
+            return n
+        }
+
+        /** Whether [a] replaces [b] (the same folder's two copies). */
+        fun wins(a: AlbumFolder, b: AlbumFolder): Boolean = when {
+            a.modified != b.modified -> a.modified > b.modified
+            a.deleted != b.deleted -> a.deleted
+            else -> a.toString() > b.toString() // the same everywhere, whichever copy came first
+        }
+
+        /**
+         * Read a copy. One written by a newer version (another `version`) or another format is
+         * refused with [CloudException.Corrupt], so it is never written over by this one.
+         */
+        fun fromJson(data: ByteArray): AlbumFolders {
+            val root = runCatching { Json.parseToJsonElement(data.toString(Charsets.UTF_8)).jsonObject }
+                .getOrElse { throw CloudException.Corrupt("the album folders aren't JSON") }
+            if (root["format"]?.jsonPrimitive?.contentOrNull != FORMAT) throw CloudException.Corrupt("not album folders")
+            val version = root["version"]?.jsonPrimitive?.intOrNull
+            if (version != VERSION) throw CloudException.Corrupt("album folders of version $version (this version reads $VERSION)")
+            val out = sortedMapOf<String, AlbumFolder>()
+            for ((id, e) in runCatching { root["folders"]?.jsonObject }.getOrNull().orEmpty()) {
+                val o = runCatching { e.jsonObject }.getOrNull() ?: continue
+                val name = o["name"]?.jsonPrimitive?.contentOrNull ?: continue
+                out[id] = AlbumFolder(
+                    id = id,
+                    name = name,
+                    albums = runCatching { o["albums"]!!.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrDefault(emptyList()),
+                    cover = o["cover"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    created = o["created"]?.jsonPrimitive?.longOrNull ?: 0,
+                    modified = o["modified"]?.jsonPrimitive?.longOrNull ?: 0,
+                    deleted = o["deleted"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    addsNewDays = o["addsNewDays"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    joinFrom = o["joinFrom"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { runCatching { java.time.LocalDate.parse(it) }.isSuccess },
+                )
+            }
+            val notes = sortedMapOf<String, AstroNote>()
+            for ((id, e) in runCatching { root["astro"]?.jsonObject }.getOrNull().orEmpty()) {
+                val o = runCatching { e.jsonObject }.getOrNull() ?: continue
+                notes[id] = AstroNote(
+                    session = id,
+                    notes = o["notes"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    marked = runCatching { o["marked"]!!.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull }.toSet() }.getOrDefault(emptySet()),
+                    modified = o["modified"]?.jsonPrimitive?.longOrNull ?: 0,
+                )
+            }
+            return AlbumFolders(out, notes)
+        }
+    }
+}

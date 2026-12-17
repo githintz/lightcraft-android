@@ -273,6 +273,70 @@ class AdoptPlainTest {
     }
 
     @Test
+    fun `archived subs keep only the archive's copy, which is never touched`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000011")
+        val (a, b) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        s.setAccountSettings(b, s.accountSettings().getValue(b).copy(acceptsUploads = true))
+        val root = plainRoot(dir, a)
+        for (i in 0 until 4) write(root, "Astro/2024-03-04 Orion/Lights/DSC_%04d.NEF".format(i), bytes(150_000, i))
+        write(root, "Astro/2024-03-04 Orion/Stacked/Orion.tif", bytes(90_000, 40))
+        s.addSource(PlainSource(a, listOf("Astro")))
+        val session = folderId(s, "Astro/2024-03-04 Orion")
+        val lights = folderId(s, "Astro/2024-03-04 Orion/Lights")
+        // a backup copy of the whole session first (on b, a main account: there is no backup account)
+        s.setPlacementRules(s.placementRules().withBackupFolders(listOf(session), keep = true))
+        assertEquals(5, s.backUp(Long.MAX_VALUE).files)
+        val before = snapshot(root)
+        val bBefore = plainRoot(dir, b).walkTopDown().count { it.isFile }
+
+        // archiving the Lights: their copies on b go; the stack keeps its backup copy
+        s.setPlacementRules(s.placementRules().withArchive(folders = setOf(lights)))
+        assertEquals(setOf(lights), PlacementRules.fromJson(s.placementRules().toJson()).archivedFolders)
+        val subs = s.manifest.entries().filter { it.kind == EntryKind.FILE && pathOf(s, it.id).startsWith("Astro/2024-03-04 Orion/Lights/") }.toList()
+        assertTrue(subs.all { s.fleet.archived(it) && s.fleet.archiveDrops(it) == listOf(b) })
+        assertEquals(0, s.backUp(Long.MAX_VALUE).files, "archived subs aren't backed up again")
+        val r = s.archive()
+        assertEquals(4, r.files, "$r")
+        assertTrue(subs.all { s.manifest.get(it.id)!!.replicas.keys == setOf(a) })
+        val stack = s.manifest.entries().first { it.name == "Orion.tif" }
+        assertEquals(setOf(a, b), stack.replicas.keys)
+        s.save()
+        val bAfter = plainRoot(dir, b).walkTopDown().count { it.isFile }
+        assertEquals(bBefore - 4, bAfter, "the copies on b were deleted")
+        assertEquals(before, snapshot(root), "the archive folder is unchanged")
+        // still read back, from the archive
+        val out = File(temp, "sub.nef")
+        s.download(subs.first { it.name == "DSC_0000.NEF" }.id, out)
+        assertContentEquals(bytes(150_000, 0), out.readBytes())
+        assertEquals(0, s.archive().files, "nothing left to do")
+
+        // turned off: nothing is archived (and the backup would copy them again)
+        s.setPlacementRules(s.placementRules().withArchive(on = false))
+        assertFalse(PlacementRules.fromJson(s.placementRules().toJson()).archiveSubs)
+        assertTrue(subs.none { s.fleet.archived(s.manifest.get(it.id)!!) })
+    }
+
+    @Test
+    fun `archiving keeps every copy when the archive's copy is missing`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest000012")
+        val (a, b) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        s.setAccountSettings(b, s.accountSettings().getValue(b).copy(acceptsUploads = true))
+        val root = plainRoot(dir, a)
+        val sub = write(root, "Astro/2024-03-04 Orion/Lights/DSC_0001.NEF", bytes(150_000, 1))
+        s.addSource(PlainSource(a, listOf("Astro")))
+        s.setPlacementRules(s.placementRules().withBackupFolders(listOf(folderId(s, "Astro/2024-03-04 Orion")), keep = true))
+        assertEquals(1, s.backUp(Long.MAX_VALUE).files)
+        sub.delete()
+        s.setPlacementRules(s.placementRules().withArchive(folders = setOf(folderId(s, "Astro/2024-03-04 Orion/Lights"))))
+        val r = s.archive()
+        assertEquals(0, r.files)
+        assertEquals(1, r.failed.size)
+        assertEquals(setOf(a, b), s.manifest.entries().first { it.name == "DSC_0001.NEF" }.replicas.keys)
+    }
+
+    @Test
     fun `renaming or moving with the files moves them on the account, and a scan then sees no change`() {
         val dir = library()
         val s = open(dir, "dev-adopttest000011")
