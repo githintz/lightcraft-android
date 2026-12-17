@@ -103,6 +103,56 @@ class ThumbPacksTest {
     }
 
     @Test
+    fun `a reader takes many thumbnails at once, pack by pack, from every device's index`() {
+        val dir = library()
+        val b = open(dir, "dev-thumbtest000007").fleet.accounts[0].id
+        val one = open(dir, "dev-thumbtest000007")
+        val first = (0 until 40).map { "a$it" to jpeg(3000 + it, it) }
+        one.storeThumbPack(first, setOf(b))
+        one.save()
+        val two = open(dir, "dev-thumbtest000008")
+        val second = (0 until 3).map { "b$it" to jpeg(500 + it, 100 + it) }
+        two.storeThumbPack(second, setOf(b))
+        two.save()
+
+        val s = open(dir, "dev-thumbtest000009")
+        val reader = ThumbPacks.Reader(s)
+        assertTrue(reader.refresh())
+        assertEquals(43, reader.spots.size)
+        // nothing changed: the indexes aren't read again
+        assertTrue(!reader.refresh())
+        val groups = reader.byPack(listOf("a0", "a39", "b1", "not-packed"))
+        assertEquals(2, groups.size)
+        assertEquals(setOf("a0", "a39", "b1"), groups.values.flatten().toSet())
+        // a whole pack's worth read at once, and a few read with ranged reads: the same bytes
+        for ((pack, keys) in reader.byPack(first.map { it.first } + "b1")) {
+            val got = reader.read(pack, keys)
+            assertEquals(keys.toSet(), got.keys)
+            for (k in keys) assertContentEquals((first + second).toMap().getValue(k), got.getValue(k), k)
+        }
+        val few = reader.byPack(listOf("a5")).entries.single()
+        assertContentEquals(first.toMap().getValue("a5"), reader.read(few.key, few.value).getValue("a5"))
+        // a key of another pack isn't taken from this one
+        assertTrue(reader.read(few.key, listOf("b0")).isEmpty())
+    }
+
+    @Test
+    fun `accounts with a download allowance are known, from a rule or from OpenDrive's address`() {
+        assertEquals(DownloadMeter.OPENDRIVE_DAILY, DownloadMeter.knownAllowance("https://webdav.opendrive.com/Photos"))
+        assertEquals(null, DownloadMeter.knownAllowance("https://cloud.example.org/remote.php/dav"))
+        assertEquals(null, DownloadMeter.knownAllowance("https://notopendrive.com/"))
+        val dir = library()
+        val s = open(dir, "dev-thumbtest000010")
+        val (a, b) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        assertTrue(!s.fleet.rationed(a))
+        s.setPlacementRules(s.placementRules().withRule(a, AccountRule(dailyDownload = 1L shl 30)))
+        assertTrue(s.fleet.rationed(a))
+        assertTrue(!s.fleet.rationed(b))
+        val e = s.manifest.entries().first { !it.trashed && it.content != null && it.replicas.isNotEmpty() && !ThumbPacks.isThumbs(it.id) }
+        assertEquals(e.replicas.keys.any { it != a }, s.fleet.freeToRead(e))
+    }
+
+    @Test
     fun `packs stay where they were put, are never backed up, and show nowhere`() {
         val dir = library()
         val s = open(dir, "dev-thumbtest000006")

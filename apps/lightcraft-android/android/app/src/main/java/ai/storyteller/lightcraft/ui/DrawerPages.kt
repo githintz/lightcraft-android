@@ -37,6 +37,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -404,6 +407,15 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
     var confirmUnlink by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var linkedMessage by remember { mutableStateOf<String?>(null) }
+    // the library's progress shows in a notification too: ask once, when linked (Android 13+)
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(state.linked) {
+        if (state.linked && android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     DrawerPage("Shutterkeep", onBack) {
         Column(Modifier.padding(horizontal = 13.7.dp).widthIn(max = 500.dp).fillMaxWidth()) {
             Spacer(Modifier.height(16.dp))
@@ -432,9 +444,18 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                     when {
                         library.refreshing -> library.progress.ifEmpty { "Reading the library…" }
                         library.photos == 0 -> "None yet. New photos in the library show up here on their own."
-                        else -> "${library.photos} in LightCraft, ${library.onPhone} of them on this phone. Opening one downloads its original; new photos in the library show up on their own."
+                        else -> "${"%,d".format(library.photos)} in LightCraft, ${"%,d".format(library.onPhone)} of them on this phone. Opening one downloads its original; new photos in the library show up on their own."
                     },
                 )
+                if (library.refreshing) {
+                    val bar = Modifier.fillMaxWidth().padding(start = 13.7.dp, end = 12.7.dp, bottom = 10.dp)
+                    if (library.total > 0) {
+                        LinearProgressIndicator(progress = { library.done.toFloat() / library.total }, modifier = bar, color = Lc.selected, trackColor = Lc.bar)
+                    } else {
+                        LinearProgressIndicator(modifier = bar, color = Lc.selected, trackColor = Lc.bar)
+                    }
+                }
+                library.note?.let { PageNote(it) }
                 library.problem?.let { PageNote(it, problem = true) }
                 if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
             }

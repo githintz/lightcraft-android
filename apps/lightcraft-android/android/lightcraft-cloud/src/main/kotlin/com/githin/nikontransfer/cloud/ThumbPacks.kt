@@ -100,6 +100,66 @@ object ThumbPacks {
         }
     }
 
+    /**
+     * Packed thumbnails as an app reads many at once (LightCraft adding the library's photos):
+     * every device's index, read again only when it changed, and the thumbnails of many files by
+     * pack, so a pack is read once for all of its thumbnails wanted, not once per thumbnail.
+     * Thumbnails are JPEGs turned upright, their longest side at most 512 px.
+     */
+    class Reader(private val sync: DriveSync) {
+        private val indexes = HashMap<String, Pair<ContentId, Map<String, Spot>>>()
+
+        /** Every device's index together: a file's content id → where its thumbnail is. */
+        @Volatile
+        var spots: Map<String, Spot> = emptyMap()
+            private set
+
+        /** Read the indexes new or changed since the last call (an index that can't be read is left out); true when any was. */
+        fun refresh(): Boolean = synchronized(this) {
+            val current = sync.manifest.entries().filter { it.id.startsWith(INDEX_PREFIX) && !it.trashed && it.content != null }.toList()
+            var changed = indexes.keys.retainAll(current.mapTo(HashSet()) { it.id })
+            for (e in current) {
+                val content = e.content ?: continue
+                if (indexes[e.id]?.first == content) continue
+                val index = runCatching { Index.fromJson(sync.fleet.restore(e)) }.getOrNull() ?: continue
+                indexes[e.id] = content to index.spots()
+                changed = true
+            }
+            if (changed || spots.isEmpty()) spots = HashMap<String, Spot>().also { m -> for ((_, s) in indexes.values) m.putAll(s) }
+            changed
+        }
+
+        /** Of [keys], the ones with a packed thumbnail, by pack (packs still in the library). */
+        fun byPack(keys: Collection<String>): Map<String, List<String>> {
+            val all = spots
+            return keys.filter { it in all }.groupBy { all.getValue(it).pack }.filterKeys { p -> sync.manifest.get(p)?.let { !it.trashed && it.content != null } == true }
+        }
+
+        /**
+         * The thumbnails of [keys] kept in pack [pack]: key → JPEG bytes. The pack is read whole
+         * when much of it is wanted, else each thumbnail with a ranged read. Throws when the pack
+         * can't be read now (its account out of reach).
+         */
+        fun read(pack: String, keys: Collection<String>): Map<String, ByteArray> {
+            val all = spots
+            val wanted = keys.mapNotNull { k -> all[k]?.takeIf { it.pack == pack }?.let { k to it } }
+            if (wanted.isEmpty()) return emptyMap()
+            val e = sync.manifest.get(pack)?.takeIf { !it.trashed && it.content != null } ?: throw CloudException.NotFound("$pack is no longer in the library")
+            val out = HashMap<String, ByteArray>(wanted.size * 2)
+            if (wanted.sumOf { it.second.length.toLong() } * 4 >= e.size) {
+                val bytes = sync.fleet.restore(e)
+                for ((k, s) in wanted) if (s.offset + s.length <= bytes.size) out[k] = bytes.copyOfRange(s.offset.toInt(), (s.offset + s.length).toInt())
+            } else {
+                val r = sync.fleet.reader(e).second
+                for ((k, s) in wanted.sortedBy { it.second.offset }) {
+                    if (s.offset + s.length > r.size) continue
+                    out[k] = ByteArray(s.length).also { r.read(s.offset, it, 0, s.length) }
+                }
+            }
+            return out
+        }
+    }
+
     /** The JPEGs of [thumbs] (key → bytes) one after another, and where each one is. */
     fun pack(thumbs: List<Pair<String, ByteArray>>): Pair<ByteArray, Map<String, Pair<Long, Int>>> {
         val out = java.io.ByteArrayOutputStream()

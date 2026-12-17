@@ -107,7 +107,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is dev-22**.
+so they install over each other. **The last build sent to the owner is dev-23**.
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -166,6 +166,31 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-17 — Library photos added at once; pictures from Shutterkeep's packs (Claude, dev-23)
+- What and why: linked to the owner's 84k-photo library, LightCraft sat at "Adding photos from
+  Shutterkeep: 0 of 84446". It fetched a preview from each file (several reads per file, mostly from
+  OpenDrive, whose downloads are rationed) before adding it, 24 at a time, updating the text only
+  per 24, with no notification: days of work, and most of OpenDrive's daily allowance. Now:
+  1. Every new photo joins LightCraft's library at once, 500 at a time, with its date from the
+     library (`taken`, else from its name/folder) and a small 3:2 shape until its picture is used.
+  2. Pictures come next, newest first: from Shutterkeep's thumbnail packs on Google Drive first
+     (`ThumbPacks.Reader`, a pack read once for ~400 pictures), then from files with a copy on an
+     account without a download limit, and at most 100 a refresh from files kept only on OpenDrive
+     (`Fleet.rationed`); the page says how many wait for Shutterkeep's thumbnails. On mobile data
+     at most 1,000 pictures a refresh.
+  3. The Shutterkeep page shows each step with a count and a progress bar ("Adding photos from
+     Shutterkeep: 12,000 of 84,446", "Getting pictures of the photos: …"), notes what's left, and
+     shows any error instead of stopping silently. A notification ("Shutterkeep library") shows
+     the same; LightCraft asks for notification permission on the Shutterkeep page (Android 13+).
+  4. The 6-hourly background refresh runs on Wi-Fi only, shows the notification while it works,
+     and also gets pictures of photos already listed without one.
+- Files: `shutterkeep/CloudLibrary.kt`, `shutterkeep/LibraryWorker.kt`, `ui/DrawerPages.kt`,
+  `lightcraft-cloud/` (synced from storage-distributor bcbcbfd: `ThumbPacks.Reader`,
+  `Fleet.rationed`/`freeToRead`, `DownloadMeter.knownAllowance`).
+- Tests run / results: `:lightcraft-cloud:test`, `:app:testDebugUnitTest` pass; debug APK builds.
+- Not yet checked (needs a phone): the import on the owner's library (how long the packs take on
+  Wi-Fi; photos Shutterkeep hasn't packed yet show blank tiles until it does), the notification.
 
 ### 2026-12-17 — Shared library: culling marks kept (Claude, no build)
 - What and why: copied the shared library at storage-distributor 2696c11 (album folders keep

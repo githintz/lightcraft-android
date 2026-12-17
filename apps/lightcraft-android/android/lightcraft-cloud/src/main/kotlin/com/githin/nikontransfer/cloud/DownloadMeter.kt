@@ -134,6 +134,14 @@ class DownloadMeter(
     companion object {
         /** Background work uses at most this share of a daily limit; the rest is kept for viewing. */
         const val BACKGROUND_SHARE = 0.9
+
+        /** OpenDrive's daily download allowance, "50 GB" as Settings shows sizes. */
+        const val OPENDRIVE_DAILY = 50L shl 30
+
+        private val OPENDRIVE = Regex("(^|[/.])opendrive\\.com([/:]|$)", RegexOption.IGNORE_CASE)
+
+        /** The daily download allowance a WebDAV service at [url] is known to have (OpenDrive's), null: none known. */
+        fun knownAllowance(url: String): Long? = if (OPENDRIVE.containsMatchIn(url)) OPENDRIVE_DAILY else null
     }
 }
 

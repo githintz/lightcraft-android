@@ -111,6 +111,16 @@ class Fleet(
         return sources.any { it.account == account && ref.startsWith("/" + it.path.joinToString("/") + "/") }
     }
 
+    /**
+     * Whether reading from [account] uses up a daily download allowance: a rule gives one
+     * ([AccountRule.dailyDownload]), or its service is known to have one (OpenDrive).
+     */
+    fun rationed(account: String): Boolean =
+        rules.rule(account).dailyDownload != null || (account(account)?.provider as? WebDavProvider)?.dailyAllowance != null
+
+    /** Whether [e] has a copy on a reachable account without a download allowance ([rationed]). */
+    fun freeToRead(e: Entry): Boolean = e.replicas.keys.any { account(it) != null && !rationed(it) }
+
     /** Whether any copy of [e] is read in place ([inPlace]). */
     fun inPlace(e: Entry): Boolean = rules.sources.isNotEmpty() && e.replicas.keys.any { inPlace(e, it) }
 

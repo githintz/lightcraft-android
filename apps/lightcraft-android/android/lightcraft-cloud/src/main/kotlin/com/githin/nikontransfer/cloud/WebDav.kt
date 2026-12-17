@@ -66,6 +66,9 @@ class WebDavProvider(
     private val auth: String?
     private val knownDirs: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** The service's daily download allowance when it is known to have one (OpenDrive), else null. */
+    val dailyAllowance: Long? = DownloadMeter.knownAllowance(config.url)
+
     init {
         val u = runCatching { URI(WebDavConfig.folderUrl(config.url)) }.getOrElse { throw CloudException.InvalidName("WebDAV address: ${it.message}") }
         if (u.scheme !in setOf("https", "http") || u.host.isNullOrEmpty()) throw CloudException.InvalidName("the WebDAV address must start with https://")

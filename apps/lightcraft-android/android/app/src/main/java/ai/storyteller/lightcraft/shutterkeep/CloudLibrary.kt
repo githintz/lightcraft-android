@@ -13,6 +13,7 @@ import com.githin.nikontransfer.cloud.MediaInspector
 import com.githin.nikontransfer.cloud.MediaItem
 import com.githin.nikontransfer.cloud.MediaKind
 import com.githin.nikontransfer.cloud.MediaLibrary
+import com.githin.nikontransfer.cloud.ThumbPacks
 import com.githin.nikontransfer.cloud.reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,11 @@ object CloudLibrary {
         /** When the last refresh finished (ms), 0: not in this run of the app. */
         val lastMs: Long = 0,
         val problem: String? = null,
+        /** How far the current step is (done of total), for a progress bar; total 0: no count. */
+        val done: Int = 0,
+        val total: Int = 0,
+        /** What's left after a refresh, e.g. photos still waiting for their picture. */
+        val note: String? = null,
     )
 
     /** What [refreshPreview] learnt of a photo: its shape as shown, and when it was taken. */
@@ -78,6 +84,29 @@ object CloudLibrary {
     private const val BATCH = 24
     private const val PARALLEL = 4
     const val PREVIEW_EDGE = 512
+
+    /** New photos are added to LightCraft's library this many at a time. */
+    private const val ADD_BATCH = 500
+
+    /**
+     * A photo added before its picture is here: a 3:2 shape smaller than any preview, so the
+     * engine takes the preview's real shape once one is used ([quickProxy]).
+     */
+    private const val PLACE_W = 384
+    private const val PLACE_H = 256
+
+    /**
+     * Pictures made from files kept only on an account with a download allowance (OpenDrive):
+     * at most this many a refresh. The rest wait for Shutterkeep's thumbnail packs.
+     */
+    private const val RATIONED_PER_REFRESH = 100
+
+    /** On mobile data, at most this many pictures a refresh (about 40 MB); the rest come on Wi-Fi. */
+    private const val MOBILE_PER_REFRESH = 1000
+
+    private const val CHANNEL = "shutterkeep_library"
+    private const val NOTIFICATION = 5103
+    @Volatile private var lastNotified = 0L
 
     /** A photo file read whole for its preview when it embeds none (a PNG, a HEIC): at most this big. */
     private const val WHOLE_MAX = 30L shl 20
@@ -158,19 +187,18 @@ object CloudLibrary {
             }
         }
         try {
-            status.update { it.copy(refreshing = true, progress = "Reading the library", problem = null) }
+            status.update { it.copy(refreshing = true, progress = "Reading the Shutterkeep library", done = 0, total = 0, problem = null, note = null) }
+            notifyProgress(app, "Reading the Shutterkeep library", 0, 0)
             val sync = library(app, fresh = true)
             val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
             val records = records(app)
             val libraryDir = engine?.libraryDir
+            val thumbs = ThumbPacks.Reader(sync)
             if (engine == null || libraryDir == null) {
                 val known = records.all()
-                val wanted = items.filter { it.id !in known && !previewFile(app, it.id).isFile }
-                if (wanted.isNotEmpty()) {
-                    status.update { it.copy(progress = "Fetching previews of ${wanted.size} new photos") }
-                    previews(app, sync, wanted)
-                }
-                status.update { it.copy(progress = "") }
+                // photos new to LightCraft, and ones it has listed but without a picture yet
+                val wanted = items.filter { item -> known[item.id].let { it == null || (!it.removed && !it.local) } && !previewFile(app, item.id).isFile }
+                if (wanted.isNotEmpty()) pictures(app, sync, thumbs, wanted) {}
                 return@withContext
             }
             val known = records.all()
@@ -201,20 +229,19 @@ object CloudLibrary {
                 counts(app)
                 onChange()
             }
+            // 1. every new photo joins LightCraft's library at once (its picture comes in step 2)
             var added = 0
-            for (batch in plan.add.chunked(BATCH)) {
-                status.update { it.copy(progress = "Adding photos from Shutterkeep: $added of ${plan.add.size}") }
-                val info = previews(app, sync, batch)
+            for (batch in plan.add.chunked(ADD_BATCH)) {
+                step(app, "Adding photos from Shutterkeep", added, plan.add.size)
                 val photos = batch.map { item ->
-                    val p = info[item.id]
-                    // no preview: a 3:2 tile until the original is read
+                    val p = readInfo(app, item.id)
                     CloudPhoto(
                         path = originalFile(libraryDir, item.id, item.name).path,
                         fileName = item.name,
                         raw = item.kind == MediaKind.RAW,
-                        width = (p?.width ?: 1500).toUInt(),
-                        height = (p?.height ?: 1000).toUInt(),
-                        captured = p?.taken?.let(::iso),
+                        width = (p?.width ?: PLACE_W).toUInt(),
+                        height = (p?.height ?: PLACE_H).toUInt(),
+                        captured = (p?.taken ?: item.taken ?: item.named)?.let(::iso),
                         fileSize = item.size.toULong(),
                     )
                 }
@@ -224,13 +251,13 @@ object CloudLibrary {
                 counts(app)
                 onChange()
             }
-            // previews that couldn't be fetched before (offline, an account out of reach)
-            val missing = records.all().values.filter { !it.removed && !it.local && !previewFile(app, it.entry).isFile }.take(200)
+            // 2. pictures of the photos that have none yet
             val byId = items.associateBy { it.id }
-            val retry = missing.mapNotNull { byId[it.entry] }
-            if (retry.isNotEmpty() && previews(app, sync, retry).isNotEmpty()) onChange()
+            val missing = records.all().values.filter { !it.removed && !it.local && !previewFile(app, it.entry).isFile }.mapNotNull { byId[it.entry] }
+            if (missing.isNotEmpty()) pictures(app, sync, thumbs, missing, onChange)
             // edits: this device's queued, other devices' taken
-            status.update { it.copy(progress = "Reading edits from other devices") }
+            status.update { it.copy(progress = "Reading edits from other devices", done = 0, total = 0) }
+            notifyProgress(app, "Reading edits from other devices", 0, 0)
             if (EditSync.pull(app, engine, sync, busy()) > 0) onChange()
             status.update { it.copy(lastMs = System.currentTimeMillis(), progress = "") }
         } catch (e: Shutterkeep.Unlinked) {
@@ -241,10 +268,152 @@ object CloudLibrary {
             status.update { it.copy(problem = "Couldn't read the library: ${e.message}") }
         } catch (e: IllegalStateException) {
             status.update { it.copy(problem = e.message) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // (anything else, a full disk say: shown, not a silent stop)
+            Log.w(TAG, "refresh", e)
+            status.update { it.copy(problem = "Stopped: ${e.message ?: e.javaClass.simpleName}") }
         } finally {
-            status.update { it.copy(refreshing = false, progress = "") }
+            status.update { it.copy(refreshing = false, progress = "", done = 0, total = 0) }
+            clearProgress(app)
             refreshing.unlock()
         }
+    }
+
+    /** Show what a refresh is doing, on the Shutterkeep page and in the notification. */
+    private fun step(context: Context, what: String, done: Int, total: Int) {
+        val text = if (total > 0) "$what: ${"%,d".format(done)} of ${"%,d".format(total)}" else what
+        status.update { it.copy(progress = text, done = done, total = total) }
+        notifyProgress(context, text, done, total)
+    }
+
+    /**
+     * Get the grid pictures of [items]: first from the thumbnails Shutterkeep keeps in packs on
+     * accounts without a download allowance (a pack read once for its ~400 pictures), then from
+     * the files themselves when a copy is on such an account, and only a few
+     * ([RATIONED_PER_REFRESH]) from files kept only where downloads are rationed (OpenDrive): the
+     * others wait for Shutterkeep to pack their thumbnails. [onChange] runs as pictures arrive.
+     */
+    private suspend fun pictures(context: Context, sync: DriveSync, thumbs: ThumbPacks.Reader, all: List<MediaItem>, onChange: suspend () -> Unit) {
+        // newest first; on mobile data only so many
+        val sorted = all.sortedByDescending { it.date ?: 0L }
+        val metered = runCatching { context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
+        val items = if (metered) sorted.take(MOBILE_PER_REFRESH) else sorted
+        val later = sorted.size - items.size
+        val total = items.size
+        var done = 0
+        val what = "Getting pictures of the photos"
+        step(context, "Reading Shutterkeep's thumbnail list", 0, 0)
+        runCatching { thumbs.refresh() }.onFailure { Log.i(TAG, "thumbnail list: $it") }
+        val byContent = items.groupBy { it.content }
+        val got = HashSet<String>()
+        for ((pack, keys) in thumbs.byPack(byContent.keys)) {
+            step(context, what, done, total)
+            val jpegs = try {
+                thumbs.read(pack, keys)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.i(TAG, "thumbnail pack $pack: $e")
+                continue
+            }
+            for ((k, jpeg) in jpegs) for (item in byContent[k].orEmpty()) {
+                if (keepPacked(context, item, jpeg)) {
+                    got += item.id
+                    done++
+                }
+            }
+            onChange()
+        }
+        val rest = items.filter { it.id !in got }
+        val (free, rationed) = rest.partition { item -> sync.manifest.get(item.id)?.let { sync.fleet.freeToRead(it) } != false }
+        val now = free + rationed.take(RATIONED_PER_REFRESH)
+        for (chunk in now.chunked(BATCH)) {
+            step(context, what, done, total)
+            val before = done
+            done += previews(context, sync, chunk).size
+            if (done > before) onChange()
+        }
+        val waiting = rationed.size - minOf(rationed.size, RATIONED_PER_REFRESH)
+        val failed = now.size - (done - got.size)
+        status.update {
+            it.copy(
+                note = listOfNotNull(
+                    if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. They get one once Shutterkeep has made their thumbnails (it does this while the phone charges); open one to see it now." else null,
+                    if (failed > 0) "${"%,d".format(failed)} pictures couldn't be read now. They're tried again at the next refresh." else null,
+                    if (later > 0) "${"%,d".format(later)} more pictures come on Wi-Fi (on mobile data LightCraft gets the newest ${"%,d".format(MOBILE_PER_REFRESH)} at a time)." else null,
+                ).joinToString("\n\n").ifEmpty { null },
+            )
+        }
+    }
+
+    /** The ongoing notification of a refresh: what it's doing and how far (at most twice a second). */
+    private fun notifyProgress(context: Context, text: String, done: Int, total: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastNotified < 500 && done != total) return
+        lastNotified = now
+        runCatching { context.getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION, notification(context, text, done, total)) }
+    }
+
+    private fun clearProgress(context: Context) {
+        lastNotified = 0L
+        runCatching { context.getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION) }
+    }
+
+    /** The refresh's notification (also the background worker's foreground notification). */
+    fun notification(context: Context, text: String, done: Int, total: Int): android.app.Notification {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(CHANNEL, "Shutterkeep library", android.app.NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Photos of your Shutterkeep library being added to LightCraft"
+                },
+            )
+        }
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            android.app.PendingIntent.getActivity(context, 8, it.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        return androidx.core.app.NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Shutterkeep library")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(open)
+            .setProgress(if (total > 0) 1000 else 0, if (total > 0) (done.toLong() * 1000 / total).toInt() else 0, total <= 0)
+            .setCategory(androidx.core.app.NotificationCompat.CATEGORY_PROGRESS)
+            .build()
+    }
+
+    /** A thumbnail from a Shutterkeep pack (upright JPEG, at most 512 px) kept as [item]'s preview. */
+    private fun keepPacked(context: Context, item: MediaItem, jpeg: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+        return keep(context, item.id, jpeg, PreviewInfo(bounds.outWidth, bounds.outHeight, item.taken ?: item.named))
+    }
+
+    /** Keep [jpeg] as entry [entry]'s preview, with its shape and capture time. */
+    private fun keep(context: Context, entry: String, jpeg: ByteArray, p: PreviewInfo): Boolean {
+        val dir = previewDir(context).apply { mkdirs() }
+        val target = previewFile(context, entry)
+        val tmp = File(dir, target.name + ".tmp")
+        tmp.writeBytes(jpeg)
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            return false
+        }
+        val json = JsonObject(
+            buildMap {
+                put("width", JsonPrimitive(p.width))
+                put("height", JsonPrimitive(p.height))
+                p.taken?.let { put("taken", JsonPrimitive(it)) }
+            },
+        )
+        infoFile(context, entry).writeText(json.toString())
+        return true
     }
 
     /** Previews of [items] (fetched when not already on the phone), by entry; failures are left out. */
@@ -291,24 +460,9 @@ object CloudLibrary {
         }
         val bitmap = decodeScaled(jpeg ?: return null, PREVIEW_EDGE) ?: return null
         val upright = upright(bitmap, info.orientation)
-        val dir = previewDir(context).apply { mkdirs() }
-        val target = previewFile(context, item.id)
-        val tmp = File(dir, target.name + ".tmp")
-        tmp.outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            return null
-        }
-        val p = PreviewInfo(upright.width, upright.height, info.taken)
-        val json = JsonObject(
-            buildMap {
-                put("width", JsonPrimitive(p.width))
-                put("height", JsonPrimitive(p.height))
-                p.taken?.let { put("taken", JsonPrimitive(it)) }
-            },
-        )
-        infoFile(context, item.id).writeText(json.toString())
-        return p
+        val bytes = java.io.ByteArrayOutputStream().also { upright.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        val p = PreviewInfo(upright.width, upright.height, info.taken ?: item.taken ?: item.named)
+        return if (keep(context, item.id, bytes, p)) p else null
     }
 
     private fun decodeScaled(bytes: ByteArray, edge: Int): Bitmap? {
