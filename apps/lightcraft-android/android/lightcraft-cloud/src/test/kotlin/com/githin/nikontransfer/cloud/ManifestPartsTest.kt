@@ -269,6 +269,26 @@ class ManifestPartsTest {
     }
 
     @Test
+    fun `reading the parts tells how far it is, and only counts the parts it reads`() {
+        val a = account("acct-a")
+        val one = fleet("dev-partstest000040", listOf(a))
+        fill(one.manifest, "dev-partstest000040", days = 40, perDay = 100)
+        one.saveManifest()
+        val two = fleet("dev-partstest000041", listOf(a))
+        val seen = ArrayList<Pair<Int, Int>>()
+        two.onManifestParts = { done, total -> seen += done to total }
+        two.loadManifest(two.manifest)
+        val total = seen.first().second
+        assertEquals(gets(a).count { it.startsWith("part-") }, total)
+        assertTrue(seen.all { it.second == total && it.first in 0..total })
+        assertEquals(total to total, seen.last())
+        // nothing new: nothing to tell
+        seen.clear()
+        two.loadManifest(two.manifest)
+        assertEquals(emptyList(), seen)
+    }
+
+    @Test
     fun `the phone's copy remembers what it took in, for the next start`() {
         val a = account("acct-a")
         val one = fleet("dev-partstest000022", listOf(a))

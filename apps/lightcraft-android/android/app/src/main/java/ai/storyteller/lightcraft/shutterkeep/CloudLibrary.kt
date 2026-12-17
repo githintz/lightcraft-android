@@ -54,8 +54,9 @@ import kotlin.coroutines.coroutineContext
  * - [download] fetches a photo's original into `LightCraft Library/Shutterkeep/<entry>/<name>`,
  *   checked against its content id, and has the engine read it.
  *
- * The library is read through a drive opened in memory (no state on disk), so this never touches
- * the state Save to Shutterkeep keeps.
+ * The library is read through its own drive, with its own copy of the library's index on the phone
+ * ([Shutterkeep.libraryStateDir]): after the first refresh only the changed parts are read, and it
+ * never touches the state Save to Shutterkeep keeps.
  */
 object CloudLibrary {
     data class Status(
@@ -153,7 +154,10 @@ object CloudLibrary {
     private suspend fun library(context: Context, fresh: Boolean): DriveSync = opening.withLock {
         val link = Shutterkeep.currentLink(context) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
         open?.let { (bytes, sync) -> if (!fresh && bytes.contentEquals(link)) return sync }
-        val sync = Shutterkeep.openLibrary(context, null)
+        // the index is kept on the phone: after the first time only what changed is read
+        val sync = Shutterkeep.openLibrary(context, Shutterkeep.libraryStateDir(context)) { what, done, total ->
+            if (fresh) step(context, what, done, total)
+        }
         open = (Shutterkeep.currentLink(context) ?: link) to sync
         sync
     }
@@ -190,6 +194,7 @@ object CloudLibrary {
             status.update { it.copy(refreshing = true, progress = "Reading the Shutterkeep library", done = 0, total = 0, problem = null, note = null) }
             notifyProgress(app, "Reading the Shutterkeep library", 0, 0)
             val sync = library(app, fresh = true)
+            step(app, "Listing the library's photos", 0, 0)
             val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
             val records = records(app)
             val libraryDir = engine?.libraryDir

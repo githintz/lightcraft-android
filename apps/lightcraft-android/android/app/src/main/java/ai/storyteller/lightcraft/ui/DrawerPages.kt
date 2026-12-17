@@ -457,6 +457,16 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                 }
                 library.note?.let { PageNote(it) }
                 library.problem?.let { PageNote(it, problem = true) }
+                if (state.linked && !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                    PageNote("Notifications are off for LightCraft, so this progress shows only here.")
+                    PageRow("Turn on notifications", null) {
+                        context.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }
                 if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
             }
             PageGroup {

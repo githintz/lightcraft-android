@@ -25,7 +25,7 @@ class EditWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (!Shutterkeep.linked(app) || Shutterkeep.state(app).value.readOnly) return@withContext Result.success()
         if (EditSync.waiting(app) == 0) return@withContext Result.success()
         try {
-            val sync = Shutterkeep.openLibrary(app, null)
+            val sync = Shutterkeep.openLibrary(app, Shutterkeep.editsStateDir(app))
             if (!sync.writable) return@withContext Result.success()
             val sent = EditSync.send(app, sync)
             Log.i(TAG, "$sent edit(s) sent")

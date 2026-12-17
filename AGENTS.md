@@ -107,7 +107,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is dev-23**.
+so they install over each other. **The last build sent to the owner is dev-24**.
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -166,6 +166,23 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-17 — Library index kept on the phone; progress while reading it (Claude, dev-24)
+- What and why: on dev-23 the owner's phone sat at "Reading the Shutterkeep library" for a long time
+  with no count (roaming on mobile data). Every refresh opened the library in memory and read its
+  whole index (~200 encrypted parts for 84k files) from the accounts again. Now the library reader
+  keeps its own copy on the phone (`Shutterkeep.libraryStateDir`, `files/shutterkeep/library-state`),
+  so after the first time a refresh reads only the changed parts; sending edits (`EditWorker`) has
+  its own copy too (`edits-state`). Both are cleared on unlink and on a new link. While the index
+  is read the page shows "Reading the library's index: N of M" with a bar (shared library
+  `Fleet.onManifestParts`), then "Listing the library's photos". When notifications are off, the
+  page says so and offers "Turn on notifications".
+- Files: `shutterkeep/Shutterkeep.kt` (`openLibrary` takes an `onStep`, state dirs),
+  `shutterkeep/CloudLibrary.kt`, `shutterkeep/EditWorker.kt`, `ui/DrawerPages.kt`,
+  `lightcraft-cloud/` (synced from storage-distributor c72ce95).
+- Tests run / results: `:lightcraft-cloud:test`, `:app:testDebugUnitTest` pass; debug APK builds.
+- Not yet checked (needs a phone): the first read on mobile data (still the whole index once),
+  then a second refresh being quick.
 
 ### 2026-12-17 — Library photos added at once; pictures from Shutterkeep's packs (Claude, dev-23)
 - What and why: linked to the owner's 84k-photo library, LightCraft sat at "Adding photos from

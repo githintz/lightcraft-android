@@ -499,6 +499,13 @@ class Fleet(
     @Volatile
     var writeParts: Boolean = false
 
+    /**
+     * Told how far reading the manifest's parts is ([loadManifest]): parts read so far and how many
+     * this refresh reads (only those not on the phone yet), for an app to show while it waits.
+     */
+    @Volatile
+    var onManifestParts: ((done: Int, total: Int) -> Unit)? = null
+
     /** How long an unused part stays on an account ([PART_GRACE_MS]; shorter in tests). */
     var partGraceMs: Long = PART_GRACE_MS
 
@@ -609,10 +616,14 @@ class Fleet(
             val target = merged ?: (into ?: Manifest()).also { merged = it }
             target.advanceClock(clock)
             var whole = true
+            val toRead = list.count { it.id !in done && !parts.wasMerged(target, it.id) }
+            var read = 0
+            if (toRead > 0) onManifestParts?.invoke(0, toRead)
             for (p in list) {
                 if (!done.add(p.id)) continue
                 // a part already taken in (the same records, from this or another device) is skipped
                 if (parts.wasMerged(target, p.id)) continue
+                if (toRead > 0) onManifestParts?.invoke(read++, toRead)
                 try {
                     val cipher = parts.stored(p.id) ?: readPart(p.id, partsAt[p.id].orEmpty())
                     parts.mergeInto(target, p.id, cipher, clock)
@@ -623,6 +634,7 @@ class Fleet(
                     whole = false
                 }
             }
+            if (toRead > 0) onManifestParts?.invoke(toRead, toRead)
             if (whole) parts.noteMerged(target, listOf(ManifestParts.indexKey(clock)))
         }
         // forget keys no account lists any more, so the list doesn't grow for ever

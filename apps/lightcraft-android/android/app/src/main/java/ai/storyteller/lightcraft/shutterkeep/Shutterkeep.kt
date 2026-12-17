@@ -89,6 +89,15 @@ object Shutterkeep {
     internal fun dir(context: Context) = File(context.applicationContext.filesDir, "shutterkeep").also { it.mkdirs() }
     private fun linkFile(context: Context) = File(dir(context), "link.enc")
     internal fun stateDir(context: Context) = File(dir(context), "state")
+
+    /**
+     * The library reader's own copy of the library's index ([CloudLibrary]), apart from the saves'
+     * ([stateDir]) so the two never write the same files: a refresh reads only what changed.
+     */
+    internal fun libraryStateDir(context: Context) = File(dir(context), "library-state")
+
+    /** Sending edits' own copy of the library's index ([EditWorker]), for the same reason. */
+    internal fun editsStateDir(context: Context) = File(dir(context), "edits-state")
     fun outbox(context: Context) = Outbox(File(dir(context), "outbox"))
 
     fun state(context: Context): StateFlow<LinkState> {
@@ -171,6 +180,8 @@ object Shutterkeep {
             // a fresh start for this library: the phone's copy of another library's index must not mix in
             WorkManager.getInstance(context).cancelUniqueWork(WORK)
             stateDir(context).deleteRecursively()
+            libraryStateDir(context).deleteRecursively()
+            editsStateDir(context).deleteRecursively()
             val sync = try {
                 DriveSync.open(vault, device(context), stateDir(context), providers)
             } catch (e: CloudException) {
@@ -222,6 +233,8 @@ object Shutterkeep {
         LibraryWorker.cancel(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
+        libraryStateDir(context).deleteRecursively()
+        editsStateDir(context).deleteRecursively()
         prefs(context).edit().remove("linkCode").apply()
         runCatching { keyStore().deleteEntry(KEY_ALIAS) }
         update(context) { it.copy(linked = false, accounts = emptyList(), skipped = emptyList(), readOnly = false) }
@@ -256,7 +269,11 @@ object Shutterkeep {
      * Shutterkeep changed is followed, an unlinked LightCraft throws [Unlinked]. [stateDir] keeps
      * the drive's state between runs (null: in memory, for reading only).
      */
-    internal fun openLibrary(context: Context, stateDir: File?): DriveSync {
+    internal fun openLibrary(
+        context: Context,
+        stateDir: File?,
+        onStep: (what: String, done: Int, total: Int) -> Unit = { _, _, _ -> },
+    ): DriveSync {
         val app = context.applicationContext
         val (vault, code) = openVault(app)
         val device = device(app)
@@ -264,6 +281,7 @@ object Shutterkeep {
         val mine = currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
         // its own accounts, and the account the code names in case none of those can be reached
         val accounts = sync.fleet.accounts.toMutableList()
+        onStep("Checking the link", 0, 0)
         if (accounts.none { it.id == code.account.id }) {
             runCatching { providers(code.account) }.getOrNull()?.let { accounts += Account(code.account.id, it) }
         }
@@ -285,7 +303,13 @@ object Shutterkeep {
                 readOnly = !sync.writable,
             )
         }
-        sync.pull()
+        onStep("Reading the library's index", 0, 0)
+        sync.fleet.onManifestParts = { done, total -> onStep("Reading the library's index (first time: slow on mobile data)", done, total) }
+        try {
+            sync.pull()
+        } finally {
+            sync.fleet.onManifestParts = null
+        }
         return sync
     }
 
