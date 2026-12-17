@@ -69,6 +69,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import ai.storyteller.lightcraft.shutterkeep.ImportWorker
+import kotlinx.coroutines.flow.drop
 
 /** A snackbar message, with an optional action. */
 class UiMessage(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null)
@@ -726,18 +728,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * their previews, gone ones taken out): at most every few minutes unless [force]d.
      */
     fun refreshShutterkeep(force: Boolean = false) {
-        val e = engine ?: return
+        if (engine == null) return
         val app = getApplication<Application>()
         if (!Shutterkeep.linked(app)) return
-        viewModelScope.launch {
-            CloudLibrary.refresh(app, e, force, busy = { setOfNotNull(editor?.photoId?.toLong()) }) {
-                withContext(Dispatchers.Main) {
-                    previewVersion++
-                    refreshPhotos()
+        CloudLibrary.busy = { setOfNotNull(editor?.photoId?.toLong()) }
+        // the refresh's changes shown as they come, while this screen lives
+        if (libraryWatch?.isActive != true) {
+            libraryWatch = viewModelScope.launch {
+                CloudLibrary.changes().drop(1).collect {
+                    withContext(Dispatchers.Main) {
+                        previewVersion++
+                        refreshPhotos()
+                    }
                 }
             }
         }
+        // foreground work: it goes on when the screen locks or LightCraft is in the background
+        ImportWorker.start(app, force)
     }
+
+    private var libraryWatch: Job? = null
 
     /** Fetch [p]'s original from Shutterkeep, then [then] with its info as the engine now has it. */
     private fun downloadThen(e: Engine, p: PhotoInfo, then: (PhotoInfo) -> Unit) {

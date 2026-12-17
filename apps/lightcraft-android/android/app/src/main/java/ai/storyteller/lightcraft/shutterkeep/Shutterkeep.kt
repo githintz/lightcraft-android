@@ -231,6 +231,7 @@ object Shutterkeep {
     /** Shutterkeep unlinked LightCraft (or the user did here): the link goes, saves stop. */
     internal fun forgetLink(context: Context) {
         LibraryWorker.cancel(context)
+        ImportWorker.cancel(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()

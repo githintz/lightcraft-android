@@ -113,6 +113,14 @@ object CloudLibrary {
     private const val WHOLE_MAX = 30L shl 20
 
     private val status = MutableStateFlow(Status())
+
+    /** Counts changes a background refresh made to LightCraft's library, for the open app to show them. */
+    private val changes = MutableStateFlow(0)
+    fun changes(): StateFlow<Int> = changes.asStateFlow()
+    fun changed() = changes.update { it + 1 }
+
+    /** Photos the open app is editing, whose edits from other devices wait ([EditSync.pull]). */
+    @Volatile var busy: () -> Set<Long> = { emptySet() }
     private val refreshing = Mutex()
     private val opening = Mutex()
 

@@ -107,7 +107,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is dev-24**.
+so they install over each other. **The last build sent to the owner is CI dev-27** (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -166,6 +166,22 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-17 — Library refresh keeps going with the screen locked (Claude, CI dev-27)
+- What and why: the owner's import stopped whenever the screen locked and resumed slowly: the
+  refresh ran in the screen's ViewModel scope, which Android throttles once the app is in the
+  background. It now runs as foreground work (`ImportWorker`, unique, one at a time, data-sync
+  foreground service with the "Shutterkeep library" notification), using the app's engine
+  (`LightcraftApplication.engine`); the open screen follows its changes through
+  `CloudLibrary.changes()`, and photos being edited are kept from other devices' edits through
+  `CloudLibrary.busy`. Unlinking cancels it.
+- Build numbers: GitHub Actions works again for this (public) repo, and its `dev-N` releases are
+  numbered by CI: CI dev-25 = the local "dev-23", CI dev-26 = the local "dev-24". From here on the
+  owner installs from the CI releases, and this log uses CI's numbers.
+- Files: `shutterkeep/ImportWorker.kt` (new), `shutterkeep/CloudLibrary.kt`, `shutterkeep/Shutterkeep.kt`,
+  `ui/AppViewModel.kt`.
+- Tests run / results: see CI run for this commit (build, unit tests, emulator smoke).
+- Not yet checked (needs a phone): the import going on with the screen locked.
 
 ### 2026-12-17 — Library index kept on the phone; progress while reading it (Claude, dev-24)
 - What and why: on dev-23 the owner's phone sat at "Reading the Shutterkeep library" for a long time
