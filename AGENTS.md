@@ -167,6 +167,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-17 — Shared library: culling marks kept (Claude, no build)
+- What and why: copied the shared library at storage-distributor 2696c11 (album folders keep
+  Shutterkeep's Clean up marks under `cull` and any top-level key they don't know). LightCraft
+  doesn't write album folders, so nothing changes in the app; no new APK.
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (AlbumFolders.kt, CullMarksTest.kt,
+  SHARED.txt).
+- Tests run / results: `:lightcraft-cloud:test` passes.
+
 ### 2026-12-17 — Shared library synced; AGENTS.md added (Claude)
 - Copied the shared library at storage-distributor 0be6e11 (this copy was several syncs behind:
   archiving, refresh reading only changed manifest parts, thumbnail/plain-folder fixes, restorable

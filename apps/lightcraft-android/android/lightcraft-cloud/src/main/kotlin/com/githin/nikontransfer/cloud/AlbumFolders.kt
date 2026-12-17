@@ -2,6 +2,7 @@ package com.githin.nikontransfer.cloud
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,6 +57,33 @@ data class AstroNote(
     val modified: Long,
 )
 
+/** A photo's culling flag ([CullMark.flag]). */
+enum class CullFlag(val key: String) {
+    NONE("none"), PICK("pick"), REJECT("reject");
+
+    companion object {
+        fun of(key: String?): CullFlag = entries.firstOrNull { it.key == key } ?: NONE
+    }
+}
+
+/**
+ * How a photo was marked while culling: Pick or Reject, a rating (0: none, 1–5 stars) and
+ * [keep] ("not blurry, don't suggest it again"). Nothing on the drive changes: a Reject is only a
+ * mark until the person deletes the rejects. Kept by media item id ([MediaItem.id]); a cleared
+ * mark stays as a tombstone (all defaults) so a device that hasn't seen the change doesn't bring
+ * the old mark back.
+ */
+data class CullMark(
+    val item: String,
+    val flag: CullFlag = CullFlag.NONE,
+    val rating: Int = 0,
+    val keep: Boolean = false,
+    /** When it was last changed, on whichever device (ms): the later change wins. */
+    val modified: Long = 0,
+) {
+    val isEmpty: Boolean get() = flag == CullFlag.NONE && rating == 0 && !keep
+}
+
 /**
  * The library's album folders: the manifest entry `meta.folders`, stored like `meta.drive` (every
  * account, encrypted with the data key). Shutterkeep makes and edits them; Shutterlink only picks
@@ -69,6 +97,10 @@ class AlbumFolders(
     private val folders: MutableMap<String, AlbumFolder> = sortedMapOf(),
     /** Notes and marked subs of astro sessions, kept with the folders (merged the same way, session by session). */
     private val notes: MutableMap<String, AstroNote> = sortedMapOf(),
+    /** Culling marks (Pick, Reject, rating, keep), photo by photo, merged the same way. */
+    private val marks: MutableMap<String, CullMark> = sortedMapOf(),
+    /** Top-level keys a newer version wrote that this one doesn't know: written back as they were. */
+    private val extra: MutableMap<String, JsonElement> = sortedMapOf(),
 ) {
     /** Every folder, tombstones included. */
     fun all(): List<AlbumFolder> = synchronized(this) { folders.values.toList() }
@@ -91,6 +123,18 @@ class AlbumFolders(
                 changed = true
             }
         }
+        // a newer version's keys: kept (the copy that has them wins; this version can't merge them)
+        for ((k, v) in other.extraKeys()) if (extra[k] != v) {
+            extra[k] = v
+            changed = true
+        }
+        for (m in other.cullMarks().values) {
+            val mine = marks[m.item]
+            if (mine == null || m.modified > mine.modified || (m.modified == mine.modified && m.toString() > mine.toString())) {
+                marks[m.item] = m
+                changed = true
+            }
+        }
         for (n in other.astroNotes().values) {
             val mine = notes[n.session]
             if (mine == null || n.modified > mine.modified || (n.modified == mine.modified && n.toString() > mine.toString())) {
@@ -101,7 +145,36 @@ class AlbumFolders(
         changed
     }
 
-    fun copy(): AlbumFolders = synchronized(this) { AlbumFolders(folders.toSortedMap(), notes.toSortedMap()) }
+    fun copy(): AlbumFolders = synchronized(this) { AlbumFolders(folders.toSortedMap(), notes.toSortedMap(), marks.toSortedMap(), extra.toSortedMap()) }
+
+    private fun extraKeys(): Map<String, JsonElement> = synchronized(this) { HashMap(extra) }
+
+    // ---- culling marks
+
+    /** Every culling mark, cleared ones (tombstones) included. */
+    fun cullMarks(): Map<String, CullMark> = synchronized(this) { HashMap(marks) }
+
+    /** [item]'s mark, if it has one that isn't cleared. */
+    fun cullMark(item: String): CullMark? = synchronized(this) { marks[item] }?.takeUnless { it.isEmpty }
+
+    /** Flag [items] Pick, Reject or neither. */
+    fun setFlag(items: Collection<String>, flag: CullFlag, now: Long) = items.forEach { id -> changeMark(id, now) { it.copy(flag = flag) } }
+
+    /** Rate [item] 1–5 stars (0: no rating). */
+    fun setRating(item: String, rating: Int, now: Long) {
+        require(rating in 0..5) { "a rating is 0 to 5" }
+        changeMark(item, now) { it.copy(rating = rating) }
+    }
+
+    /** Mark [items] as fine ("not blurry, not too dark: don't suggest them again"), or not. */
+    fun setKeep(items: Collection<String>, keep: Boolean, now: Long) = items.forEach { id -> changeMark(id, now) { it.copy(keep = keep) } }
+
+    private fun changeMark(item: String, now: Long, f: (CullMark) -> CullMark) = synchronized(this) {
+        val cur = marks[item] ?: CullMark(item)
+        val next = f(cur)
+        if (next.flag == cur.flag && next.rating == cur.rating && next.keep == cur.keep) return@synchronized
+        marks[item] = next.copy(modified = maxOf(now, cur.modified + 1))
+    }
 
     // ---- astro sessions' notes and marked subs
 
@@ -195,6 +268,16 @@ class AlbumFolders(
                 f.joinFrom?.let { put("joinFrom", JsonPrimitive(it)) }
             }
         }.toSortedMap()))
+        val c = cullMarks()
+        if (c.isNotEmpty()) put("cull", JsonObject(c.mapValues { (_, m) ->
+            buildJsonObject {
+                if (m.flag != CullFlag.NONE) put("f", JsonPrimitive(m.flag.key))
+                if (m.rating != 0) put("r", JsonPrimitive(m.rating))
+                if (m.keep) put("k", JsonPrimitive(true))
+                put("m", JsonPrimitive(m.modified))
+            }
+        }.toSortedMap()))
+        for ((k, v) in extraKeys()) if (k !in KNOWN) put(k, v)
         val n = astroNotes()
         if (n.isNotEmpty()) put("astro", JsonObject(n.mapValues { (_, a) ->
             buildJsonObject {
@@ -212,6 +295,9 @@ class AlbumFolders(
         const val VERSION = 1
         const val MAX_NAME = 100
         const val MAX_NOTES = 4000
+
+        /** The top-level keys this version reads and writes itself. */
+        private val KNOWN = setOf("format", "version", "folders", "astro", "cull")
 
         /** The most the phone reads back of its own copy. */
         const val MAX_BYTES = 16L shl 20
@@ -268,7 +354,18 @@ class AlbumFolders(
                     modified = o["modified"]?.jsonPrimitive?.longOrNull ?: 0,
                 )
             }
-            return AlbumFolders(out, notes)
+            val marks = sortedMapOf<String, CullMark>()
+            for ((id, e) in runCatching { root["cull"]?.jsonObject }.getOrNull().orEmpty()) {
+                val o = runCatching { e.jsonObject }.getOrNull() ?: continue
+                marks[id] = CullMark(
+                    item = id,
+                    flag = CullFlag.of(o["f"]?.jsonPrimitive?.contentOrNull),
+                    rating = (o["r"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, 5),
+                    keep = o["k"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    modified = o["m"]?.jsonPrimitive?.longOrNull ?: 0,
+                )
+            }
+            return AlbumFolders(out, notes, marks, root.filterKeys { it !in KNOWN }.toSortedMap())
         }
     }
 }
