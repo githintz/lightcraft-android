@@ -167,6 +167,19 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-18 — "Can't show … No such file" when opening a library photo (Claude, next CI build)
+- What and why: opening a library photo showed "Can't show _DSC0964.NEF: …/Shutterkeep/drive.…/_DSC0964.NEF:
+  No such file". The photo opened "from its preview", but the engine had no preview for it, so it read the
+  missing original. Two causes: a larger preview made earlier (`.large` mark) was trusted without checking
+  the engine still had it; and a photo recorded as downloaded whose original had gone from the phone.
+  Now: Rust `has_smart_preview(id)`; `CloudLibrary.quickProxy` checks it and falls back to the grid
+  preview (dropping the stale mark); `CloudLibrary.originalLost` marks a missing original as not
+  downloaded, so the photo opens from its preview and downloads again.
+- Files: `apps/lightcraft-android/src/lib.rs`, `src/tests.rs`, `shutterkeep/CloudLibrary.kt`,
+  `ui/AppViewModel.kt`.
+- Tests: `cargo test --lib cloud` (2 pass, new assertions); app unit tests pass.
+- Not yet checked (needs phone): opening the photo that failed.
+
 ### 2026-12-18 — Crashes and lag with a large library fixed (Claude, CI dev-29)
 - What and why: the owner's 84,000-photo library made LightCraft lag and then crash when "Send now"
   was tapped during the library refresh, and again on reopening. Cause: three separate `DriveSync`s

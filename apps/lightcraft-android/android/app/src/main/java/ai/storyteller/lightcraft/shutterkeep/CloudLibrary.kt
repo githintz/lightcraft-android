@@ -143,6 +143,22 @@ object CloudLibrary {
     /** Photo [photo] is a library photo whose original isn't on the phone. */
     fun cloudOnly(context: Context, photo: Long): Boolean = records(context).forPhoto(photo)?.local == false
 
+    /**
+     * Photo [photo] was downloaded before but its original is no longer in LightCraft's library
+     * folder: it is a library photo without its original again, so it opens from its preview and
+     * downloads afresh. True when that was the case.
+     */
+    fun originalLost(context: Context, libraryDir: File?, photo: Long): Boolean {
+        val dir = libraryDir ?: return false
+        val records = records(context.applicationContext)
+        val r = records.forPhoto(photo)?.takeIf { it.local && !it.removed } ?: return false
+        if (originalFile(dir, r.entry, r.name).isFile) return false
+        records.put(listOf(r.copy(local = false)))
+        largeMark(context.applicationContext, r.entry).delete()
+        counts(context.applicationContext)
+        return true
+    }
+
     private fun previewDir(context: Context) = File(Shutterkeep.dir(context), "previews")
 
     private fun key(entry: String) = MessageDigest.getInstance("SHA-256").digest(entry.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
@@ -582,7 +598,11 @@ object CloudLibrary {
     suspend fun quickProxy(context: Context, engine: Engine, photo: Long): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
-        if (largeMark(app, r.entry).isFile) return@withContext true
+        // a larger preview made earlier: only if the engine still has it (else the missing original is read)
+        if (largeMark(app, r.entry).isFile) {
+            if (engine.command { hasSmartPreview(photo.toULong()) }) return@withContext true
+            largeMark(app, r.entry).delete()
+        }
         val f = previewFile(app, r.entry).takeIf { it.isFile } ?: return@withContext false
         // (kept upright when it was fetched)
         engine.command { cloudPreview(photo.toULong(), f.readBytes(), 1u) }

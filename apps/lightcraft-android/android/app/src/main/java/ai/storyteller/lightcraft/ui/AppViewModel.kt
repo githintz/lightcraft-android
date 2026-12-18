@@ -2095,7 +2095,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
         val e = engine ?: return
         // a photo from Shutterkeep opens at once from its preview; its original downloads meanwhile
-        if (device == null && CloudLibrary.cloudOnly(getApplication(), p.id.toLong())) {
+        // (also one downloaded before whose original has gone from the phone since)
+        if (device == null && (CloudLibrary.cloudOnly(getApplication(), p.id.toLong()) ||
+                CloudLibrary.originalLost(getApplication(), e.libraryDir, p.id.toLong()))) {
             val app = getApplication<Application>()
             viewModelScope.launch {
                 val ok = runCatching { CloudLibrary.quickProxy(app, e, p.id.toLong()) }

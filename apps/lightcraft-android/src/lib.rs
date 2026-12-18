@@ -1051,6 +1051,16 @@ impl MobileSession {
         Ok(())
     }
 
+    /// Photo `id` has a smart preview the engine can render from (a library photo whose original
+    /// isn't on the phone: without one, opening it would try to read the missing original).
+    pub fn has_smart_preview(&self, id: u64) -> bool {
+        let s = self.lock();
+        match (&s.media.smart_dir, s.catalog.photo(PhotoId(id))) {
+            (Some(dir), Some(p)) => lightcraft_engine::smart::is_valid(&lightcraft_engine::smart::file_path(dir, p)),
+            _ => false,
+        }
+    }
+
     /// Photo `id`'s original has been downloaded to its place: the engine reads it (its own size,
     /// camera, lens and white balance replace what was known from its preview), and a photo still
     /// untouched gets the settings an import of this file would have given it. A white balance set

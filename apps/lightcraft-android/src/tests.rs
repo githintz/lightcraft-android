@@ -721,7 +721,9 @@ fn a_cloud_photo_is_edited_from_its_preview_until_its_original_arrives() {
         }])
         .unwrap()[0];
     assert!(s.render_thumbnail(id, 64).is_err(), "nothing to render yet");
+    assert!(!s.has_smart_preview(id), "no preview yet");
     s.cloud_preview(id, preview.bytes.clone(), 1).unwrap();
+    assert!(s.has_smart_preview(id), "its preview is there to render from");
     let proxy = {
         let g = s.lock();
         let p = g.catalog.photo(PhotoId(id)).unwrap().clone();
