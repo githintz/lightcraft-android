@@ -178,6 +178,9 @@ Newest first. **Every agent appends an entry here for each change, in the same c
   folders are deleted. Lag: the photo list (`photos()` + `libraryOverview()` on 84k photos) was
   rebuilt after every batch; now at most every 3 s (`conflate` + `LIBRARY_REFRESH_GAP_MS`).
   `android:largeHeap="true"` as a margin.
+- Follow-up (CI's emulator test caught it): with the library kept open, a save after an unlink was
+  still sent. `CloudLibrary.withLibrary` now reads the link file again before writing
+  (`Shutterkeep.linkStillHolds`: unlinked → stop and drop the open library; changed → open again).
 - Files: `shutterkeep/CloudLibrary.kt`, `SaveWorker.kt`, `EditWorker.kt`, `ui/AppViewModel.kt`,
   `AndroidManifest.xml`.
 - Tests: app unit tests pass.

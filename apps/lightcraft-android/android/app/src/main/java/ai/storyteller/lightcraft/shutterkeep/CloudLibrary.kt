@@ -204,7 +204,15 @@ object CloudLibrary {
      */
     suspend fun <T> withLibrary(context: Context, block: suspend (DriveSync) -> T): T {
         val app = context.applicationContext
-        val sync = library(app, fresh = false)
+        var sync = library(app, fresh = false)
+        // before anything is written, the link file is read again: an unlink stops it, a changed library is followed
+        val holds = try {
+            Shutterkeep.linkStillHolds(app, sync)
+        } catch (e: Shutterkeep.Unlinked) {
+            open = null // unlinked: the library's index leaves memory
+            throw e
+        }
+        if (!holds) sync = library(app, fresh = false)
         return writing.withLock {
             pull(app, sync, report = false)
             block(sync)

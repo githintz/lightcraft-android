@@ -270,6 +270,32 @@ object Shutterkeep {
      * Shutterkeep changed is followed, an unlinked LightCraft throws [Unlinked]. [stateDir] keeps
      * the drive's state between runs (null: in memory, for reading only).
      */
+    /**
+     * Read the link file again for the library [sync] already open: throws [Unlinked] when
+     * Shutterkeep unlinked LightCraft; false when Shutterkeep changed the library (the new link is
+     * kept: open the library again); true when nothing changed.
+     */
+    internal fun linkStillHolds(context: Context, sync: DriveSync): Boolean {
+        val app = context.applicationContext
+        val (_, code) = openVault(app)
+        val mine = currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
+        val accounts = sync.fleet.accounts.toMutableList()
+        if (accounts.none { it.id == code.account.id }) {
+            runCatching { providers(code.account) }.getOrNull()?.let { accounts += Account(code.account.id, it) }
+        }
+        return when (val r = LinkedLibrary.refresh(accounts, code, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
+            is LinkedLibrary.Refresh.Same -> true
+            is LinkedLibrary.Refresh.Unlinked -> {
+                forgetLink(app)
+                throw Unlinked()
+            }
+            is LinkedLibrary.Refresh.Newer -> {
+                replaceLink(app, r.bytes)
+                false
+            }
+        }
+    }
+
     internal fun openLibrary(
         context: Context,
         stateDir: File?,
