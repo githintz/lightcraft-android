@@ -126,6 +126,9 @@ object CloudLibrary {
 
     /** The drive as last opened, with the link file it was opened with. */
     @Volatile private var open: Pair<ByteArray, DriveSync>? = null
+    @Volatile private var openedAt = 0L
+    /** Taken while the open drive reads the newest index or something is written to it. */
+    private val writing = Mutex()
 
     @Volatile private var recordsInstance: CloudRecords? = null
 
@@ -158,17 +161,65 @@ object CloudLibrary {
         status.update { it.copy(photos = all.size, onPhone = all.count { r -> r.local }) }
     }
 
-    /** The library's drive: opened again (link file read, index pulled) when [fresh] or the link changed. */
+    /**
+     * The library's drive, ONE for the whole app (the refresh, saves and edits share it): a large
+     * library's index takes a lot of memory, and a second copy of it ran the phone out of memory.
+     * [fresh]: brought up to date (only the changed parts of the index are read); opened again
+     * (link file read) when the link changed or every few hours.
+     */
     private suspend fun library(context: Context, fresh: Boolean): DriveSync = opening.withLock {
-        val link = Shutterkeep.currentLink(context) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
-        open?.let { (bytes, sync) -> if (!fresh && bytes.contentEquals(link)) return sync }
-        // the index is kept on the phone: after the first time only what changed is read
-        val sync = Shutterkeep.openLibrary(context, Shutterkeep.libraryStateDir(context)) { what, done, total ->
-            if (fresh) step(context, what, done, total)
+        val app = context.applicationContext
+        val link = Shutterkeep.currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
+        open?.let { (bytes, sync) ->
+            if (bytes.contentEquals(link) && System.currentTimeMillis() - openedAt < REOPEN_MS) {
+                if (fresh) writing.withLock { pull(app, sync, report = true) }
+                return sync
+            }
         }
-        open = (Shutterkeep.currentLink(context) ?: link) to sync
+        // the one open now goes first, so two indexes are never in memory together
+        open = null
+        forgetOldState(app)
+        // the index is kept on the phone: after the first time only what changed is read
+        val sync = Shutterkeep.openLibrary(app, Shutterkeep.libraryStateDir(app)) { what, done, total ->
+            if (fresh) step(app, what, done, total)
+        }
+        open = (Shutterkeep.currentLink(app) ?: link) to sync
+        openedAt = System.currentTimeMillis()
         sync
     }
+
+    private fun pull(context: Context, sync: DriveSync, report: Boolean) {
+        if (report) step(context, "Reading the library's index", 0, 0)
+        sync.fleet.onManifestParts = if (report) { done, total -> step(context, "Reading the library's index", done, total) } else null
+        try {
+            sync.pull()
+        } finally {
+            sync.fleet.onManifestParts = null
+        }
+    }
+
+    /**
+     * Run [block] with the app's one open library, brought up to date first, one at a time (saves
+     * and edits sent from the background use this, not a drive of their own).
+     */
+    suspend fun <T> withLibrary(context: Context, block: suspend (DriveSync) -> T): T {
+        val app = context.applicationContext
+        val sync = library(app, fresh = false)
+        return writing.withLock {
+            pull(app, sync, report = false)
+            block(sync)
+        }
+    }
+
+    /** Older versions kept a copy of the index for saves and one for edits: no longer used. */
+    private fun forgetOldState(context: Context) {
+        for (dir in listOf(Shutterkeep.stateDir(context), Shutterkeep.editsStateDir(context))) {
+            if (dir.exists()) runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    /** After this long the drive is opened again, so the link file (an unlink, a changed library) is read. */
+    private const val REOPEN_MS = 3L * 60 * 60 * 1000
 
     /**
      * Bring LightCraft's library up to date with Shutterkeep's: add the new photos, take out the

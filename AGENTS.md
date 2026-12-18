@@ -167,6 +167,22 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-18 — Crashes and lag with a large library fixed (Claude, CI dev-29)
+- What and why: the owner's 84,000-photo library made LightCraft lag and then crash when "Send now"
+  was tapped during the library refresh, and again on reopening. Cause: three separate `DriveSync`s
+  (refresh, `SaveWorker`, `EditWorker`), each with its own state folder and its own full copy of the
+  index in memory: a second copy ran the phone out of memory. Now there is ONE open library for the
+  app (`CloudLibrary.library`, shared via `CloudLibrary.withLibrary`, one writer at a time, pulled
+  first); a refresh only pulls the changed parts; it is opened again (link file re-read) only when
+  the link changes or every 3 h, and the old one is dropped first. The old `state` and `edits-state`
+  folders are deleted. Lag: the photo list (`photos()` + `libraryOverview()` on 84k photos) was
+  rebuilt after every batch; now at most every 3 s (`conflate` + `LIBRARY_REFRESH_GAP_MS`).
+  `android:largeHeap="true"` as a margin.
+- Files: `shutterkeep/CloudLibrary.kt`, `SaveWorker.kt`, `EditWorker.kt`, `ui/AppViewModel.kt`,
+  `AndroidManifest.xml`.
+- Tests: app unit tests pass.
+- Not yet checked (needs phone): Shutterkeep ROADMAP 0zg.
+
 ### 2026-12-18 — Save to Shutterkeep puts a library photo's export in its album's `Edited` folder (Claude, CI dev-28)
 - What and why: the owner wants LightCraft's edited pictures to show in Shutterkeep's Edited tab.
   `Outbox` remembers the library photo of each export (a `<name>.for` file beside it);

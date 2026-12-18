@@ -42,7 +42,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // long uploads run as a foreground service; when Android won't allow one now, carry on anyway
         runCatching { setForeground(getForegroundInfo()) }.onFailure { Log.w(TAG, "no foreground: $it") }
         try {
-            run(outbox)
+            CloudLibrary.withLibrary(app) { sync -> run(sync, outbox) }
             Result.success()
         } catch (e: CloudException.Transient) {
             Log.w(TAG, "will retry", e)
@@ -71,8 +71,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.failure()
     }
 
-    private fun run(outbox: Outbox) {
-        val sync = Shutterkeep.openLibrary(app, Shutterkeep.stateDir(app))
+    private fun run(sync: com.githin.nikontransfer.cloud.DriveSync, outbox: Outbox) {
         if (!sync.writable) throw CloudException.NeedsUpdate("A newer Shutterkeep changed the library: update LightCraft to save to it.")
         val queue = outbox.pending()
         var saved = 0

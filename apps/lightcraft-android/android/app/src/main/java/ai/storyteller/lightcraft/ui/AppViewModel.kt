@@ -71,6 +71,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ai.storyteller.lightcraft.shutterkeep.ImportWorker
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.conflate
 
 /** A snackbar message, with an optional action. */
 class UiMessage(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null)
@@ -735,11 +736,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // the refresh's changes shown as they come, while this screen lives
         if (libraryWatch?.isActive != true) {
             libraryWatch = viewModelScope.launch {
-                CloudLibrary.changes().drop(1).collect {
+                // a large library changes often while it is read in: the photo list (84,000 photos)
+                // is rebuilt at most every few seconds, not on every batch, so the app stays smooth
+                CloudLibrary.changes().drop(1).conflate().collect {
                     withContext(Dispatchers.Main) {
                         previewVersion++
                         refreshPhotos()
                     }
+                    delay(LIBRARY_REFRESH_GAP_MS)
                 }
             }
         }
@@ -3849,6 +3853,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Long edge the grid asks for (the engine caches thumbnails at 128, 256, 384 and 512 px). */
         const val THUMB_EDGE = 384
+
+        /** Least time between rebuilds of the photo list while the Shutterkeep library is read in. */
+        const val LIBRARY_REFRESH_GAP_MS = 3_000L
 
         /** The grid's photo sizes, against the middle one, as the reference's pinch steps (0.15, 0.22, 0.30, 0.45, 0.90 of its scale). */
         val GRID_SIZES = listOf(0.5f, 0.733f, 1f, 1.5f, 3f)
