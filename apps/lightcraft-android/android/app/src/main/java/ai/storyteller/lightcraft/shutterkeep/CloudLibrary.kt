@@ -144,19 +144,30 @@ object CloudLibrary {
     fun cloudOnly(context: Context, photo: Long): Boolean = records(context).forPhoto(photo)?.local == false
 
     /**
-     * Photo [photo] was downloaded before but its original is no longer in LightCraft's library
-     * folder: it is a library photo without its original again, so it opens from its preview and
-     * downloads afresh. True when that was the case.
+     * Photo [photo] lives in LightCraft's Shutterkeep folder but its original isn't on the phone and
+     * LightCraft no longer follows it as a library photo (it was downloaded and has gone since, or
+     * its record was dropped, e.g. deleted and then brought back with Undo): it becomes a library
+     * photo without its original again, so it opens from its preview and downloads afresh. True
+     * when that was the case.
      */
-    fun originalLost(context: Context, libraryDir: File?, photo: Long): Boolean {
-        val dir = libraryDir ?: return false
-        val records = records(context.applicationContext)
-        val r = records.forPhoto(photo)?.takeIf { it.local && !it.removed } ?: return false
-        if (originalFile(dir, r.entry, r.name).isFile) return false
-        records.put(listOf(r.copy(local = false)))
-        largeMark(context.applicationContext, r.entry).delete()
-        counts(context.applicationContext)
-        return true
+    suspend fun originalLost(context: Context, engine: Engine, photo: Long): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val dir = engine.libraryDir ?: return@withContext false
+        val path = engine.command { photoPath(photo.toULong()) } ?: return@withContext false
+        val file = File(path)
+        val folder = file.parentFile ?: return@withContext false
+        if (folder.parentFile?.canonicalPath != File(dir, "Shutterkeep").canonicalPath || file.isFile) return@withContext false
+        val entry = folder.name
+        val records = records(app)
+        val known = records.all()[entry]
+        if (known != null && known.photo == photo && !known.removed && !known.local) return@withContext false
+        val content = known?.content ?: runCatching {
+            library(app, fresh = false).manifest.get(entry)?.content?.hex
+        }.getOrNull() ?: return@withContext false
+        records.put(listOf(CloudRecord(entry, photo, content, known?.name ?: file.name)))
+        largeMark(app, entry).delete()
+        counts(app)
+        true
     }
 
     private fun previewDir(context: Context) = File(Shutterkeep.dir(context), "previews")
@@ -310,7 +321,7 @@ object CloudLibrary {
                 plan.forget.forEach {
                     previewFile(app, it.entry).delete()
                     largeMark(app, it.entry).delete()
-                    File(File(libraryDir, "Shutterkeep"), it.entry).deleteRecursively()
+                    // (its original stays: an Undo can bring the photo back, and it is followed again then)
                 }
             }
             if (plan.drop.isNotEmpty() || plan.forget.isNotEmpty() || plan.detach.isNotEmpty()) {

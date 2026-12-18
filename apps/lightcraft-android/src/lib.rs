@@ -1051,6 +1051,14 @@ impl MobileSession {
         Ok(())
     }
 
+    /// Where photo `id`'s original file is (None for a demo scene or an unknown photo).
+    pub fn photo_path(&self, id: u64) -> Option<String> {
+        match &self.lock().catalog.photo(PhotoId(id))?.source {
+            lightcraft_engine::catalog::Source::File { path } => Some(path.clone()),
+            _ => None,
+        }
+    }
+
     /// Photo `id` has a smart preview the engine can render from (a library photo whose original
     /// isn't on the phone: without one, opening it would try to read the missing original).
     pub fn has_smart_preview(&self, id: u64) -> bool {

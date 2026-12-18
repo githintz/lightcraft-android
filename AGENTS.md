@@ -167,7 +167,17 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-18 — "Can't show … No such file" when opening a library photo (Claude, next CI build)
+### 2026-12-18 — Library photo LightCraft stopped following: relinked and downloaded again (Claude, CI dev-32)
+- What and why: dev-31 didn't fix the owner's photo. A photo in `Shutterkeep/<entry>/` whose record was
+  dropped (`removed`, e.g. deleted then restored with Undo) or lost isn't treated as a library photo, so
+  opening it read the missing original. `CloudLibrary.originalLost(context, engine, photo)` (new Rust
+  `photo_path(id)`) relinks it from its folder name: the record comes back (content from the old record
+  or the index), not downloaded, and it opens from its preview and downloads. A forgotten record no longer
+  deletes the original's folder (an Undo can bring the photo back).
+- Files: `src/lib.rs`, `shutterkeep/CloudLibrary.kt`, `ui/AppViewModel.kt`.
+- Tests: app unit tests pass. Not yet checked (needs phone): opening _DSC0964.NEF.
+
+### 2026-12-18 — "Can't show … No such file" when opening a library photo (Claude, CI dev-31)
 - What and why: opening a library photo showed "Can't show _DSC0964.NEF: …/Shutterkeep/drive.…/_DSC0964.NEF:
   No such file". The photo opened "from its preview", but the engine had no preview for it, so it read the
   missing original. Two causes: a larger preview made earlier (`.large` mark) was trusted without checking

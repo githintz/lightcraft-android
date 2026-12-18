@@ -2095,11 +2095,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
         val e = engine ?: return
         // a photo from Shutterkeep opens at once from its preview; its original downloads meanwhile
-        // (also one downloaded before whose original has gone from the phone since)
-        if (device == null && (CloudLibrary.cloudOnly(getApplication(), p.id.toLong()) ||
-                CloudLibrary.originalLost(getApplication(), e.libraryDir, p.id.toLong()))) {
+        // (also one whose original has gone from the phone since, or that LightCraft stopped following)
+        if (device == null) {
             val app = getApplication<Application>()
             viewModelScope.launch {
+                val cloud = CloudLibrary.cloudOnly(app, p.id.toLong()) ||
+                    runCatching { CloudLibrary.originalLost(app, e, p.id.toLong()) }
+                        .onFailure { Log.w(TAG, "checking ${p.fileName}'s original", it) }.getOrDefault(false)
+                if (!cloud) {
+                    openEditorNow(e, p, null, cloud = false)
+                    return@launch
+                }
                 val ok = runCatching { CloudLibrary.quickProxy(app, e, p.id.toLong()) }
                     .onFailure { Log.w(TAG, "no preview to edit ${p.fileName} from", it) }
                     .getOrDefault(false)
