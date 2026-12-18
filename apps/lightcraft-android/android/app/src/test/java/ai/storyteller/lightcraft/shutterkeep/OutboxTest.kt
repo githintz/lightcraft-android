@@ -77,4 +77,19 @@ class OutboxTest {
         assertEquals(0, box.count())
         assertTrue(box.pending().isEmpty())
     }
+
+    @Test
+    fun aSaveForALibraryPhotoRemembersThePhotoUntilItIsSent() {
+        val box = Outbox(File(temp.root, "outbox"))
+        box.add("DSC_0042.jpg", byteArrayOf(1), day, forEntry = "drive.0123456789abcdef")
+        box.add("IMG_3.jpg", byteArrayOf(2), day)
+        val waiting = box.pending().associateBy { it.name }
+        assertEquals(2, waiting.size)
+        assertEquals("drive.0123456789abcdef", waiting.getValue("DSC_0042.jpg").forEntry)
+        assertEquals(null, waiting.getValue("IMG_3.jpg").forEntry)
+        // a second export of the same photo waits beside the first, both for that photo
+        assertEquals("DSC_0042 (2).jpg", box.add("DSC_0042.jpg", byteArrayOf(3), day, forEntry = "drive.0123456789abcdef").name)
+        box.pending().forEach(box::remove)
+        assertFalse(File(temp.root, "outbox").exists() && File(temp.root, "outbox").walk().any { it.isFile })
+    }
 }

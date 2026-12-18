@@ -3818,8 +3818,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Render the photo at the last export's settings (as Share to… does) and save it to the library
-     * Shutterkeep manages: kept on the phone until it's sent, in the background, into
-     * LightCraft/<year>/<day> there.
+     * Shutterkeep manages: kept on the phone until it's sent, in the background, into the
+     * `Edited` folder of the photo's album when it is a library photo, else LightCraft/<year>/<day>.
      */
     fun saveToShutterkeep() {
         val ed = editor ?: return
@@ -3833,13 +3833,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 awaitOriginal(e, ed)
                 withContext(Dispatchers.IO) {
                     val file = e.session.export(ed.photoId, options)
-                    Shutterkeep.save(getApplication(), file.fileName, file.bytes)
-                    file
+                    // a library photo's export goes into its album's Edited folder
+                    val entry = CloudLibrary.records(getApplication()).forPhoto(ed.photoId.toLong())?.entry
+                    Shutterkeep.save(getApplication(), file.fileName, file.bytes, forEntry = entry)
+                    file to (entry != null)
                 }
             }
             ed.exporting = false
             result
-                .onSuccess { file -> say("Saving ${file.fileName} to Shutterkeep") }
+                .onSuccess { (file, edited) -> say(if (edited) "Saving ${file.fileName} to the album's Edited folder in Shutterkeep" else "Saving ${file.fileName} to Shutterkeep") }
                 .onFailure { say("Couldn't save to Shutterkeep: ${it.message}") }
         }
     }

@@ -167,6 +167,19 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-18 — Save to Shutterkeep puts a library photo's export in its album's `Edited` folder (Claude, CI dev-28)
+- What and why: the owner wants LightCraft's edited pictures to show in Shutterkeep's Edited tab.
+  `Outbox` remembers the library photo of each export (a `<name>.for` file beside it);
+  `SaveWorker` sends those with the shared library's `DriveSync.uploadEdited` (the photo's album ›
+  `Edited`, earlier versions kept as `name (1).jpg`; archive photos read in place stored encrypted so
+  the archive on OpenDrive is untouched). If the photo has left the library it goes to
+  `LightCraft/<year>/<day>` as before, like exports of phone photos. `AppViewModel.saveToShutterkeep`
+  passes the photo's entry from `CloudLibrary.records`.
+- Files: `shutterkeep/Outbox.kt` (+ `OutboxTest`), `SaveWorker.kt`, `Shutterkeep.kt`,
+  `ui/AppViewModel.kt`; shared library synced at ddbf714 (`uploadEdited`, `EditedSaveTest`).
+- Tests: lightcraft-cloud and app unit tests pass.
+- Not yet checked (needs phone): Shutterkeep ROADMAP 0zf.
+
 ### 2026-12-17 — Library refresh keeps going with the screen locked (Claude, CI dev-27)
 - What and why: the owner's import stopped whenever the screen locked and resumed slowly: the
   refresh ran in the screen's ViewModel scope, which Android throttles once the app is in the

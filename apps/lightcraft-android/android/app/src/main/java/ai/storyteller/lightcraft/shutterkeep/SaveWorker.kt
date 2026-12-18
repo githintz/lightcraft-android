@@ -91,9 +91,17 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (isStopped) break
             if (!item.file.isFile) continue
             val label = "${index + 1} of ${queue.size}: ${item.name}"
-            val result = sync.upload(PhotoFile(item.name, FileSource(item.file), item.day), Shutterkeep.options) { phase, done, total ->
-                progress("$phase $label", done, total)
-            }
+            val photo = PhotoFile(item.name, FileSource(item.file), item.day)
+            val onProgress = { phase: String, done: Long, total: Long -> progress("$phase $label", done, total) }
+            // an edited version of a library photo goes beside it, into its album's Edited folder;
+            // when that photo has gone from the library, into LightCraft's own folders as before
+            val result = item.forEntry?.let { entry ->
+                try {
+                    sync.uploadEdited(entry, photo, Shutterkeep.options, onProgress)
+                } catch (e: CloudException.NotFound) {
+                    null
+                }
+            } ?: sync.upload(photo, Shutterkeep.options, onProgress = onProgress)
             if (result is UploadResult.AlreadyThere) already++ else saved++
             sent += item
             if (sent.size >= SAVE_EVERY_FILES || System.currentTimeMillis() - lastSave > SAVE_EVERY_MS) checkpoint()

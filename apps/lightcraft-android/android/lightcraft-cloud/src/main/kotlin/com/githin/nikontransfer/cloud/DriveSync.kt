@@ -575,6 +575,44 @@ class DriveSync private constructor(
     }
 
     /**
+     * Save [file], an edited version of the library photo [photoId] (an export), into the `Edited`
+     * folder of the photo's album, made when missing: Shutterkeep shows it in the album's Edited
+     * tab. A name already used there gets " (1)" and so on, so earlier versions are kept. A photo
+     * read in place from a drive (an archive folder) gets an encrypted copy, so the archive's own
+     * folders on that drive are never written to. Fails with [CloudException.NotFound] when the
+     * photo is no longer in the library.
+     */
+    fun uploadEdited(
+        photoId: String,
+        file: PhotoFile,
+        options: UploadOptions,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): UploadResult {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
+        val (parent, name, inPlace) = synchronized(edits) {
+            val photo = manifest.get(photoId)?.takeIf { it.kind == EntryKind.FILE && !it.trashed && !inBin(photoId) }
+                ?: throw CloudException.NotFound("that photo is no longer in the library")
+            val album = manifest.effectiveParent(photoId)
+            val parent = if (album == null) folderFor(options, file.captured) else editedFolder(album)
+            val clean = cleanName(file.name) ?: "edited.jpg"
+            // the same picture saved again is the same file: keep its name so it's found as already there
+            val same = manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.content == content && it.replicas.isNotEmpty() }
+            val taken = manifest.children(parent).filter { !it.trashed && it.id != same?.id }.map { it.name }
+            // read in place: by the library's folder list, or by its copy being a drive file the library didn't write
+            val inPlace = fleet.inPlace(photo) || photo.replicas.values.any { PlainKey.isPlain(it) && !PlainKey.isChecked(it) }
+            Triple(parent, same?.name ?: uniqueName(clean, taken), inPlace)
+        }
+        return store(file.copy(name = name), parent, options.level, options.copies, content, onProgress, encrypt = if (inPlace) true else null)
+    }
+
+    /** The `Edited` folder in [album] (any letter case, one read in place too), made when missing. */
+    private fun editedFolder(album: String): String =
+        manifest.children(album).firstOrNull { it.kind == EntryKind.FOLDER && !it.trashed && it.name.equals(EDITED, ignoreCase = true) }?.id
+            ?: folder(album, EDITED)
+
+    /**
      * The drive file [id], decrypted into [target] (replaced) and checked against its content id,
      * from whichever account holding it answers. [onProgress] gets (bytes written, size).
      */
@@ -1450,6 +1488,9 @@ class DriveSync private constructor(
             if (plain in existing) return plain
             return existing.filter { it.startsWith("$plain ") && it.length > plain.length + 1 }.singleOrNull() ?: plain
         }
+
+        /** The folder inside an album that holds its edited versions. */
+        const val EDITED = "Edited"
 
         private fun isDriveFolder(e: Entry) = e.id.startsWith(PREFIX) && e.kind == EntryKind.FOLDER && !e.trashed
 

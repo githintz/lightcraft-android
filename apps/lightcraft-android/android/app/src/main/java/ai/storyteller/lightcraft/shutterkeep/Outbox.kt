@@ -11,25 +11,29 @@ import java.time.LocalDate
  * once the library holds it. Plain files, no Android: unit tested.
  */
 class Outbox(private val dir: File) {
-    data class Item(val file: File, val day: LocalDate?) {
+    /** [forEntry]: the library photo it is an edited version of (it goes into that album's `Edited` folder). */
+    data class Item(val file: File, val day: LocalDate?, val forEntry: String? = null) {
         val name: String get() = file.name
         val size: Long get() = file.length()
     }
 
     /** Keep [bytes] as [name] for [day]; the name gets " (2)" and so on when one is waiting already. */
     @Synchronized
-    fun add(name: String, bytes: ByteArray, day: LocalDate): Item {
+    fun add(name: String, bytes: ByteArray, day: LocalDate, forEntry: String? = null): Item {
         val folder = File(dir, day.toString()).apply { mkdirs() }
         val target = unique(folder, safe(name))
         val part = File(folder, target.name + PART)
         try {
             part.writeBytes(bytes)
+            // the photo it belongs to is written first, so a kept file always knows where it goes
+            if (forEntry != null) File(folder, target.name + FOR).writeText(forEntry)
             if (!part.renameTo(target)) throw IOException("couldn't keep ${target.name}")
         } catch (e: IOException) {
             part.delete()
+            File(folder, target.name + FOR).delete()
             throw e
         }
-        return Item(target, day)
+        return Item(target, day, forEntry)
     }
 
     /** What's waiting, oldest first. */
@@ -37,7 +41,9 @@ class Outbox(private val dir: File) {
     fun pending(): List<Item> =
         dir.listFiles().orEmpty().filter { it.isDirectory }.flatMap { folder ->
             val day = runCatching { LocalDate.parse(folder.name) }.getOrNull()
-            folder.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(PART) }.map { Item(it, day) }
+            folder.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(PART) && !it.name.endsWith(FOR) }.map { f ->
+                Item(f, day, File(folder, f.name + FOR).takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null })
+            }
         }.sortedWith(compareBy({ it.file.lastModified() }, { it.day }, { it.name }))
 
     @Synchronized
@@ -47,6 +53,7 @@ class Outbox(private val dir: File) {
     @Synchronized
     fun remove(item: Item) {
         item.file.delete()
+        File(item.file.path + FOR).delete()
         item.file.parentFile?.takeIf { it.listFiles().isNullOrEmpty() }?.delete()
     }
 
@@ -61,7 +68,7 @@ class Outbox(private val dir: File) {
         val ext = name.substring(dot)
         var file = File(folder, name)
         var n = 2
-        while (file.exists() || File(folder, file.name + PART).exists()) {
+        while (file.exists() || File(folder, file.name + PART).exists() || File(folder, file.name + FOR).exists()) {
             file = File(folder, "$stem ($n)$ext")
             n++
         }
@@ -70,6 +77,7 @@ class Outbox(private val dir: File) {
 
     companion object {
         private const val PART = ".part"
+        private const val FOR = ".for"
 
         /** A file name that is one name (no folders) and not empty. */
         fun safe(name: String): String =
