@@ -367,6 +367,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var photos by mutableStateOf<List<PhotoInfo>>(emptyList())
         private set
+
+    /** The photo list has been read from the library at least once (until then the grid says it is opening). */
+    var photosLoaded by mutableStateOf(false)
+        private set
     var importing by mutableStateOf(false)
         private set
     var editor by mutableStateOf<EditorState?>(null)
@@ -638,7 +642,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     refreshPhotos()
                     if (Shutterkeep.linked(getApplication())) {
                         LibraryWorker.schedule(getApplication())
-                        refreshShutterkeep(force = true)
+                        // a moment after the grid shows, so opening and scrolling come first
+                        launch {
+                            delay(START_REFRESH_AFTER_MS)
+                            refreshShutterkeep(force = true)
+                        }
                     }
                     runCatching { e.command { presets() to profiles() } }.onSuccess { (pr, pf) ->
                         presets = pr
@@ -672,7 +680,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshPhotos() {
         val e = engine ?: return
-        runCatching { e.command { photos() to libraryOverview() } }.onSuccess { (p, o) ->
+        runCatching { e.command { photos() to libraryOverview() } }.also { photosLoaded = true }.onSuccess { (p, o) ->
             photos = p
             overview = o
             // photos that left the view leave the selection
@@ -697,10 +705,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun thumbnail(photo: PhotoInfo): ImageBitmap? {
         val e = engine ?: return null
         return thumbnails.load(thumbnailKey(photo)) {
+            val render = { runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull() }
             withContext(e.thumbnails) {
-                val render = { runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull() }
                 // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
                 if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render()
+            } ?: run {
+                // a Shutterkeep photo with no picture yet (kept only on OpenDrive): fetched now its tile
+                // is on screen (after a moment, so a fast scroll past doesn't fetch every tile)
+                delay(ASK_PICTURE_AFTER_MS)
+                if (!CloudLibrary.pictureNow(getApplication(), photo.id.toLong())) return@run null
+                withContext(e.thumbnails) { cloudPreview(photo) }
             }
         }
     }
@@ -2094,30 +2108,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
         val e = engine ?: return
-        // a photo from Shutterkeep opens at once from its preview; its original downloads meanwhile
-        // (also one whose original has gone from the phone since, or that LightCraft stopped following)
-        if (device == null) {
-            val app = getApplication<Application>()
-            viewModelScope.launch {
-                val cloud = CloudLibrary.cloudOnly(app, p.id.toLong()) ||
-                    runCatching { CloudLibrary.originalLost(app, e, p.id.toLong()) }
-                        .onFailure { Log.w(TAG, "checking ${p.fileName}'s original", it) }.getOrDefault(false)
-                if (!cloud) {
-                    openEditorNow(e, p, null, cloud = false)
-                    return@launch
-                }
-                val ok = runCatching { CloudLibrary.quickProxy(app, e, p.id.toLong()) }
-                    .onFailure { Log.w(TAG, "no preview to edit ${p.fileName} from", it) }
-                    .getOrDefault(false)
-                // no preview at all: only the original will do
-                if (!ok) downloadThen(e, p) { openEditor(it) } else openEditorNow(e, photoInfo(p.id) ?: p, null, cloud = true)
-            }
+        if (device != null) {
+            openEditorNow(e, p, device, prepare = null)
             return
         }
-        openEditorNow(e, p, device, cloud = false)
+        // the editor opens at once on the grid's picture; a photo from Shutterkeep (also one whose
+        // original has gone from the phone since, or that LightCraft stopped following) gets its
+        // preview ready meanwhile, and its original downloads while it is edited
+        val app = getApplication<Application>()
+        openEditorNow(e, p, null) {
+            withContext(Dispatchers.IO) { prepareOpening(app, e, p) }
+        }
     }
 
-    private fun openEditorNow(e: Engine, p: PhotoInfo, device: DeviceOrigin?, cloud: Boolean) {
+    private suspend fun prepareOpening(app: Application, e: Engine, p: PhotoInfo): Opening {
+        val cloud = CloudLibrary.cloudOnly(app, p.id.toLong()) ||
+            runCatching { CloudLibrary.originalLost(app, e, p.id.toLong()) }
+                .onFailure { Log.w(TAG, "checking ${p.fileName}'s original", it) }.getOrDefault(false)
+        return when {
+            !cloud -> Opening.LOCAL
+            runCatching {
+                // no grid picture yet (kept only on OpenDrive): fetched now, a few small reads
+                CloudLibrary.pictureNow(app, p.id.toLong())
+                CloudLibrary.quickProxy(app, e, p.id.toLong())
+            }
+                .onFailure { Log.w(TAG, "no preview to edit ${p.fileName} from", it) }
+                .getOrDefault(false) -> Opening.CLOUD
+            // no preview at all: only the original will do
+            else -> Opening.DOWNLOAD
+        }
+    }
+
+    /** How a photo opens: from its original on the phone, from its Shutterkeep preview, or only once its original is here. */
+    private enum class Opening { LOCAL, CLOUD, DOWNLOAD }
+
+    private fun openEditorNow(e: Engine, p: PhotoInfo, device: DeviceOrigin?, prepare: (suspend () -> Opening)?) {
         val ed = EditorState(p.id, p, device)
         // stepping from photo to photo: same view, same tool and section
         editor?.let {
@@ -2134,7 +2159,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ed.image = thumbnails.peek(thumbnailKey(p)) // a stand-in until the view is rendered
         editor = ed
         watchEdits(ed)
-        if (cloud) startCloud(e, ed)
+        viewModelScope.launch {
+            when (prepare?.invoke() ?: Opening.LOCAL) {
+                Opening.LOCAL -> Unit
+                Opening.CLOUD -> if (editor === ed) startCloud(e, ed)
+                Opening.DOWNLOAD -> {
+                    if (editor === ed) editor = null
+                    downloadThen(e, p) { openEditor(it) }
+                    return@launch
+                }
+            }
+            if (editor !== ed) return@launch
+            showPhoto(e, ed, p)
+        }
+    }
+
+    /** [ed]'s photo, its file or preview ready: a quick view first, then opened for editing. */
+    private fun showPhoto(e: Engine, ed: EditorState, p: PhotoInfo) {
         // what the desktop loupe shows meanwhile: the last view render, a raw's embedded JPEG or a thumbnail
         viewModelScope.launch {
             val metrics = getApplication<Application>().resources.displayMetrics
@@ -3861,6 +3902,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Long edge the grid asks for (the engine caches thumbnails at 128, 256, 384 and 512 px). */
         const val THUMB_EDGE = 384
+        /** A grid tile without a picture asks for it once it has been on screen this long (ms). */
+        const val ASK_PICTURE_AFTER_MS = 250L
+        /** The Shutterkeep refresh when LightCraft starts waits this long after the grid shows (ms). */
+        const val START_REFRESH_AFTER_MS = 4_000L
 
         /** Least time between rebuilds of the photo list while the Shutterkeep library is read in. */
         const val LIBRARY_REFRESH_GAP_MS = 3_000L

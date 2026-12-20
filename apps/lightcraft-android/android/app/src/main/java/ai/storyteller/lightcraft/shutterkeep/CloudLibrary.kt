@@ -13,6 +13,7 @@ import com.githin.nikontransfer.cloud.MediaInspector
 import com.githin.nikontransfer.cloud.MediaItem
 import com.githin.nikontransfer.cloud.MediaKind
 import com.githin.nikontransfer.cloud.MediaLibrary
+import com.githin.nikontransfer.cloud.MediaSource
 import com.githin.nikontransfer.cloud.ThumbPacks
 import com.githin.nikontransfer.cloud.reader
 import kotlinx.coroutines.CancellationException
@@ -466,7 +467,7 @@ object CloudLibrary {
         status.update {
             it.copy(
                 note = listOfNotNull(
-                    if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. They get one once Shutterkeep has made their thumbnails (it does this while the phone charges); open one to see it now." else null,
+                    if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. They get one once Shutterkeep has made their thumbnails (it does this while the phone charges). A photo gets its picture as soon as you scroll to it." else null,
                     if (failed > 0) "${"%,d".format(failed)} pictures couldn't be read now. They're tried again at the next refresh." else null,
                     if (later > 0) "${"%,d".format(later)} more pictures come on Wi-Fi (on mobile data LightCraft gets the newest ${"%,d".format(MOBILE_PER_REFRESH)} at a time)." else null,
                 ).joinToString("\n\n").ifEmpty { null },
@@ -628,6 +629,43 @@ object CloudLibrary {
 
     /** Marks photo [entry]'s smart preview as made from the largest preview its file embeds. */
     private fun largeMark(context: Context, entry: String) = File(previewDir(context), key(entry) + ".large")
+
+    /** Pictures being fetched for the grid right now (entries), and ones with none to fetch. */
+    private val asking = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val noPicture = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val askGate = Semaphore(PARALLEL)
+
+    /**
+     * Fetch the grid picture of photo [photo] now, because its tile is on screen (a photo kept only
+     * on OpenDrive waits for Shutterkeep's thumbnails otherwise): a few ranged reads of its file.
+     * True when its picture is on the phone.
+     */
+    suspend fun pictureNow(context: Context, photo: Long): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
+        if (previewFile(app, r.entry).isFile) return@withContext true
+        if (!Shutterkeep.linked(app) || r.entry in noPicture || !asking.add(r.entry)) return@withContext false
+        try {
+            askGate.withPermit {
+                if (previewFile(app, r.entry).isFile) return@withPermit true
+                val sync = library(app, fresh = false)
+                val e = sync.manifest.get(r.entry) ?: return@withPermit false
+                val item = MediaItem(r.entry, r.name, MediaKind.of(r.name), MediaSource.DRIVE, e.size, r.content, "", "", null, false, 1)
+                val got = try {
+                    refreshPreview(app, sync, item) != null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.i(TAG, "no picture of ${r.name} now: $e")
+                    return@withPermit false
+                }
+                if (!got) noPicture += r.entry
+                got
+            }
+        } finally {
+            asking -= r.entry
+        }
+    }
 
     /**
      * Let photo [photo], whose original isn't on the phone, open and be edited at once: its grid

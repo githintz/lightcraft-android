@@ -167,7 +167,23 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-20 — Only what changed: quicker refresh, edit sharing and opening (Claude, next CI build)
+### 2026-12-20 — Grey tiles fill by themselves; photos open at once (Claude, next CI build)
+- What and why: the owner's video showed grey grid tiles that only filled after a tap, "No photos in
+  LightCraft yet" for a few seconds at start, and a delay between tapping a photo and the editor.
+  Grey tiles were photos kept only on OpenDrive, which waited for Shutterkeep's thumbnail packs.
+  Now a tile on screen for 250 ms fetches its own picture (`CloudLibrary.pictureNow`: a few ranged
+  reads, 4 at a time, never twice for one with none; a fast scroll past cancels it). The grid says
+  "Opening your library…" until the photo list is read (`photosLoaded`). Tapping a photo opens the
+  editor at once on the grid picture; the checks, the small preview (fetched if missing) and the
+  smart preview are made meanwhile (`openEditorNow(prepare=)`, `Opening` LOCAL/CLOUD/DOWNLOAD), then
+  the larger preview and the original load in the background as before. The Shutterkeep refresh at
+  start waits 4 s so scrolling and opening come first.
+- Files: `shutterkeep/CloudLibrary.kt`, `ui/AppViewModel.kt`, `ui/LibraryScreen.kt`.
+- Tests run / results: app unit tests pass.
+- Not yet checked (needs phone): tiles filling while scrolling an OpenDrive-only year; tap-to-open
+  speed; the opening message.
+
+### 2026-12-20 — Only what changed: quicker refresh, edit sharing and opening (Claude, CI dev-34)
 - What and why: the owner asked for speed with a large library and to handle only what changed.
   - Refresh: after going through the library's photos it remembers the drive and the index's
     `changeCount`; the next refresh skips the photo list, plan and pictures when only edit records

@@ -209,8 +209,9 @@ fun LibraryScreen(vm: AppViewModel, snackbar: SnackbarHostState, list: LazyListS
                 val error = vm.loadError
                 when {
                     error != null -> Centered("LightCraft couldn't start its engine:\n$error")
-                    vm.engine == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Lc.highlight, trackColor = Lc.divider)
+                    vm.engine == null -> OpeningLibrary(Modifier.align(Alignment.Center))
                     device -> DeviceGallery(vm, deviceList, refused, onAllow = askMore, onSettings = openSettings, onBrowse = pickers.browse)
+                    !vm.photosLoaded -> OpeningLibrary(Modifier.align(Alignment.Center))
                     vm.photos.isEmpty() -> EmptyLibrary(vm, Modifier.align(Alignment.Center))
                     else -> PhotoGrid(vm, list)
                 }
@@ -821,6 +822,16 @@ private fun EmptyLibrary(vm: AppViewModel, modifier: Modifier = Modifier) {
         Text(title, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, lineHeight = 24.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(15.dp))
         Text(hint, color = Lc.text, fontFamily = Inter, fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
+    }
+}
+
+/** The library being opened (a large one takes a few seconds the first time after LightCraft starts). */
+@Composable
+private fun OpeningLibrary(modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        CircularProgressIndicator(color = Lc.highlight, trackColor = Lc.divider)
+        Spacer(Modifier.height(16.dp))
+        Text("Opening your library…", color = Lc.textLabel, fontFamily = Inter, fontSize = 15.sp)
     }
 }
 
