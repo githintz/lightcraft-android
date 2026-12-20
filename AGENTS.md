@@ -167,6 +167,15 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-20 — Honest count while getting pictures (Claude, next CI build)
+- What and why: the owner saw "Getting pictures of the photos: 11 of 79,323" sit for a long time.
+  The count was every photo without a picture, though a refresh only tries the packed ones, those
+  on accounts without a download limit and 100 from OpenDrive. `CloudLibrary.pictures` now counts
+  only those, so the bar can reach the end; the rest still wait for Shutterkeep's thumbnails.
+- Files: `shutterkeep/CloudLibrary.kt`.
+- Tests run / results: `:app:testDebugUnitTest` passes.
+- Not yet checked (needs phone): the count on a large library.
+
 ### 2026-12-20 — Small pictures of the whole library; mobile data and other library settings (Claude, CI dev-37)
 - What and why: the owner asked for every photo's low-res picture fetched once and kept on the phone,
   only new photos' pictures fetched later, and more settings, including using mobile data

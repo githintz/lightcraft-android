@@ -433,14 +433,20 @@ object CloudLibrary {
         val later = sorted.size - items.size
         // first a small picture of each (a few KB, 2,000 to a pack): every tile has one at once
         if (items.isNotEmpty() && LibrarySettings.get(context).smallPictures) smallPictures(context, sync, items, onChange)
-        val total = items.size
         var done = 0
         val what = "Getting pictures of the photos"
         step(context, "Reading Shutterkeep's thumbnail list", 0, 0)
         runCatching { thumbs.refresh() }.onFailure { Log.i(TAG, "thumbnail list: $it") }
         val byContent = items.groupBy { it.content }
+        val packs = thumbs.byPack(byContent.keys)
+        // the count shown is what this refresh will try: the packed ones, the ones on accounts
+        // without a download limit, and a few from OpenDrive (the rest wait for Shutterkeep's thumbnails)
+        val packed = packs.values.flatten().toSet()
+        val (freeLeft, rationedLeft) = items.filter { it.content !in packed }
+            .partition { item -> sync.manifest.get(item.id)?.let { sync.fleet.freeToRead(it) } != false }
+        val total = packs.values.sumOf { keys -> keys.sumOf { byContent[it].orEmpty().size } } + freeLeft.size + minOf(rationedLeft.size, RATIONED_PER_REFRESH)
         val got = HashSet<String>()
-        for ((pack, keys) in thumbs.byPack(byContent.keys)) {
+        for ((pack, keys) in packs) {
             step(context, what, done, total)
             val jpegs = try {
                 thumbs.read(pack, keys)
