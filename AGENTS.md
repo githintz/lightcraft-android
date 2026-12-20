@@ -167,7 +167,29 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-20 — No "Can't show … No such file" while a photo opens; tiles fill faster (Claude, next CI build)
+### 2026-12-20 — Small pictures of the whole library; mobile data and other library settings (Claude, next CI build)
+- What and why: the owner asked for every photo's low-res picture fetched once and kept on the phone,
+  only new photos' pictures fetched later, and more settings, including using mobile data
+  (unlimited plan). Shared library synced at 57ab2c3 (`ThumbPacks.Tier.SMALL`: `thumbs.sp.`/
+  `thumbs.si.`, ≤160 px, 2,000 a pack; any app may pack). `CloudLibrary.pictures` first reads the
+  small packs (`smallPictures`, files `<key>.s.jpg` beside the previews, deleted with them), then
+  the grid pictures as before. Grid tiles show the small picture at once (`vm.smallPicture`,
+  `smalls` cache) and then the sharp one. New `LibrarySettings` (prefs `shutterkeep_library`):
+  "Use mobile data" (off: bulk pictures wait for Wi-Fi, on-screen/opened photos still come; on:
+  no cap, background check on any network), "Small pictures of the whole library", "Check for
+  new photos in the background" (`LibraryWorker.schedule` cancels or picks the network type).
+  Shutterkeep page: Downloads group with the three switches, "On this phone" counts
+  (`CloudLibrary.onPhone`: sharp/small pictures, originals, space used, last checked). Exports
+  saved to the library get packed thumbnails (`ExportThumbs`, as Shutterlink's `BackupThumbs`).
+  The old 1,000-a-refresh mobile cap (`MOBILE_PER_REFRESH`) is gone.
+- Files: `shutterkeep/LibrarySettings.kt` (new), `ExportThumbs.kt` (new), `CloudLibrary.kt`,
+  `LibraryWorker.kt`, `SaveWorker.kt`, `ui/AppViewModel.kt`, `ui/LibraryScreen.kt`,
+  `ui/DrawerPages.kt`, `lightcraft-cloud/*` (sync).
+- Tests run / results: `:app:testDebugUnitTest` passes.
+- Not yet checked (needs phone): first refresh fills every tile with a small picture; switches;
+  counts on the Shutterkeep page.
+
+### 2026-12-20 — No "Can't show … No such file" while a photo opens; tiles fill faster (Claude, CI dev-36)
 - What and why: the owner's second video (dev-35): tapping a library photo showed "Can't show
   _DSC….NEF: No such file" (the editor asked for a render before its preview was made), and tiles
   filled slowly. `EditorState.ready`: no view or detail render until the file or preview is ready.

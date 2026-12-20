@@ -103,8 +103,6 @@ object CloudLibrary {
      */
     private const val RATIONED_PER_REFRESH = 100
 
-    /** On mobile data, at most this many pictures a refresh (about 40 MB); the rest come on Wi-Fi. */
-    private const val MOBILE_PER_REFRESH = 1000
 
     private const val CHANNEL = "shutterkeep_library"
     private const val NOTIFICATION = 5103
@@ -179,6 +177,9 @@ object CloudLibrary {
     fun previewFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".jpg")
 
     private fun infoFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".json")
+
+    /** Entry [entry]'s small picture ([ThumbPacks.Tier.SMALL], ≤ 160 px): the grid shows it until its preview is here. */
+    fun smallFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".s.jpg")
 
     /** Where the original of library entry [entry] named [name] goes in LightCraft's library folder. */
     fun originalFile(libraryDir: File, entry: String, name: String): File =
@@ -323,6 +324,7 @@ object CloudLibrary {
                 EditSync.forget(app, plan.drop.map { it.entry })
                 plan.drop.forEach {
                     previewFile(app, it.entry).delete()
+                    smallFile(app, it.entry).delete()
                     largeMark(app, it.entry).delete()
                 }
             }
@@ -333,6 +335,7 @@ object CloudLibrary {
                 EditSync.forget(app, plan.forget.map { it.entry })
                 plan.forget.forEach {
                     previewFile(app, it.entry).delete()
+                    smallFile(app, it.entry).delete()
                     largeMark(app, it.entry).delete()
                     // (its original stays: an Undo can bring the photo back, and it is followed again then)
                 }
@@ -423,11 +426,13 @@ object CloudLibrary {
      * which changes the library.
      */
     private suspend fun pictures(context: Context, sync: DriveSync, thumbs: ThumbPacks.Reader, all: List<MediaItem>, onChange: suspend () -> Unit): Int {
-        // newest first; on mobile data only so many
+        // newest first; on mobile data only with "Use mobile data" on (else the rest waits for Wi-Fi:
+        // the photos opened or scrolled to still get theirs)
         val sorted = all.sortedByDescending { it.date ?: 0L }
-        val metered = runCatching { context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
-        val items = if (metered) sorted.take(MOBILE_PER_REFRESH) else sorted
+        val items = if (LibrarySettings.bulkAllowed(context)) sorted else emptyList()
         val later = sorted.size - items.size
+        // first a small picture of each (a few KB, 2,000 to a pack): every tile has one at once
+        if (items.isNotEmpty() && LibrarySettings.get(context).smallPictures) smallPictures(context, sync, items, onChange)
         val total = items.size
         var done = 0
         val what = "Getting pictures of the photos"
@@ -469,11 +474,71 @@ object CloudLibrary {
                 note = listOfNotNull(
                     if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. They get one once Shutterkeep has made their thumbnails (it does this while the phone charges). A photo gets its picture as soon as you scroll to it." else null,
                     if (failed > 0) "${"%,d".format(failed)} pictures couldn't be read now. They're tried again at the next refresh." else null,
-                    if (later > 0) "${"%,d".format(later)} more pictures come on Wi-Fi (on mobile data LightCraft gets the newest ${"%,d".format(MOBILE_PER_REFRESH)} at a time)." else null,
+                    if (later > 0) "${"%,d".format(later)} pictures wait for Wi-Fi (turn on \"Use mobile data\" below to get them now). Photos you open or scroll to get theirs anyway." else null,
                 ).joinToString("\n\n").ifEmpty { null },
             )
         }
         return failed + later
+    }
+
+    /**
+     * The small pictures ([ThumbPacks.Tier.SMALL]) of [items] that have none on the phone, read
+     * pack by pack from Shutterkeep's small-picture packs (a pack read once for all it holds).
+     */
+    private suspend fun smallPictures(context: Context, sync: DriveSync, items: List<MediaItem>, onChange: suspend () -> Unit) {
+        val wanted = items.filter { !smallFile(context, it.id).isFile && !previewFile(context, it.id).isFile }
+        if (wanted.isEmpty()) return
+        val reader = ThumbPacks.Reader(sync, ThumbPacks.Tier.SMALL)
+        step(context, "Reading Shutterkeep's list of small pictures", 0, 0)
+        runCatching { reader.refresh() }.onFailure { Log.i(TAG, "small picture list: $it"); return }
+        val byContent = wanted.groupBy { it.content }
+        val packs = reader.byPack(byContent.keys)
+        if (packs.isEmpty()) return
+        val total = packs.values.sumOf { it.size }
+        var done = 0
+        val what = "Getting small pictures of the library"
+        val dir = previewDir(context).apply { mkdirs() }
+        for ((pack, keys) in packs) {
+            step(context, what, done, total)
+            val jpegs = try {
+                reader.read(pack, keys)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.i(TAG, "small picture pack $pack: $e")
+                continue
+            }
+            for ((k, jpeg) in jpegs) for (item in byContent[k].orEmpty()) {
+                val target = smallFile(context, item.id)
+                val tmp = File(dir, target.name + ".tmp")
+                runCatching { tmp.writeBytes(jpeg); if (!tmp.renameTo(target)) tmp.delete() }
+            }
+            done += keys.size
+            onChange()
+        }
+        step(context, what, total, total)
+    }
+
+    /** What LightCraft keeps of the library on this phone, for the Shutterkeep page. */
+    data class OnPhone(val photos: Int, val withPicture: Int, val withSmall: Int, val originals: Int, val pictureBytes: Long, val originalBytes: Long)
+
+    /** Count what's on the phone (walks the picture and originals folders: call off the main thread). */
+    fun onPhone(context: Context): OnPhone {
+        val app = context.applicationContext
+        val all = records(app).all().values.filter { !it.removed }
+        val files = previewDir(app).listFiles().orEmpty()
+        val names = files.mapTo(HashSet()) { it.name }
+        var withPicture = 0
+        var withSmall = 0
+        for (r in all) {
+            if (r.local) continue
+            val k = key(r.entry)
+            if ("$k.jpg" in names) withPicture++ else if ("$k.s.jpg" in names) withSmall++
+        }
+        val originalsDir = File(File(app.filesDir, ai.storyteller.lightcraft.engine.Engine.LIBRARY_FOLDER), "Shutterkeep")
+        var originalBytes = 0L
+        originalsDir.walkTopDown().forEach { if (it.isFile) originalBytes += it.length() }
+        return OnPhone(all.size, withPicture, withSmall, all.count { it.local }, files.sumOf { it.length() }, originalBytes)
     }
 
     /** The ongoing notification of a refresh: what it's doing and how far (at most twice a second). */

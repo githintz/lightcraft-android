@@ -153,6 +153,49 @@ class ThumbPacksTest {
     }
 
     @Test
+    fun `small pictures have their own packs and index, written once for a run of packs`() {
+        val dir = library()
+        val s = open(dir, "dev-thumbtest000011")
+        val (b, a) = s.fleet.accounts.map { it.id }.let { it[0] to it[1] }
+        // the account with a download allowance never gets packs, even taking new files
+        s.setAccountSettings(a, s.accountSettings().getValue(a).copy(acceptsUploads = true))
+        s.setPlacementRules(s.placementRules().withRule(a, AccountRule(dailyDownload = 1L shl 30)))
+        assertEquals(setOf(b), s.thumbAccounts())
+        val first = (0 until 1500).map { "s$it" to jpeg(40, it) }
+        val second = (1500 until 2600).map { "s$it" to jpeg(40, it) }
+        val one = s.storeThumbPack(first, tier = ThumbPacks.Tier.SMALL, indexNow = false)
+        assertEquals(1500, one.size, "far more small pictures fit in a pack than grid ones")
+        assertTrue(one.values.all { it.pack.startsWith(ThumbPacks.SMALL_PACK_PREFIX) })
+        assertEquals(null, s.manifest.get(ThumbPacks.Tier.SMALL.indexId("dev-thumbtest000011")), "index not written yet")
+        s.storeThumbPack(second, tier = ThumbPacks.Tier.SMALL, indexNow = false)
+        s.storeThumbIndexes()
+        val index = assertNotNull(s.manifest.get(ThumbPacks.Tier.SMALL.indexId("dev-thumbtest000011")))
+        assertEquals(setOf(b), index.replicas.keys)
+        // a grid picture too, kept apart
+        s.storeThumbPack(listOf("g1" to jpeg(900, 1)))
+        s.save()
+
+        val other = open(dir, "dev-thumbtest000012")
+        val small = ThumbPacks.Reader(other, ThumbPacks.Tier.SMALL)
+        small.refresh()
+        assertEquals(2600, small.spots.size)
+        assertTrue("g1" !in small.spots)
+        val grid = ThumbPacks.Reader(other)
+        grid.refresh()
+        assertEquals(setOf("g1"), grid.spots.keys, "a reader of grid pictures sees no small ones")
+        for ((pack, keys) in small.byPack(listOf("s0", "s1499", "s2599"))) {
+            for ((k, v) in small.read(pack, keys)) assertContentEquals((first + second).toMap().getValue(k), v, k)
+        }
+        // the device's own small index keeps its packs when it adds more later
+        val again = open(dir, "dev-thumbtest000011")
+        again.storeThumbPack(listOf("s9999" to jpeg(40, 9)), tier = ThumbPacks.Tier.SMALL)
+        again.save()
+        val r = ThumbPacks.Reader(open(dir, "dev-thumbtest000013"), ThumbPacks.Tier.SMALL)
+        r.refresh()
+        assertEquals(2601, r.spots.size)
+    }
+
+    @Test
     fun `packs stay where they were put, are never backed up, and show nowhere`() {
         val dir = library()
         val s = open(dir, "dev-thumbtest000006")

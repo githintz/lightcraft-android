@@ -725,6 +725,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Small pictures (≤ 160 px) of Shutterkeep photos, shown until their preview is here. */
+    val smalls = BitmapCache(16 * 1024 * 1024)
+
+    fun peekSmall(photo: PhotoInfo): ImageBitmap? = smalls.peek(photo.id.toString())
+
+    /**
+     * The small picture of a Shutterkeep photo whose preview isn't on the phone yet (null: it has
+     * its preview, or no small picture): the grid shows it at once while the preview comes.
+     */
+    suspend fun smallPicture(photo: PhotoInfo): ImageBitmap? = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        val r = CloudLibrary.records(app).forPhoto(photo.id.toLong())?.takeIf { !it.local } ?: return@withContext null
+        if (CloudLibrary.previewFile(app, r.entry).isFile) return@withContext null
+        val f = CloudLibrary.smallFile(app, r.entry)
+        if (!f.isFile) return@withContext null
+        smalls.load(photo.id.toString()) { runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull() }
+    }
+
     /** A Shutterkeep photo whose original isn't on the phone: its preview from the library, as the grid shows it. */
     private fun cloudPreview(photo: PhotoInfo): ImageBitmap? {
         val app = getApplication<Application>()

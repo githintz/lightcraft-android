@@ -36,9 +36,13 @@ class LibraryWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         /** The same as [CloudLibrary]'s refresh notification, so one replaces the other. */
         private const val NOTIFICATION = 5103
 
+        /** Every 6 hours, on Wi-Fi (any network with "Use mobile data" on); none with "Check in the background" off. */
         fun schedule(context: Context) {
+            val settings = LibrarySettings.get(context)
+            if (!settings.background) return cancel(context)
+            val network = if (settings.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED
             val request = PeriodicWorkRequestBuilder<LibraryWorker>(6, TimeUnit.HOURS)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
                 .build()
             // UPDATE: a schedule made by an older version takes the new conditions
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, request)

@@ -133,36 +133,62 @@ class DriveSync private constructor(
     /** The placement rules changed here and not saved yet, null when none. */
     fun changedRules(): PlacementRules? = rulesChange
 
-    /** This device's thumbnail index ([ThumbPacks]) as last read or written here; null until first needed. */
-    private var ownThumbs: ThumbPacks.Index? = null
+    /** This device's thumbnail indexes ([ThumbPacks]) by size, as last read or written here; read when first needed. */
+    private val ownThumbs = HashMap<ThumbPacks.Tier, ThumbPacks.Index>()
 
-    private fun ownThumbs(): ThumbPacks.Index = ownThumbs ?: run {
-        val e = manifest.get(ThumbPacks.indexId(fleet.device))?.takeIf { !it.trashed && it.content != null }
+    /** Sizes whose index changed here and isn't stored yet ([storeThumbPack] with `indexNow = false`). */
+    private val thumbIndexDirty = HashSet<ThumbPacks.Tier>()
+
+    private fun ownThumbs(tier: ThumbPacks.Tier): ThumbPacks.Index = ownThumbs[tier] ?: run {
+        val e = manifest.get(tier.indexId(fleet.device))?.takeIf { !it.trashed && it.content != null }
         val read = e?.let { fleet.restore(it) }?.let { runCatching { ThumbPacks.Index.fromJson(it) }.getOrNull() } ?: ThumbPacks.Index()
-        read.without(read.packs.keys.filter { manifest.get(it)?.takeIf { p -> !p.trashed } == null }.toSet()).also { ownThumbs = it }
+        read.without(read.packs.keys.filter { manifest.get(it)?.takeIf { p -> !p.trashed } == null }.toSet()).also { ownThumbs[tier] = it }
     }
 
     /**
-     * Keep [thumbs] (key: the file's content id → JPEG bytes) as one thumbnail pack on the
-     * accounts [on] ([ThumbPacks]): the pack is stored now and this device's index rewritten;
-     * both are in the manifest with the next [save]. Returns where each thumbnail packed is (those
-     * past a pack's limits, or too large, are left out: pack them next time).
+     * The accounts thumbnail packs go on: ones that take new files and have no download
+     * allowance ([Fleet.rationed]), so reading the packs costs nothing. Empty: none here.
      */
-    fun storeThumbPack(thumbs: List<Pair<String, ByteArray>>, on: Set<String>): Map<String, ThumbPacks.Spot> = synchronized(edits) {
+    fun thumbAccounts(): Set<String> = fleet.accounts.filter { it.settings.acceptsUploads && !fleet.rationed(it.id) }.mapTo(HashSet()) { it.id }
+
+    /**
+     * Keep [thumbs] (key: the file's content id → JPEG bytes) as one thumbnail pack of size [tier]
+     * on the accounts [on] ([ThumbPacks]): the pack is stored now and this device's index
+     * rewritten (unless not [indexNow]: then by [storeThumbIndexes], so a run of many packs writes
+     * its index a few times, not after each); both are in the manifest with the next [save].
+     * Returns where each thumbnail packed is (those past a pack's limits, or too large, are left
+     * out: pack them next time). Any app may keep thumbnails: one that adds photos packs theirs
+     * ([thumbAccounts]), so nobody has to read the photos for them later.
+     */
+    fun storeThumbPack(
+        thumbs: List<Pair<String, ByteArray>>,
+        on: Set<String> = thumbAccounts(),
+        tier: ThumbPacks.Tier = ThumbPacks.Tier.GRID,
+        indexNow: Boolean = true,
+    ): Map<String, ThumbPacks.Spot> = synchronized(edits) {
         checkWritable()
         if (fleet.accounts.none { it.id in on && it.settings.acceptsUploads }) throw CloudException.Unsupported("no account to keep thumbnails on")
-        val (bytes, items) = ThumbPacks.pack(thumbs)
+        val (bytes, items) = ThumbPacks.pack(thumbs, tier.maxPerPack)
         if (items.isEmpty()) return emptyMap()
-        val id = ThumbPacks.PACK_PREFIX + hex(ByteArray(8).also(rng::fill))
+        val id = tier.packPrefix + hex(ByteArray(8).also(rng::fill))
         fleet.storeEverywhere(id, id, Availability.STANDARD, bytes, only = on)
-        val index = ownThumbs().plus(id, items)
-        val indexId = ThumbPacks.indexId(fleet.device)
-        // the index's last copies go once a manifest without them is saved
-        val gone = fleet.storeEverywhere(indexId, indexId, Availability.STANDARD, index.toJson(), only = on)
-        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
-        ownThumbs = index
+        ownThumbs[tier] = ownThumbs(tier).plus(id, items)
+        thumbIndexDirty += tier
+        if (indexNow) storeThumbIndexes(on)
         changed()
         items.mapValues { (_, v) -> ThumbPacks.Spot(id, v.first, v.second) }
+    }
+
+    /** Store this device's thumbnail indexes changed by [storeThumbPack] (on the accounts [on]). */
+    fun storeThumbIndexes(on: Set<String> = thumbAccounts()) = synchronized(edits) {
+        for (tier in thumbIndexDirty.toList()) {
+            val indexId = tier.indexId(fleet.device)
+            // the index's last copies go once a manifest without them is saved
+            val gone = fleet.storeEverywhere(indexId, indexId, Availability.STANDARD, ownThumbs(tier).toJson(), only = on)
+            if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+            thumbIndexDirty -= tier
+        }
+        changed()
     }
 
     /** Shutterkeep's placement rules ([PlacementRules]): read from the library, or as changed here. */

@@ -3,9 +3,13 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.core.engineVersion
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.EditSync
+import ai.storyteller.lightcraft.shutterkeep.LibrarySettings
+import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.LinkDialog
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,17 +36,16 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -60,6 +63,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** A page's row text and its notes under it, sampled from the reference's preferences. */
@@ -469,6 +474,58 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                 }
                 if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
             }
+            if (state.linked) {
+                val settings by remember { LibrarySettings.values(context) }.collectAsState()
+                PageGroup {
+                    PageHeading("Downloads")
+                    PageSwitch(
+                        "Use mobile data",
+                        if (settings.mobileData) "Pictures, new photos and changes come over any network. Mobile data may cost you, and roaming more."
+                        else "Over mobile data LightCraft gets only the photos you open or scroll to. The rest wait for Wi-Fi.",
+                        settings.mobileData,
+                    ) {
+                        LibrarySettings.set(context, settings.copy(mobileData = it))
+                        LibraryWorker.schedule(context)
+                        if (it) onRefresh()
+                    }
+                    PageSwitch(
+                        "Small pictures of the whole library",
+                        "A small picture of every photo, fetched once (about 6 MB per 1,000 photos), so the grid never shows empty tiles. The sharp picture comes when you scroll to a photo.",
+                        settings.smallPictures,
+                    ) {
+                        LibrarySettings.set(context, settings.copy(smallPictures = it))
+                        if (it) onRefresh()
+                    }
+                    PageSwitch(
+                        "Check for new photos in the background",
+                        "Every few hours, even when LightCraft is closed${if (settings.mobileData) "" else ", on Wi-Fi"}.",
+                        settings.background,
+                    ) {
+                        LibrarySettings.set(context, settings.copy(background = it))
+                        LibraryWorker.schedule(context)
+                    }
+                }
+                PageGroup {
+                    PageHeading("On this phone")
+                    val onPhone by produceState<CloudLibrary.OnPhone?>(null, library.lastMs, library.done) {
+                        value = withContext(Dispatchers.IO) { runCatching { CloudLibrary.onPhone(context) }.getOrNull() }
+                    }
+                    val p = onPhone
+                    if (p == null) {
+                        PageNote("Counting…")
+                    } else {
+                        val inCloud = p.photos - p.originals
+                        PageNote("Photos from the library: ${"%,d".format(p.photos)}")
+                        PageNote("Sharp pictures: ${"%,d".format(p.withPicture)} of ${"%,d".format(inCloud)}")
+                        if (p.withSmall > 0) PageNote("Small pictures only (sharp one comes when you scroll to it): ${"%,d".format(p.withSmall)}")
+                        PageNote("Originals downloaded: ${"%,d".format(p.originals)}")
+                        PageNote("Space used: pictures ${sizeText(p.pictureBytes)}, originals ${sizeText(p.originalBytes)}")
+                    }
+                    if (library.lastMs > 0) {
+                        PageNote("Last checked: ${android.text.format.DateUtils.getRelativeTimeSpanString(library.lastMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)}")
+                    }
+                }
+            }
             PageGroup {
                 PageHeading("Edits on your other devices")
                 val waiting = remember(library) { EditSync.waiting(context) }
@@ -552,4 +609,11 @@ private fun PageNote(text: String, problem: Boolean = false) {
         lineHeight = 16.sp,
         modifier = Modifier.fillMaxWidth().padding(start = 13.7.dp, end = 12.7.dp, bottom = 10.dp),
     )
+}
+
+/** A size for the Shutterkeep page: "12 MB", "1.4 GB". */
+private fun sizeText(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "${bytes shr 20} MB"
+    else -> "${bytes shr 10} KB"
 }

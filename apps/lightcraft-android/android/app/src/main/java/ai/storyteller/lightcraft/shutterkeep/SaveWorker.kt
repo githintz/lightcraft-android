@@ -79,8 +79,11 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         var lastSave = System.currentTimeMillis()
         // sent, but the library holds them only once its index is saved: until then the phone's copies stay
         val sent = mutableListOf<Outbox.Item>()
+        // their thumbnails (made from the phone's copy), packed for Shutterkeep and other devices
+        val thumbs = ExportThumbs(sync)
         val checkpoint = {
             progress("Saving the library's index", 0, 0)
+            thumbs.flush()
             sync.save()
             sent.forEach(outbox::remove)
             sent.clear()
@@ -102,6 +105,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 }
             } ?: sync.upload(photo, Shutterkeep.options, onProgress = onProgress)
             if (result is UploadResult.AlreadyThere) already++ else saved++
+            if (result is UploadResult.Stored) thumbs.add(result.entryId, item.name, FileSource(item.file))
             sent += item
             if (sent.size >= SAVE_EVERY_FILES || System.currentTimeMillis() - lastSave > SAVE_EVERY_MS) checkpoint()
         }

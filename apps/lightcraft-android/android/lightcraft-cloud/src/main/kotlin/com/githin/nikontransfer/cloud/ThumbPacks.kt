@@ -27,9 +27,27 @@ object ThumbPacks {
     const val PREFIX = "thumbs."
     const val PACK_PREFIX = "thumbs.p."
     const val INDEX_PREFIX = "thumbs.i."
+    const val SMALL_PACK_PREFIX = "thumbs.sp."
+    const val SMALL_INDEX_PREFIX = "thumbs.si."
+
+    /** Long edge of a small picture: the whole library's, fetched at once so every grid tile has one. */
+    const val SMALL_EDGE = 160
+
+    /**
+     * The two sizes kept in packs: [GRID], the grid picture (≤ 512 px); [SMALL], a small one of
+     * every photo (≤ [SMALL_EDGE] px, a few KB) that an app fetches for the whole library at once.
+     * Each has its own packs and indexes; an app that knows only [GRID] never sees [SMALL]'s.
+     */
+    enum class Tier(val packPrefix: String, val indexPrefix: String, val maxPerPack: Int) {
+        GRID(PACK_PREFIX, INDEX_PREFIX, MAX_PER_PACK),
+        SMALL(SMALL_PACK_PREFIX, SMALL_INDEX_PREFIX, MAX_SMALL_PER_PACK);
+
+        fun indexId(device: String) = indexPrefix + device
+    }
 
     /** At most this many thumbnails, and bytes, in a pack. */
     const val MAX_PER_PACK = 400
+    const val MAX_SMALL_PER_PACK = 2000
     const val MAX_PACK_BYTES = 16L shl 20
 
     /** A thumbnail larger than this isn't packed (a grid tile is far smaller). */
@@ -83,7 +101,7 @@ object ThumbPacks {
                 val packs = LinkedHashMap<String, Map<String, Pair<Long, Int>>>()
                 for (p in o["packs"]?.jsonArray.orEmpty()) {
                     val po = p.jsonObject
-                    val id = po["id"]?.jsonPrimitive?.content?.takeIf { it.startsWith(PACK_PREFIX) } ?: continue
+                    val id = po["id"]?.jsonPrimitive?.content?.takeIf { it.startsWith(PACK_PREFIX) || it.startsWith(SMALL_PACK_PREFIX) } ?: continue
                     val items = LinkedHashMap<String, Pair<Long, Int>>()
                     for (it in po["items"]?.jsonArray.orEmpty()) {
                         val a = it.jsonArray
@@ -106,7 +124,7 @@ object ThumbPacks {
      * pack, so a pack is read once for all of its thumbnails wanted, not once per thumbnail.
      * Thumbnails are JPEGs turned upright, their longest side at most 512 px.
      */
-    class Reader(private val sync: DriveSync) {
+    class Reader(private val sync: DriveSync, val tier: Tier = Tier.GRID) {
         private val indexes = HashMap<String, Pair<ContentId, Map<String, Spot>>>()
 
         /** Every device's index together: a file's content id → where its thumbnail is. */
@@ -116,7 +134,7 @@ object ThumbPacks {
 
         /** Read the indexes new or changed since the last call (an index that can't be read is left out); true when any was. */
         fun refresh(): Boolean = synchronized(this) {
-            val current = sync.manifest.entries().filter { it.id.startsWith(INDEX_PREFIX) && !it.trashed && it.content != null }.toList()
+            val current = sync.manifest.entries().filter { it.id.startsWith(tier.indexPrefix) && !it.trashed && it.content != null }.toList()
             var changed = indexes.keys.retainAll(current.mapTo(HashSet()) { it.id })
             for (e in current) {
                 val content = e.content ?: continue
@@ -161,12 +179,12 @@ object ThumbPacks {
     }
 
     /** The JPEGs of [thumbs] (key → bytes) one after another, and where each one is. */
-    fun pack(thumbs: List<Pair<String, ByteArray>>): Pair<ByteArray, Map<String, Pair<Long, Int>>> {
+    fun pack(thumbs: List<Pair<String, ByteArray>>, maxPerPack: Int = MAX_PER_PACK): Pair<ByteArray, Map<String, Pair<Long, Int>>> {
         val out = java.io.ByteArrayOutputStream()
         val items = LinkedHashMap<String, Pair<Long, Int>>()
         for ((k, b) in thumbs) {
             if (b.isEmpty() || b.size > MAX_THUMB || k in items) continue
-            if (items.size >= MAX_PER_PACK || out.size() + b.size > MAX_PACK_BYTES) break
+            if (items.size >= maxPerPack || out.size() + b.size > MAX_PACK_BYTES) break
             items[k] = out.size().toLong() to b.size
             out.write(b)
         }
