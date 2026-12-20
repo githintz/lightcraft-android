@@ -121,11 +121,14 @@ data class EditState(
 /**
  * This device's side of the edit records (`filesDir/shutterkeep/edits.json`): each library
  * photo's [EditState], by entry, and the content id of each record last read, so only records
- * that changed are fetched. Written whole through a temporary file.
+ * that changed are fetched. Changes are kept in memory and written whole (through a temporary
+ * file) by [flush]: with a large library the file is several MB, and writing it for every photo
+ * kept the phone busy and warm for hours.
  */
 class EditStates(private val file: File) {
     private var photos: MutableMap<String, EditState>? = null
     private var seen: MutableMap<String, String> = HashMap()
+    private var dirty = false
 
     @Synchronized
     fun get(entry: String): EditState? = load()[entry]
@@ -133,14 +136,16 @@ class EditStates(private val file: File) {
     @Synchronized
     fun put(entry: String, state: EditState) {
         load()[entry] = state
-        write()
+        dirty = true
     }
 
     @Synchronized
     fun forget(entries: Collection<String>) {
         if (entries.isEmpty()) return
-        load().keys.removeAll(entries.toSet())
-        write()
+        if (load().keys.removeAll(entries.toSet())) {
+            dirty = true
+            flush()
+        }
     }
 
     /** The content id of record [id] last read (null: never). */
@@ -153,8 +158,15 @@ class EditStates(private val file: File) {
     @Synchronized
     fun markSeen(id: String, content: String) {
         load()
-        seen[id] = content
+        if (seen.put(id, content) != content) dirty = true
+    }
+
+    /** Write what changed since the last time (once at the end of a run, not per photo). */
+    @Synchronized
+    fun flush() {
+        if (!dirty) return
         write()
+        dirty = false
     }
 
     @Synchronized
@@ -162,6 +174,7 @@ class EditStates(private val file: File) {
         file.delete()
         photos = HashMap()
         seen = HashMap()
+        dirty = false
     }
 
     private fun load(): MutableMap<String, EditState> {

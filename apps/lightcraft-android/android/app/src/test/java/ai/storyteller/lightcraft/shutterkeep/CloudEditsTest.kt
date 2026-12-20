@@ -102,4 +102,22 @@ class CloudEditsTest {
         back.clear()
         assertNull(EditStates(file).get("drive.1"))
     }
+
+    @Test
+    fun manyChangesAreWrittenOnceWhenFlushed() {
+        val file = temp.newFile("edits2.json").also { it.delete() }
+        val states = EditStates(file)
+        for (i in 0 until 1000) {
+            states.put("drive.$i", EditState("sig$i", i.toLong()))
+            states.markSeen("lcedit.$i.d", "c$i")
+        }
+        assertTrue("nothing is written photo by photo", !file.exists())
+        states.flush()
+        val back = EditStates(file)
+        assertEquals(EditState("sig999", 999), back.get("drive.999"))
+        assertEquals("c5", back.seen("lcedit.5.d"))
+        val written = file.lastModified()
+        states.flush()
+        assertEquals("nothing new: not written again", written, file.lastModified())
+    }
 }

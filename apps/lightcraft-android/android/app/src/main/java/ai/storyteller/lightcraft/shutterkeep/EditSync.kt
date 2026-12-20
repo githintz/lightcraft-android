@@ -36,6 +36,7 @@ import java.time.ZoneId
 object EditSync {
     private const val TAG = "ShutterkeepEdits"
     private const val THUMB_EDGE = 512
+    private const val COLLECT_CHUNK = 500
 
     private val lock = Mutex()
 
@@ -100,34 +101,43 @@ object EditSync {
         val wanted = only?.toSet()
         val photos = CloudLibrary.records(app).all().values.filter { !it.removed && (wanted == null || it.photo in wanted) }
         var queued = 0
-        for (r in photos) {
-            val id = r.photo.toULong()
-            val (info, edit) = engine.command { photo(id)?.let { p -> runCatching { p to editOf(id) }.getOrNull() } } ?: continue
-            val fields = fieldsOf(edit, info)
-            val sig = fields.signature()
-            val st = states.get(r.entry)
-            if (st != null && st.signature == sig) continue
-            if (st == null && fields.untouched) {
-                states.put(r.entry, EditState(sig, 0))
-                continue
+        try {
+            // a few hundred photos per call into the engine, not one each (a large library has tens of thousands)
+            for (chunk in photos.chunked(COLLECT_CHUNK)) {
+                val infos = engine.command { chunk.associate { r -> r.photo to photo(r.photo.toULong()) } }
+                for (r in chunk) {
+                    val info = infos[r.photo] ?: continue
+                    val st = states.get(r.entry)
+                    // never edited, rated or flagged here, and nothing sent or taken before: nothing to share
+                    // (most of a large library; its edit isn't read at all)
+                    if (st == null && !info.edited && info.rating.toInt() == 0 && info.flag == PhotoFlag.UNFLAGGED) continue
+                    val id = r.photo.toULong()
+                    val edit = runCatching { engine.command { editOf(id) } }.getOrNull() ?: continue
+                    val fields = fieldsOf(edit, info)
+                    val sig = fields.signature()
+                    if (st != null && st.signature == sig) continue
+                    if (st == null && fields.untouched) continue
+                    val now = System.currentTimeMillis()
+                    // when the settings changed, if that is known and after what was in effect; else now
+                    val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
+                    val thumbnail = if (r.local) thumbnail(engine, id) else null
+                    val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, fields, engineVersion(), thumbnail)
+                    val out = outFile(app, myRecord(app, r.entry))
+                    // what this edit replaces: the last one sent or taken (an earlier one queued wasn't sent)
+                    val base = if (out.isFile) st?.base ?: 0 else st?.modified ?: 0
+                    out.parentFile?.mkdirs()
+                    val tmp = File(out.parentFile, out.name + ".tmp")
+                    tmp.writeBytes(record.encode())
+                    if (!tmp.renameTo(out)) {
+                        out.delete()
+                        tmp.renameTo(out)
+                    }
+                    states.put(r.entry, EditState(sig, modified, base))
+                    queued++
+                }
             }
-            val now = System.currentTimeMillis()
-            // when the settings changed, if that is known and after what was in effect; else now
-            val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
-            val thumbnail = if (r.local) thumbnail(engine, id) else null
-            val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, fields, engineVersion(), thumbnail)
-            val out = outFile(app, myRecord(app, r.entry))
-            // what this edit replaces: the last one sent or taken (an earlier one queued wasn't sent)
-            val base = if (out.isFile) st?.base ?: 0 else st?.modified ?: 0
-            out.parentFile?.mkdirs()
-            val tmp = File(out.parentFile, out.name + ".tmp")
-            tmp.writeBytes(record.encode())
-            if (!tmp.renameTo(out)) {
-                out.delete()
-                tmp.renameTo(out)
-            }
-            states.put(r.entry, EditState(sig, modified, base))
-            queued++
+        } finally {
+            states.flush()
         }
         if (queued > 0) EditWorker.schedule(app)
         return queued
@@ -216,6 +226,7 @@ object EditSync {
             }
             for ((id, content) in read) states.markSeen(id, content)
         }
+        states.flush()
         return applied
     }
 

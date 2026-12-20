@@ -167,6 +167,19 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-20 — Phone warm, refresh stuck on "Reading edits from other devices" (Claude, next CI build)
+- What and why: `EditStates` (edits.json, several MB with ~84k library photos) was written whole on
+  every `put`/`markSeen`, and `EditSync.collect` (on every screen lock, `onStop`, and every refresh)
+  called it for each never-touched photo and made two engine calls per photo. Hours of disk writes:
+  the phone warmed up and the refresh notification never went away. Now changes are kept in memory
+  and written once (`EditStates.flush`, at the end of collect and pull); untouched photos are skipped
+  from `PhotoInfo` alone (no `editOf`, nothing stored); engine lookups go 500 photos per call.
+  (A colour label alone on an otherwise untouched photo is not noticed until it is edited, rated or
+  flagged: `PhotoInfo` has no label.)
+- Files: `shutterkeep/CloudEdits.kt`, `shutterkeep/EditSync.kt`, test `CloudEditsTest`.
+- Tests: app unit tests pass (new `manyChangesAreWrittenOnceWhenFlushed`).
+- Not yet checked (needs phone): warmth, the notification clearing, edits reaching other devices.
+
 ### 2026-12-18 — Library photo LightCraft stopped following: relinked and downloaded again (Claude, CI dev-32)
 - What and why: dev-31 didn't fix the owner's photo. A photo in `Shutterkeep/<entry>/` whose record was
   dropped (`removed`, e.g. deleted then restored with Undo) or lost isn't treated as a library photo, so
