@@ -288,6 +288,14 @@ object CloudLibrary {
             status.update { it.copy(refreshing = true, progress = "Reading the Shutterkeep library", done = 0, total = 0, problem = null, note = null) }
             notifyProgress(app, "Reading the Shutterkeep library", 0, 0)
             val sync = library(app, fresh = true)
+            // nothing new among the library's photos since the last time (another device's edits at
+            // most): their list isn't gone through again, only the edits are taken
+            val count = sync.manifest.changeCount
+            val last = planned?.takeIf { it.first === sync && engine != null }
+            if (!force && last != null && !CloudPlanner.needsPlan(sync.manifest.changedSince(last.second))) {
+                takeEdits(app, engine!!, sync, busy, onChange)
+                return@withContext
+            }
             step(app, "Listing the library's photos", 0, 0)
             val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
             val records = records(app)
@@ -302,7 +310,11 @@ object CloudLibrary {
             }
             val known = records.all()
             val followed = known.values.filter { !it.removed }
-            val present = engine.command { followed.associate { it.photo to (photo(it.photo.toULong()) != null) } }
+            // a few hundred per call into the engine: an open photo isn't kept waiting
+            val present = HashMap<Long, Boolean>()
+            for (chunk in followed.chunked(LOOKUP_CHUNK)) {
+                present += engine.command { chunk.associate { it.photo to (photo(it.photo.toULong()) != null) } }
+            }
             val plan = CloudPlanner.plan(items, known) { present[it] ?: false }
             if (plan.drop.isNotEmpty()) {
                 engine.command { deletePermanently(plan.drop.map { it.photo.toULong() }) }
@@ -353,12 +365,10 @@ object CloudLibrary {
             // 2. pictures of the photos that have none yet
             val byId = items.associateBy { it.id }
             val missing = records.all().values.filter { !it.removed && !it.local && !previewFile(app, it.entry).isFile }.mapNotNull { byId[it.entry] }
-            if (missing.isNotEmpty()) pictures(app, sync, thumbs, missing, onChange)
-            // edits: this device's queued, other devices' taken
-            status.update { it.copy(progress = "Reading edits from other devices", done = 0, total = 0) }
-            notifyProgress(app, "Reading edits from other devices", 0, 0)
-            if (EditSync.pull(app, engine, sync, busy()) > 0) onChange()
-            status.update { it.copy(lastMs = System.currentTimeMillis(), progress = "") }
+            val waiting = if (missing.isNotEmpty()) pictures(app, sync, thumbs, missing, onChange) else 0
+            // gone through: the next refresh skips the photos unless the library changes (or pictures wait)
+            planned = if (waiting == 0) sync to count else null
+            takeEdits(app, engine, sync, busy, onChange)
         } catch (e: Shutterkeep.Unlinked) {
             open = null
             status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }
@@ -380,6 +390,19 @@ object CloudLibrary {
         }
     }
 
+    /** Edits: this device's queued, other devices' taken. */
+    private suspend fun takeEdits(app: Context, engine: Engine, sync: DriveSync, busy: () -> Set<Long>, onChange: suspend () -> Unit) {
+        status.update { it.copy(progress = "Reading edits from other devices", done = 0, total = 0) }
+        notifyProgress(app, "Reading edits from other devices", 0, 0)
+        if (EditSync.pull(app, engine, sync, busy()) > 0) onChange()
+        status.update { it.copy(lastMs = System.currentTimeMillis(), progress = "") }
+    }
+
+    /** The drive and its index's change count when the library's photos were last gone through. */
+    @Volatile private var planned: Pair<DriveSync, Long>? = null
+
+    private const val LOOKUP_CHUNK = 500
+
     /** Show what a refresh is doing, on the Shutterkeep page and in the notification. */
     private fun step(context: Context, what: String, done: Int, total: Int) {
         val text = if (total > 0) "$what: ${"%,d".format(done)} of ${"%,d".format(total)}" else what
@@ -393,8 +416,12 @@ object CloudLibrary {
      * the files themselves when a copy is on such an account, and only a few
      * ([RATIONED_PER_REFRESH]) from files kept only where downloads are rationed (OpenDrive): the
      * others wait for Shutterkeep to pack their thumbnails. [onChange] runs as pictures arrive.
+     *
+     * Returns how many to try again at the next refresh even if the library doesn't change (failed,
+     * or left for Wi-Fi); the ones waiting for Shutterkeep's thumbnails come when it packs them,
+     * which changes the library.
      */
-    private suspend fun pictures(context: Context, sync: DriveSync, thumbs: ThumbPacks.Reader, all: List<MediaItem>, onChange: suspend () -> Unit) {
+    private suspend fun pictures(context: Context, sync: DriveSync, thumbs: ThumbPacks.Reader, all: List<MediaItem>, onChange: suspend () -> Unit): Int {
         // newest first; on mobile data only so many
         val sorted = all.sortedByDescending { it.date ?: 0L }
         val metered = runCatching { context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)
@@ -445,6 +472,7 @@ object CloudLibrary {
                 ).joinToString("\n\n").ifEmpty { null },
             )
         }
+        return failed + later
     }
 
     /** The ongoing notification of a refresh: what it's doing and how far (at most twice a second). */
@@ -609,11 +637,10 @@ object CloudLibrary {
     suspend fun quickProxy(context: Context, engine: Engine, photo: Long): Boolean = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
-        // a larger preview made earlier: only if the engine still has it (else the missing original is read)
-        if (largeMark(app, r.entry).isFile) {
-            if (engine.command { hasSmartPreview(photo.toULong()) }) return@withContext true
-            largeMark(app, r.entry).delete()
-        }
+        // opened before: the engine has its preview already (made again it would also be rendered afresh)
+        if (engine.command { hasSmartPreview(photo.toULong()) }) return@withContext true
+        // a larger preview made earlier is gone: the grid's picture until it is fetched again
+        largeMark(app, r.entry).delete()
         val f = previewFile(app, r.entry).takeIf { it.isFile } ?: return@withContext false
         // (kept upright when it was fetched)
         engine.command { cloudPreview(photo.toULong(), f.readBytes(), 1u) }

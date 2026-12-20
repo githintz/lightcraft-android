@@ -98,7 +98,10 @@ object EditSync {
 
     private suspend fun collectLocked(app: Context, engine: Engine, only: Collection<Long>?): Int {
         val states = states(app)
-        val wanted = only?.toSet()
+        // all of them: only the photos changed since the last look, when the library knows them
+        val since = collectedAt?.takeIf { it.first === engine }?.second
+        val (revision, touched) = engine.command { catalogRevision() to since?.let { photosTouchedSince(it) } }
+        val wanted = (only ?: touched?.map { it.toLong() })?.toSet()
         val photos = CloudLibrary.records(app).all().values.filter { !it.removed && (wanted == null || it.photo in wanted) }
         var queued = 0
         try {
@@ -139,9 +142,13 @@ object EditSync {
         } finally {
             states.flush()
         }
+        if (only == null) collectedAt = engine to revision
         if (queued > 0) EditWorker.schedule(app)
         return queued
     }
+
+    /** The engine and its library's change count when every photo was last looked at ([collectLocked]). */
+    @Volatile private var collectedAt: Pair<Engine, ULong>? = null
 
     /** The photo as edited, [THUMB_EDGE] px, as a base64 JPEG; null when it can't be rendered. */
     private suspend fun thumbnail(engine: Engine, id: ULong): String? = runCatching {

@@ -167,7 +167,22 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-20 — Phone warm, refresh stuck on "Reading edits from other devices" (Claude, next CI build)
+### 2026-12-20 — Only what changed: quicker refresh, edit sharing and opening (Claude, next CI build)
+- What and why: the owner asked for speed with a large library and to handle only what changed.
+  - Refresh: after going through the library's photos it remembers the drive and the index's
+    `changeCount`; the next refresh skips the photo list, plan and pictures when only edit records
+    changed (`CloudPlanner.needsPlan` over `Manifest.changedSince`), and only takes edits. Not with
+    `force` (the Refresh button), nor while pictures failed or wait for Wi-Fi. Engine lookups in 500s.
+  - Edit sharing: `EditSync.collect` over all photos asks only about those changed since its last
+    look (new Rust `catalog_revision`, `photos_touched_since`); all of them the first time.
+  - Opening a library photo: if the engine has its preview already it opens at once (the preview
+    was decoded, encoded and the photo's renders dropped on every open before).
+- Files: `src/lib.rs`, `src/tests.rs`, `shutterkeep/CloudLibrary.kt`, `CloudPhotos.kt`, `EditSync.kt`,
+  test `LargeLibraryTest` (85,000 photos: plan 25 ms, records written/read ~0.2 s, edit states 0.2 s).
+- Tests: cargo `--lib` 29 pass; app unit tests pass.
+- Not yet checked (needs phone): how quick opening and refreshing feel.
+
+### 2026-12-20 — Phone warm, refresh stuck on "Reading edits from other devices" (Claude, CI dev-33)
 - What and why: `EditStates` (edits.json, several MB with ~84k library photos) was written whole on
   every `put`/`markSeen`, and `EditSync.collect` (on every screen lock, `onStop`, and every refresh)
   called it for each never-touched photo and made two engine calls per photo. Hours of disk writes:

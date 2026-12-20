@@ -820,3 +820,22 @@ fn an_edit_from_another_device_is_one_step_back_to_what_was_here() {
     assert_eq!(s.edit_of(id).unwrap().develop, before.develop);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What changed since a moment ago: only the photo edited, not the whole library.
+#[test]
+fn only_the_photos_changed_since_a_revision_are_listed() {
+    let dir = temp_dir("touched-since");
+    let lib = dir.join("library").to_string_lossy().to_string();
+    let s = MobileSession::open(lib, true).unwrap();
+    let ids: Vec<u64> = s.photos().iter().map(|p| p.id).collect();
+    assert!(ids.len() >= 2, "the demo library has photos");
+    let before = s.catalog_revision();
+    assert_eq!(s.photos_touched_since(before), Some(vec![]), "nothing yet");
+    let mut develop: Value = serde_json::from_str(&s.edit_of(ids[1]).unwrap().develop).unwrap();
+    develop["light"]["exposure"] = json!(0.5);
+    let edit = PhotoEdit { develop: develop.to_string(), rating: 2, flag: PhotoFlag::Unflagged, label: None };
+    assert!(s.apply_edit(ids[1], edit, "Exposure".into()).unwrap());
+    assert_eq!(s.photos_touched_since(before), Some(vec![ids[1]]));
+    assert!(s.catalog_revision() > before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

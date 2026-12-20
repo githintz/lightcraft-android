@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.MediaItem
 import com.githin.nikontransfer.cloud.MediaKind
 import com.githin.nikontransfer.cloud.MediaSource
@@ -141,6 +142,13 @@ object CloudPlanner {
      * What a refresh does with the library's [items] (already filtered by [shows]), what was added
      * before ([records]), and which of those photos LightCraft's library still has ([inLibrary]).
      */
+    /**
+     * Whether a refresh has to go through the library's photos again, given the ids of the library
+     * entries that changed since the last time ([Manifest.changedSince]): not when only edit
+     * records changed (another device's edits: [EditSync] takes those).
+     */
+    fun needsPlan(changed: Collection<String>): Boolean = changed.any { !it.startsWith(DriveSync.EDIT_PREFIX) }
+
     fun plan(items: List<MediaItem>, records: Map<String, CloudRecord>, inLibrary: (Long) -> Boolean): CloudPlan {
         val now = items.associateBy { it.id }
         val add = ArrayList<MediaItem>()

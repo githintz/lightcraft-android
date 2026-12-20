@@ -1051,6 +1051,18 @@ impl MobileSession {
         Ok(())
     }
 
+    /// The library's change count now: with [`Self::photos_touched_since`], what changed since a
+    /// moment ago (it starts again each time the library is opened).
+    pub fn catalog_revision(&self) -> u64 {
+        self.lock().catalog.revision
+    }
+
+    /// The photos changed, added or removed since the library's change count was `revision`
+    /// ([`Self::catalog_revision`]); None when that isn't known photo by photo (ask about all).
+    pub fn photos_touched_since(&self, revision: u64) -> Option<Vec<u64>> {
+        self.lock().catalog.touched_since(revision).map(|ids| ids.into_iter().map(|p| p.0).collect())
+    }
+
     /// Where photo `id`'s original file is (None for a demo scene or an unknown photo).
     pub fn photo_path(&self, id: u64) -> Option<String> {
         match &self.lock().catalog.photo(PhotoId(id))?.source {
