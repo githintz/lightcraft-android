@@ -167,7 +167,19 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-20 — Grey tiles fill by themselves; photos open at once (Claude, next CI build)
+### 2026-12-20 — No "Can't show … No such file" while a photo opens; tiles fill faster (Claude, next CI build)
+- What and why: the owner's second video (dev-35): tapping a library photo showed "Can't show
+  _DSC….NEF: No such file" (the editor asked for a render before its preview was made), and tiles
+  filled slowly. `EditorState.ready`: no view or detail render until the file or preview is ready.
+  Tiles: an untouched Shutterkeep photo no longer asks the engine (busy adding photos) for a
+  render; `pictureNow` uses the drive as open now instead of waiting for a refresh to read the
+  newest index, tries Shutterkeep's thumbnail packs first (`lastThumbs`, as the last refresh read
+  them), and fetches 6 at a time.
+- Files: `shutterkeep/CloudLibrary.kt`, `ui/AppViewModel.kt`.
+- Tests run / results: app unit tests pass.
+- Not yet checked (needs phone): the error gone; tile speed on mobile data abroad.
+
+### 2026-12-20 — Grey tiles fill by themselves; photos open at once (Claude, CI dev-35)
 - What and why: the owner's video showed grey grid tiles that only filled after a tap, "No photos in
   LightCraft yet" for a few seconds at start, and a delay between tapping a photo and the editor.
   Grey tiles were photos kept only on OpenDrive, which waited for Shutterkeep's thumbnail packs.

@@ -301,7 +301,7 @@ object CloudLibrary {
             val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
             val records = records(app)
             val libraryDir = engine?.libraryDir
-            val thumbs = ThumbPacks.Reader(sync)
+            val thumbs = ThumbPacks.Reader(sync).also { lastThumbs = sync to it }
             if (engine == null || libraryDir == null) {
                 val known = records.all()
                 // photos new to LightCraft, and ones it has listed but without a picture yet
@@ -633,7 +633,13 @@ object CloudLibrary {
     /** Pictures being fetched for the grid right now (entries), and ones with none to fetch. */
     private val asking = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val noPicture = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-    private val askGate = Semaphore(PARALLEL)
+    private val askGate = Semaphore(ASK_PARALLEL)
+
+    /** Pictures fetched at once for tiles on screen. */
+    private const val ASK_PARALLEL = 6
+
+    /** Shutterkeep's thumbnail list as the last refresh read it, for tiles that ask on their own. */
+    @Volatile private var lastThumbs: Pair<DriveSync, ThumbPacks.Reader>? = null
 
     /**
      * Fetch the grid picture of photo [photo] now, because its tile is on screen (a photo kept only
@@ -648,11 +654,12 @@ object CloudLibrary {
         try {
             askGate.withPermit {
                 if (previewFile(app, r.entry).isFile) return@withPermit true
-                val sync = library(app, fresh = false)
+                // the drive as open now (not waiting for a refresh reading the newest index)
+                val sync = open?.second ?: library(app, fresh = false)
                 val e = sync.manifest.get(r.entry) ?: return@withPermit false
                 val item = MediaItem(r.entry, r.name, MediaKind.of(r.name), MediaSource.DRIVE, e.size, r.content, "", "", null, false, 1)
                 val got = try {
-                    refreshPreview(app, sync, item) != null
+                    packed(app, sync, item) || refreshPreview(app, sync, item) != null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -665,6 +672,14 @@ object CloudLibrary {
         } finally {
             asking -= r.entry
         }
+    }
+
+    /** [item]'s thumbnail from Shutterkeep's packs (on an account without a download allowance), if it has one. */
+    private fun packed(context: Context, sync: DriveSync, item: MediaItem): Boolean {
+        val thumbs = lastThumbs?.takeIf { it.first === sync }?.second ?: return false
+        val (pack, keys) = runCatching { thumbs.byPack(listOf(item.content)) }.getOrNull()?.entries?.firstOrNull() ?: return false
+        val jpeg = runCatching { thumbs.read(pack, keys)[item.content] }.getOrNull() ?: return false
+        return keepPacked(context, item, jpeg)
     }
 
     /**

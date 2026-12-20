@@ -122,6 +122,9 @@ private const val CHOICE_EDGE = 180
 
 class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin? = null) {
     var info by mutableStateOf(info)
+
+    /** Its file or preview is ready to render (until then the editor shows the grid's picture). */
+    internal var ready = false
     var controls by mutableStateOf<List<DevelopControl>>(emptyList())
     var state by mutableStateOf<DevelopState?>(null)
 
@@ -706,9 +709,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return null
         return thumbnails.load(thumbnailKey(photo)) {
             val render = { runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull() }
+            // an untouched Shutterkeep photo has only its library preview: the engine (busy while
+            // photos are added) isn't asked for it
+            val cloudOnly = !photo.edited && CloudLibrary.cloudOnly(getApplication(), photo.id.toLong())
             withContext(e.thumbnails) {
                 // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
-                if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render()
+                if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render.takeUnless { cloudOnly }?.invoke()
             } ?: run {
                 // a Shutterkeep photo with no picture yet (kept only on OpenDrive): fetched now its tile
                 // is on screen (after a moment, so a fast scroll past doesn't fetch every tile)
@@ -2159,6 +2165,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ed.image = thumbnails.peek(thumbnailKey(p)) // a stand-in until the view is rendered
         editor = ed
         watchEdits(ed)
+        if (prepare == null) ed.ready = true
         viewModelScope.launch {
             when (prepare?.invoke() ?: Opening.LOCAL) {
                 Opening.LOCAL -> Unit
@@ -2170,6 +2177,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (editor !== ed) return@launch
+            ed.ready = true
             showPhoto(e, ed, p)
         }
     }
@@ -2278,7 +2286,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun requestView(draft: Boolean = false) {
-        val ed = editor ?: return
+        val ed = editor?.takeIf { it.ready } ?: return
         val vp = ed.viewport
         if (vp.width <= 0 || vp.height <= 0) return
         // the whole photo at the view's size (zoomed in, [requestDetail] adds the part on screen);
@@ -2303,7 +2311,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * pixels: beyond 100 % it is magnified), to draw sharp over the whole-photo render.
      */
     private fun requestDetail() {
-        val ed = editor ?: return
+        val ed = editor?.takeIf { it.ready } ?: return
         val base = ed.image
         val vp = ed.viewport
         val wanted = base?.takeIf { !ed.showingCropView && ed.tool != MainTool.CROP }
