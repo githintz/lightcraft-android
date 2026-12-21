@@ -95,6 +95,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
 | `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
+| `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
 
@@ -114,7 +115,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-39** (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-40** (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -173,6 +174,23 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-21 — Pick/Reject and stars shared with Shutterkeep (Claude, CI dev-40)
+- What and why: the owner asked for culling done in either app to show in the other. LightCraft's
+  Pick/Reject flags and star ratings now go to the library's culling marks (the same ones
+  Shutterkeep's Clean up uses; `AlbumFolders.setFlag/setRating`, no format change), and marks made
+  in Shutterkeep come to LightCraft at each refresh. `EditSync.collect` reports each photo's flag
+  and stars to `CullSync.noteLocal`; `EditWorker` (and the refresh, when marks wait) saves them with
+  `TripFolders.save`; `CloudLibrary.refreshAlbums` then takes the library's changed marks in with
+  `photo.rate`/`photo.flag` (not for photos open in the editor). A mark taken in is recorded as
+  agreed, so it isn't sent back. The first time, LightCraft's existing flags and stars on library
+  photos the library has no mark for are offered to it. The later change wins (each mark's
+  `modified`). Unlinking clears `cull.json`.
+- Files: `shutterkeep/CullSync.kt` (new), `EditSync.kt`, `EditWorker.kt`, `CloudLibrary.kt`,
+  `Shutterkeep.kt`, test `CullStateTest` (6).
+- Tests run / results: `:app:testDebugUnitTest` passes.
+- Shared library: no change.
+- Not yet checked (needs phone): Shutterkeep ROADMAP 0zn.
 
 ### 2026-12-21 — Shutterkeep trips and day albums in the albums menu; edits no longer listed twice (Claude, CI dev-39)
 - What and why: the owner approved the mockup (storage-distributor change log, 2026-12-21) and saw

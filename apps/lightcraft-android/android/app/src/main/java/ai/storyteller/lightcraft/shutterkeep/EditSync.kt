@@ -121,6 +121,8 @@ object EditSync {
                     if (st != null && st.signature == sig) continue
                     if (st == null && fields.untouched) continue
                     val now = System.currentTimeMillis()
+                    // Pick/Reject and stars also go to Shutterkeep's culling marks
+                    CullSync.noteLocal(app, r.entry, fields.flag, fields.rating, now)
                     // when the settings changed, if that is known and after what was in effect; else now
                     val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
                     val thumbnail = if (r.local) thumbnail(engine, id) else null
@@ -255,6 +257,7 @@ object EditSync {
     /** Forget what was known of photos [entries] (taken out of LightCraft). */
     fun forget(context: Context, entries: Collection<String>) {
         states(context).forget(entries)
+        CullSync.forget(context, entries)
         for (e in entries) outFile(context, myRecord(context, e)).delete()
     }
 

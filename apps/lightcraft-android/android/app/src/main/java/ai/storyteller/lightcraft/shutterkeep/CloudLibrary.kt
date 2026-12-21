@@ -280,21 +280,46 @@ object CloudLibrary {
         return TripFolders.read(sync).also { keepTrips(context, sync, it) }
     }
 
+    private fun photoOf(context: Context): Map<String, Long> = records(context).all().values.filter { !it.removed }.associate { it.entry to it.photo }
+
     private fun makeAlbums(context: Context, sync: DriveSync, folders: AlbumFolders) {
         val media = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW))
-        val photoOf = records(context).all().values.filter { !it.removed }.associate { it.entry to it.photo }
-        albums.value = SkAlbums.build(media, folders, photoOf::get)
+        albums.value = SkAlbums.build(media, folders, photoOf(context)::get)
     }
 
-    /** After a refresh: the trips and day albums made again (a problem reading them leaves the last ones). */
-    private suspend fun refreshAlbums(app: Context, sync: DriveSync) {
+    /**
+     * After a refresh: Pick/Reject and stars changed here saved to the library ([CullSync]), the
+     * library's taken, and the trips and day albums made again (a problem leaves the last ones).
+     */
+    private suspend fun refreshAlbums(app: Context, sync: DriveSync, engine: Engine, busy: () -> Set<Long>, onChange: suspend () -> Unit) {
         try {
-            writing.withLock { makeAlbums(app, sync, currentTrips(app, sync)) }
+            val folders = writing.withLock {
+                val f = if (CullSync.waiting(app) > 0 && sync.writable) saveMarks(app, sync) else currentTrips(app, sync)
+                makeAlbums(app, sync, f)
+                f
+            }
+            if (CullSync.take(app, engine, folders, photoOf(app), busy()) > 0) onChange()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "trips", e)
+            Log.w(TAG, "trips and marks", e)
         }
+    }
+
+    /** The trips as the accounts have them, with the marks waiting here put in and saved. */
+    private fun saveMarks(app: Context, sync: DriveSync): AlbumFolders {
+        val folders = TripFolders.read(sync)
+        if (CullSync.putInto(app, folders)) TripFolders.save(sync, folders)
+        CullSync.sent(app, folders)
+        keepTrips(app, sync, folders)
+        return folders
+    }
+
+    /** From [EditWorker], inside [withLibrary]: the marks changed here saved to the library. */
+    internal fun sendMarks(app: Context, sync: DriveSync) {
+        if (CullSync.waiting(app) == 0) return
+        val folders = saveMarks(app, sync)
+        makeAlbums(app, sync, folders)
     }
 
     /** Unlinked: the trips leave with the library. */
@@ -384,7 +409,7 @@ object CloudLibrary {
             val last = planned?.takeIf { it.first === sync && engine != null }
             if (!force && last != null && !CloudPlanner.needsPlan(sync.manifest.changedSince(last.second))) {
                 takeEdits(app, engine!!, sync, busy, onChange)
-                refreshAlbums(app, sync)
+                refreshAlbums(app, sync, engine, busy, onChange)
                 return@withContext
             }
             step(app, "Listing the library's photos", 0, 0)
@@ -464,7 +489,7 @@ object CloudLibrary {
             // gone through: the next refresh skips the photos unless the library changes (or pictures wait)
             planned = if (waiting == 0) sync to count else null
             takeEdits(app, engine, sync, busy, onChange)
-            refreshAlbums(app, sync)
+            refreshAlbums(app, sync, engine, busy, onChange)
         } catch (e: Shutterkeep.Unlinked) {
             open = null
             status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }
