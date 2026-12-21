@@ -177,6 +177,17 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-21 — Swiping in the editor follows the grid's order (Claude, CI dev-45)
+- What and why: in a Shutterkeep trip the owner swiped to the next photo and got the previous one.
+  The grid shows a trip day by day, oldest day first (`tripSegments`), but the editor's neighbours
+  came from `photos`, which is in the library's sort order (newest first). `AppViewModel.gridPhotos()`
+  is now the list in the order the grid shows (the trip's segments flattened, else `photos`, kept
+  until `photos`, `view` or `skAlbums` change); `neighbourInfo`, `showNeighbour` and
+  `prefetchNeighbours` use it. The editor's previews are remembered per view as well.
+- Files: `ui/AppViewModel.kt`, `ui/EditorScreen.kt`.
+- Tests run / results: `:app:compileDebugKotlin` passes; CI runs the rest.
+- Not yet checked (needs a phone): swiping left in a trip opens the next photo of the grid.
+
 ### 2026-12-21 — HDR sets and panoramas made for Shutterkeep (Claude, CI dev-44)
 - What and why: the owner approved the merge mockup (claude.ai/artifact/WtzZ8LDAcEo47hZJ62cec3).
   Shutterkeep finds HDR sets and panoramas in albums where it is turned on and writes them as merge

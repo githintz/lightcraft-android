@@ -1335,8 +1335,8 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         vm.onViewMoved(zoom, offset)
     }
     // the neighbours a swipe brings in, shown from their thumbnails until they're open
-    val next = remember(ed.photoId, vm.photos) { vm.neighbourInfo(1) }
-    val previous = remember(ed.photoId, vm.photos) { vm.neighbourInfo(-1) }
+    val next = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(1) }
+    val previous = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(-1) }
     val nextLook by produceState<ImageBitmap?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
     val previousLook by produceState<ImageBitmap?>(null, previous?.id) { value = previous?.let { vm.thumbnail(it) } }
     Box(

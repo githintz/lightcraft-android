@@ -2541,20 +2541,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * decoded, view rendered and cached), as the desktop does, so swiping to them is instant.
      */
     private fun prefetchNeighbours(e: Engine, ed: EditorState, width: Int, height: Int) {
-        val i = photos.indexOfFirst { it.id == ed.photoId }
+        val shown = gridPhotos()
+        val i = shown.indexOfFirst { it.id == ed.photoId }
         if (i < 0) return
-        for (n in listOfNotNull(photos.getOrNull(i + 1), photos.getOrNull(i - 1))) {
+        for (n in listOfNotNull(shown.getOrNull(i + 1), shown.getOrNull(i - 1))) {
             if (!prefetched.add("${n.id}:${n.settingsHash}:${width}x$height")) continue
             viewModelScope.launch(e.prefetch) { runCatching { e.session.prefetchView(n.id, width.toUInt(), height.toUInt()) } }
         }
+    }
+
+    private var gridCache: Pair<List<Any?>, List<PhotoInfo>>? = null
+
+    /**
+     * The library photos in the order the grid shows them. A trip is shown day by day, oldest day
+     * first, which is not the library's sort order, so swiping follows this list, not [photos].
+     */
+    private fun gridPhotos(): List<PhotoInfo> {
+        val key = listOf(photos, view, skAlbums)
+        gridCache?.let { (k, list) -> if (k.indices.all { k[it] === key[it] }) return list }
+        val list = tripSegments(photos)?.flatMap { it.photos } ?: photos
+        gridCache = key to list
+        return list
     }
 
     /** The library photo a swipe in the editor would open (+1 next, −1 previous), for its preview; none for a gallery photo. */
     fun neighbourInfo(step: Int): PhotoInfo? {
         val ed = editor ?: return null
         if (ed.device != null) return null
-        val i = photos.indexOfFirst { it.id == ed.photoId }
-        return if (i < 0) null else photos.getOrNull(i + step)
+        val shown = gridPhotos()
+        val i = shown.indexOfFirst { it.id == ed.photoId }
+        return if (i < 0) null else shown.getOrNull(i + step)
     }
 
     /** There's a photo a swipe that way would open (+1 next, −1 previous). */
@@ -2585,9 +2601,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             openDevicePhoto(next)
             return
         }
-        val i = photos.indexOfFirst { it.id == ed.photoId }
+        val shown = gridPhotos()
+        val i = shown.indexOfFirst { it.id == ed.photoId }
         if (i < 0) return
-        val next = photos.getOrNull(i + step) ?: return
+        val next = shown.getOrNull(i + step) ?: return
         val e = engine ?: return
         if (ed.adjusting != null) {
             ed.adjusting = null
