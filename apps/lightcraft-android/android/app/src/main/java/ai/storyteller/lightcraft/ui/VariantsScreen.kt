@@ -60,12 +60,32 @@ private const val COMPARE_EDGE = 1600
 
 /**
  * The editor's variant chip, at the top: the variant being edited ("B · Black and white"), and
- * its menu (the Variants sheet).
+ * its menu (the Variants sheet). [compact] (the bar is full: a photo's original downloading) shows
+ * only the variants icon and the variant's letter.
  */
 @Composable
-fun VariantChip(vm: AppViewModel, ed: EditorState, modifier: Modifier = Modifier) {
+fun VariantChip(vm: AppViewModel, ed: EditorState, modifier: Modifier = Modifier, compact: Boolean = false) {
     val v = vm.variants
     val label = if (v.names.size <= 1) "Variants" else v.label(v.current)
+    if (compact) {
+        Row(
+            modifier
+                .height(32.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Lc.pill)
+                .clickable(role = Role.Button) { ed.variantsSheet = true }
+                .semantics { contentDescription = "Edit variants: $label" }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlyphIcon(LcIcon.Versions, null, tint = Color.White, size = 18.dp)
+            if (v.names.size > 1) {
+                Spacer(Modifier.width(4.dp))
+                Text(v.letter(v.current), color = Color.White, fontFamily = Inter, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+        return
+    }
     Row(
         modifier
             .height(32.dp)

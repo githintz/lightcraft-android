@@ -117,7 +117,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-40** (the variants build is CI dev-41, once CI makes it) (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-40** (dev-42: the variant chip fix) (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -176,6 +176,15 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-21 — Variant chip fits beside the download ring (Claude, CI dev-42)
+- What and why: the owner's screenshots showed the variant chip squeezed to "Va…" / "…" while a
+  library photo's original downloads ("Preview"/"Full quality" switch beside it). With that switch
+  shown, the chip is now just the variants icon and the variant's letter (`VariantChip(compact)`).
+- Files: `ui/VariantsScreen.kt`, `ui/EditorScreen.kt`, `AGENTS.md`.
+- Tests run / results: app compiles.
+- Shared library synced from: no change.
+- Not yet checked (needs phone): the top bar of a library photo while its original downloads.
 
 ### 2026-12-21 — Edit variants, compare, synced, saved as variants (Claude, CI dev-41)
 - What and why: the owner approved the "Edits like Lightroom" mockup

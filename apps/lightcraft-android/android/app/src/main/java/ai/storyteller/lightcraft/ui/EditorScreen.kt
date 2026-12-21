@@ -762,7 +762,8 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
             BarButton(MdIcon.ArrowBack, "Back", size = 40.dp, tint = Lc.barIcon, onClick = vm::closeEditor)
             // the variant being edited, and the others (Variants)
             Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-                if (ed.device == null) VariantChip(vm, ed)
+                // with the original's download ring and its switch beside it, only an icon fits
+                if (ed.device == null) VariantChip(vm, ed, compact = ed.cloud != null)
             }
             // a photo from Shutterkeep edited from its preview: its original's download, and the switch to it
             ed.cloud?.let {
