@@ -92,6 +92,14 @@
             tools:replace="screenOrientation" />
 
         <!-- Save to Shutterkeep's background run shows its progress -->
+        <!-- Shutterkeep asks LightCraft to look at its HDR and panorama sets now (it only schedules the merge worker) -->
+        <receiver
+            android:name=".shutterkeep.MergeNudge"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="ai.storyteller.lightcraft.MERGE_NUDGE" />
+            </intent-filter>
+        </receiver>
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

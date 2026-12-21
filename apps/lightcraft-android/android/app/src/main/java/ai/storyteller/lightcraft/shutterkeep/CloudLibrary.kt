@@ -490,6 +490,8 @@ object CloudLibrary {
             planned = if (waiting == 0) sync to count else null
             takeEdits(app, engine, sync, busy, onChange)
             refreshAlbums(app, sync, engine, busy, onChange)
+            // HDR sets and panoramas Shutterkeep found or the user answered
+            if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
         } catch (e: Shutterkeep.Unlinked) {
             open = null
             status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }
@@ -985,6 +987,23 @@ object CloudLibrary {
             records(app).put(listOf(r.copy(local = true)))
             largeMark(app, r.entry).delete()
             counts(app)
+        }
+    }
+
+    /** Library file [entry] downloaded into [target] (checked against its content id), by the app's one open library. */
+    suspend fun downloadEntry(context: Context, entry: String, target: File) = withContext(Dispatchers.IO) {
+        val sync = library(context.applicationContext, fresh = false)
+        target.parentFile?.mkdirs()
+        val part = File(target.parentFile, target.name + ".part")
+        try {
+            sync.download(entry, part)
+        } catch (e: Throwable) {
+            part.delete()
+            throw e
+        }
+        if (!part.renameTo(target)) {
+            part.delete()
+            throw java.io.IOException("can't write ${target.name}")
         }
     }
 

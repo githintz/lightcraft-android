@@ -232,6 +232,7 @@ object Shutterkeep {
     internal fun forgetLink(context: Context) {
         LibraryWorker.cancel(context)
         ImportWorker.cancel(context)
+        MergeWorker.cancel(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()

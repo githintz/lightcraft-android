@@ -177,6 +177,27 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-21 — HDR sets and panoramas made for Shutterkeep (Claude, CI dev-44)
+- What and why: the owner approved the merge mockup (claude.ai/artifact/WtzZ8LDAcEo47hZJ62cec3).
+  Shutterkeep finds HDR sets and panoramas in albums where it is turned on and writes them as merge
+  records (`lcmerge.*`, shared library `MergeSets.kt`); LightCraft makes them. New
+  `shutterkeep/MergeWorker.kt`: for each set's next step (`MergeSet.nextStep`) it downloads the
+  photos into the cache, opens a LightCraft library of its own there (never the user's), runs the
+  engine's `merge.hdr` / `merge.panorama` / `merge.hdrPanorama`: a ≤1024 px preview first (written
+  back as PREVIEWED, or NO_MATCH when a panorama doesn't come out wider than one photo or the merge
+  fails), then, once the user taps Merge in Shutterkeep, the full-size DNG (`uploadMerged`, beside
+  the first photo) and a 4096 px JPEG in the album's `Edited` folder (`uploadEdited`), with grid and
+  small thumbnails packed from the JPEG (`ExportThumbs`). Full-size merges wait for the charger
+  unless the album says otherwise; a merge left unfinished for 2 h is started again. Runs after each
+  library refresh that sees merge records and when Shutterkeep sends `MERGE_NUDGE` (`MergeNudge`
+  receiver, exported, it only schedules the worker). Respects "Use mobile data". Unlinking cancels it.
+- Files: `shutterkeep/MergeWorker.kt` (new), `CloudLibrary.kt` (`downloadEntry`, schedule after
+  refresh), `Shutterkeep.kt` (cancel on unlink), `AndroidManifest.xml`, `lightcraft-cloud/` (sync
+  from storage-distributor ede4b71).
+- Tests run / results: `:app:compileDebugKotlin` passes here; unit tests in CI.
+- Not yet checked (needs phone): everything on a phone (Shutterkeep ROADMAP 0zp): memory of a
+  full-size merge of 45 MP raws on the phone.
+
 ### 2026-12-21 — Variants sheet lists the variants again (Claude, CI dev-43)
 - What and why: the owner saw the Variants sheet with only its heading and the New variant /
   Compare buttons. `LcSheet` scrolls its own column, so the list's `verticalScroll` plus

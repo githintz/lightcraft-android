@@ -614,6 +614,27 @@ class DriveSync private constructor(
         options: UploadOptions,
         onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
         replace: Boolean = false,
+    ): UploadResult = uploadBeside(photoId, file, options, onProgress, replace, edited = true)
+
+    /**
+     * Save a merge of photos (an HDR or panorama DNG) in the album of [photoId], the first photo
+     * merged, beside its originals, under a free name. Like [uploadEdited], a photo read in place
+     * gets an encrypted copy, so a folder read in place is never written to on its drive.
+     */
+    fun uploadMerged(
+        photoId: String,
+        file: PhotoFile,
+        options: UploadOptions,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+    ): UploadResult = uploadBeside(photoId, file, options, onProgress, replace = false, edited = false)
+
+    private fun uploadBeside(
+        photoId: String,
+        file: PhotoFile,
+        options: UploadOptions,
+        onProgress: (phase: String, done: Long, total: Long) -> Unit,
+        replace: Boolean,
+        edited: Boolean,
     ): UploadResult {
         checkWritable()
         check(pulled) { "pull() first" }
@@ -623,8 +644,8 @@ class DriveSync private constructor(
             val photo = manifest.get(photoId)?.takeIf { it.kind == EntryKind.FILE && !it.trashed && !inBin(photoId) }
                 ?: throw CloudException.NotFound("that photo is no longer in the library")
             val album = manifest.effectiveParent(photoId)
-            val parent = if (album == null) folderFor(options, file.captured) else editedFolder(album)
-            val clean = cleanName(file.name) ?: "edited.jpg"
+            val parent = if (album == null) folderFor(options, file.captured) else if (edited) editedFolder(album) else album
+            val clean = cleanName(file.name) ?: if (edited) "edited.jpg" else "merged.dng"
             // the same picture saved again is the same file: keep its name so it's found as already there
             val same = manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.content == content && it.replicas.isNotEmpty() }
             // [replace]: an earlier export of this name the library wrote (never a file read in place) gives way
@@ -847,16 +868,40 @@ class DriveSync private constructor(
      * of what it held before are deleted with the next [save].
      */
     fun writeEditRecord(id: String, data: ByteArray) {
+        require(id.startsWith(EDIT_PREFIX)) { "not an edit record: $id" }
+        writeRecord(id, EDIT_NAME, data)
+    }
+
+    // ---- merge records (`lcmerge.*`, MergeSets.kt): sets of photos to merge and albums' settings,
+    // one small file per set (or album) and device, written like edit records
+
+    /** The merge records that can be read. */
+    fun mergeRecords(): List<Entry> =
+        manifest.entries().filter { it.id.startsWith(MERGE_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+
+    /** Merge record [id], checked against its content id. */
+    fun readMergeRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(MERGE_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no merge record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("merge record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [data] as merge record [id] ([mergeRecordId]), replacing what it held (as [writeEditRecord]). */
+    fun writeMergeRecord(id: String, data: ByteArray) {
+        require(id.startsWith(MERGE_PREFIX)) { "not a merge record: $id" }
+        writeRecord(id, MERGE_NAME, data)
+    }
+
+    private fun writeRecord(id: String, name: String, data: ByteArray) {
         checkWritable()
         check(pulled) { "pull() first" }
-        require(id.startsWith(EDIT_PREFIX)) { "not an edit record: $id" }
-        require(data.size <= EDIT_MAX) { "an edit record of ${data.size} bytes" }
+        require(data.size <= EDIT_MAX) { "a record of ${data.size} bytes" }
         val content = ContentId.of(data)
         val gone = synchronized(edits) {
             val before = manifest.get(id)
             if (before != null && before.content == content && !before.trashed && before.replicas.isNotEmpty()) return
             val old = before?.content?.takeIf { it != content }?.let { c -> before.replicas.map { (a, k) -> Triple(a, k, c) } }.orEmpty()
-            fleet.storeFile(Entry.file(id, EDIT_NAME, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
+            fleet.storeFile(Entry.file(id, name, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
             old
         }
         if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
@@ -1403,6 +1448,16 @@ class DriveSync private constructor(
         const val EDIT_NAME = "lightcraft edit"
         const val EDIT_MAX = 2 shl 20
         private const val EDIT_COPIES = 2
+
+        /** Merge records: `lcmerge.<set or album key>.<device>` ([mergeRecordId], MergeSets.kt). */
+        const val MERGE_PREFIX = "lcmerge."
+        const val MERGE_NAME = "shutterkeep merge"
+
+        /** The merge record device [device] keeps for set or album [key] ([MergeSet.keyOf], [MergeSet.albumKey]). */
+        fun mergeRecordId(key: String, device: String): String = MERGE_PREFIX + key + "." + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** The key a merge record's id names. */
+        fun mergeKeyOf(id: String): String? = id.removePrefix(MERGE_PREFIX).substringBeforeLast('.', "").takeIf { id.startsWith(MERGE_PREFIX) && it.isNotEmpty() }
 
         /** The edit records of the photo stored as [photoEntry] start with this. */
         fun editRecordPrefix(photoEntry: String): String = EDIT_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."

@@ -65,6 +65,53 @@ class EditedSaveTest {
     }
 
     @Test
+    fun `a merge goes beside its first photo in the album, encrypted when the album is read in place`() {
+        val dir = library()
+        val s = open(dir, "dev-mergedsave00001")
+        val account = s.fleet.accounts.first().id
+        val root = plainRoot(dir, account)
+        val album = "Photos/2019/2019-06-14 Anna's wedding"
+        File(root, "$album/DSC_0001.NEF").apply { parentFile.mkdirs(); writeBytes(bytes(5000, 1)) }
+        s.adoptPlain(account, listOf("Photos"))
+        val photo = s.manifest.entries().first { pathOf(s, it.id) == "$album/DSC_0001.NEF" }
+        val before = filesOnDisk(root)
+
+        val merged = assertIs<UploadResult.Stored>(s.uploadMerged(photo.id, file("DSC_0001-HDR.dng", bytes(1200, 5)), UploadOptions()))
+        assertEquals("$album/DSC_0001-HDR.dng", merged.path.joinToString("/"))
+        val again = assertIs<UploadResult.Stored>(s.uploadMerged(photo.id, file("DSC_0001-HDR.dng", bytes(1300, 6)), UploadOptions()))
+        assertEquals("$album/DSC_0001-HDR (1).dng", again.path.joinToString("/"))
+        s.save()
+        assertEquals(before, filesOnDisk(root))
+    }
+
+    @Test
+    fun `merge records written by two devices combine the answer and the work`() {
+        val dir = library()
+        val keep = open(dir, "dev-shutterkeep0001")
+        val book = MergeBook(keep, "Pixel 8")
+        val found = MergeSet(MergeKind.HDR, "album1", listOf("p1", "p2", "p3"), foundAt = 10)
+        val key = MergeSet.keyOf(MergeKind.HDR, found.photos)
+        book.writeAlbum(MergeAlbum("album1", hdr = true, panoramas = false, modified = 5, device = ""))
+        book.writeSet(key, found.copy(work = MergeWork.FOUND, workAt = 10))
+        keep.save()
+
+        val craft = open(dir, "dev-lightcraft00001")
+        val other = MergeBook(craft, "Pixel 8 (LightCraft)")
+        val seen = other.state()
+        assertEquals(MergeStep.PREVIEW, seen.sets.getValue(key).nextStep(seen.settingsFor("album1", null), charging = false))
+        other.writeSet(key, found.copy(work = MergeWork.PREVIEWED, workAt = 20, preview = byteArrayOf(1, 2, 3), previewOf = found.photos))
+        craft.save()
+
+        keep.pull()
+        book.writeSet(key, found.copy(decision = MergeDecision.MERGE, decisionAt = 30))
+        val both = book.state().sets.getValue(key)
+        assertEquals(MergeDecision.MERGE, both.decision)
+        assertEquals(MergeWork.PREVIEWED, both.work)
+        assertEquals("Pixel 8 (LightCraft)", both.workDeviceName)
+        assertEquals(MergeStep.MERGE, both.nextStep(book.state().settingsFor("album1", null), charging = true))
+    }
+
+    @Test
     fun `an export of a photo saved by an app makes the Edited folder beside it`() {
         val dir = library()
         val s = open(dir, "dev-editedsave00003")
