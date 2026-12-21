@@ -114,7 +114,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-38** (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-39** (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -174,7 +174,7 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-21 — Shutterkeep trips and day albums in the albums menu; edits no longer listed twice (Claude, next CI build)
+### 2026-12-21 — Shutterkeep trips and day albums in the albums menu; edits no longer listed twice (Claude, CI dev-39)
 - What and why: the owner approved the mockup (storage-distributor change log, 2026-12-21) and saw
   their two exports (Save to Shutterkeep → the album's `Edited` folder) come back as new photos.
   (1) `CloudPlanner.shows` leaves out files in an `Edited` folder (any case, or below one:
