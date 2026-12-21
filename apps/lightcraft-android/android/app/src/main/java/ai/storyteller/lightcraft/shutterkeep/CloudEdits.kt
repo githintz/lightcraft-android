@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -17,7 +18,19 @@ import java.security.MessageDigest
  * What an edit record carries of a photo: LightCraft's develop settings (JSON, whole), its
  * rating, flag (`none`, `pick`, `reject`) and colour label. Never pixels.
  */
-data class EditFields(val develop: String, val rating: Int, val flag: String, val label: String?, val edited: Boolean) {
+data class EditFields(
+    val develop: String,
+    val rating: Int,
+    val flag: String,
+    val label: String?,
+    val edited: Boolean,
+    /** The photo's edit variants, in order (the one in [develop] among them); empty: none made. */
+    val variants: List<VariantRecord> = emptyList(),
+    /** The variant whose settings are [develop]. */
+    val variant: String? = null,
+    /** The variant shown in place of the photo (null: [variant]). */
+    val main: String? = null,
+) {
     /**
      * What changes when the user changes the photo. A photo never edited counts by its rating, flag
      * and label only, so settings LightCraft gives it itself (an import's, once its original
@@ -25,13 +38,21 @@ data class EditFields(val develop: String, val rating: Int, val flag: String, va
      */
     fun signature(): String {
         val develop = if (edited) develop else ""
-        val text = listOf(develop, rating.toString(), flag, label.orEmpty()).joinToString("\u0000")
+        val parts = mutableListOf(develop, rating.toString(), flag, label.orEmpty())
+        // only when there are variants, so records sent before them aren't all sent again
+        if (variants.isNotEmpty() || variant != null || main != null) {
+            parts += listOf(variant.orEmpty(), main.orEmpty()) + variants.flatMap { listOf(it.name, it.created, it.develop) }
+        }
+        val text = parts.joinToString("\u0000")
         return MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
     }
 
     /** Nothing a user did: never edited, no stars, no flag, no label. */
     val untouched: Boolean get() = !edited && rating == 0 && flag == "none" && label == null
 }
+
+/** One edit variant of a photo: its [name], when it was made, and its whole develop settings (JSON). */
+data class VariantRecord(val name: String, val created: String, val develop: String)
 
 /**
  * One device's edit of one library photo, as stored in the library's entry
@@ -69,6 +90,19 @@ data class EditRecord(
             put("flag", JsonPrimitive(fields.flag))
             put("label", fields.label?.let(::JsonPrimitive) ?: JsonNull)
             thumbnail?.let { put("thumbnail", JsonPrimitive(it)) }
+            // variants (optional: a record without them is read as one edit, as before)
+            fields.variant?.let { put("variant", JsonPrimitive(it)) }
+            fields.main?.let { put("main", JsonPrimitive(it)) }
+            if (fields.variants.isNotEmpty()) {
+                put(
+                    "variants",
+                    JsonArray(
+                        fields.variants.map { v ->
+                            JsonObject(mapOf("name" to JsonPrimitive(v.name), "created" to JsonPrimitive(v.created), "develop" to Json.parseToJsonElement(v.develop)))
+                        },
+                    ),
+                )
+            }
         },
     ).toString().toByteArray()
 
@@ -98,6 +132,14 @@ data class EditRecord(
                     flag = flag,
                     label = o.text("label")?.takeIf { it.isNotEmpty() },
                     edited = o["edited"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true,
+                    variants = (o["variants"] as? JsonArray).orEmpty().mapNotNull { v ->
+                        val vo = v as? JsonObject ?: return@mapNotNull null
+                        val name = vo.text("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val settings = vo["develop"] as? JsonObject ?: return@mapNotNull null
+                        VariantRecord(name, vo.text("created").orEmpty(), settings.toString())
+                    }.distinctBy { it.name },
+                    variant = o.text("variant")?.takeIf { it.isNotBlank() },
+                    main = o.text("main")?.takeIf { it.isNotBlank() },
                 ),
                 engine = o.text("engine") ?: "",
                 thumbnail = o.text("thumbnail"),

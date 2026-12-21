@@ -95,6 +95,8 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
 | `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
+| `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
+| `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
@@ -115,7 +117,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-40** (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-40** (the variants build is CI dev-41, once CI makes it) (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -174,6 +176,29 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-21 — Edit variants, compare, synced, saved as variants (Claude, CI dev-41)
+- What and why: the owner approved the "Edits like Lightroom" mockup
+  (claude.ai/artifact/YHWM8o6AnFnXSkFj5PSYQJ). A photo can have several edits ("variants"): a chip
+  at the top of the editor names the one being edited and opens the Variants sheet (tap to edit
+  one; New variant from scratch or a copy of this one; rename, make main, delete). Compare shows
+  two (or one and the original) side by side, split or flipped. Variants sync to other devices in
+  the edit records (new optional keys `variants`, `variant`, `main`; the signature counts them only
+  when present, so old records aren't sent again; the record's thumbnail is the main variant's look,
+  which Shutterkeep shows in place of the photo). Save to Shutterkeep with variants offers which to
+  save, named "DSC_1234 (Name).jpg" in the album's `Edited` folder; saving one again replaces its
+  file (`Outbox` replace flag → `DriveSync.uploadEdited(replace = true)`, the old one to the trash).
+  Engine: `version.set` (another device's versions); mobile `export_settings` (export a variant's
+  settings without changing the photo's), via `Session::with_develop`.
+- Files: `variants/Variants.kt` (new), `ui/VariantsScreen.kt` (new), `ui/AppViewModel.kt`,
+  `ui/EditorScreen.kt`, `shutterkeep/CloudEdits.kt`, `EditSync.kt`, `Outbox.kt`, `SaveWorker.kt`,
+  `Shutterkeep.kt`; `crates/engine/src/cmd/develop.rs`, `lib.rs`, `tests.rs`; `src/lib.rs`;
+  shared library synced (`EditLooks.kt`, `DriveSync.uploadEdited(replace)`).
+- Tests run / results: `:app:testDebugUnitTest` passes (new `VariantsTest`, records and outbox tests);
+  `cargo test -p lightcraft-engine versions_` passes; shared-library tests pass in Shutterkeep's repo.
+- Shared library synced from: storage-distributor 0d7f3a8.
+- Not yet checked (needs phone): everything on screen (Shutterkeep ROADMAP 0zo); a variant made on
+  one phone reaching another.
 
 ### 2026-12-21 — Pick/Reject and stars shared with Shutterkeep (Claude, CI dev-40)
 - What and why: the owner asked for culling done in either app to show in the other. LightCraft's

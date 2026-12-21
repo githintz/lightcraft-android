@@ -1548,6 +1548,29 @@ impl MobileSession {
         })
     }
 
+    /// [`Self::export`] of photo `id` developed as `settings_json` (a variant's whole develop
+    /// settings) in place of its own, which stay as they are.
+    pub fn export_settings(&self, id: u64, options_json: String, settings_json: String) -> Result<ExportedFile, MobileError> {
+        let o = export_options(&options_json)?;
+        let v: serde_json::Value = serde_json::from_str(&settings_json).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+        let prepared = {
+            let mut s = self.lock();
+            let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+            let look = d.merged(&v).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+            s.with_develop(PhotoId(id), look, |s| export::prepare_export(s, PhotoId(id), &o, 1))
+                .map_err(|e| MobileError::Command(e.to_string()))?
+                .map_err(MobileError::Render)?
+        };
+        let out = prepared.run().map_err(MobileError::Render)?;
+        Ok(ExportedFile {
+            mime_type: mime_type(&out.file_name).into(),
+            file_name: out.file_name,
+            bytes: out.bytes,
+            width: u32::try_from(out.width).unwrap_or(u32::MAX),
+            height: u32::try_from(out.height).unwrap_or(u32::MAX),
+        })
+    }
+
     /// The size photo `id` exports at with `options_json` (as [`Self::export`] reads it), its crop
     /// and the size options applied: what the export sheet shows.
     pub fn export_size(&self, id: u64, options_json: String) -> Result<ImageSize, MobileError> {

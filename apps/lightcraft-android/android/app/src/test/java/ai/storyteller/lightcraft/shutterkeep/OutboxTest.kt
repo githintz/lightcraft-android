@@ -92,4 +92,21 @@ class OutboxTest {
         box.pending().forEach(box::remove)
         assertFalse(File(temp.root, "outbox").exists() && File(temp.root, "outbox").walk().any { it.isFile })
     }
+
+    @Test
+    fun aVariantSavedAgainReplacesTheOneWaitingAndKeepsItsName() {
+        val box = Outbox(File(temp.root, "outbox"))
+        box.add("DSC_1 (Warm).jpg", byteArrayOf(1), day, forEntry = "drive.aa", replace = true)
+        val again = box.add("DSC_1 (Warm).jpg", byteArrayOf(2), day.plusDays(1), forEntry = "drive.aa", replace = true)
+        assertEquals("DSC_1 (Warm).jpg", again.name)
+        val waiting = box.pending()
+        assertEquals(1, waiting.size)
+        assertArrayEquals(byteArrayOf(2), waiting.single().file.readBytes())
+        assertTrue(waiting.single().replace)
+        assertEquals("drive.aa", waiting.single().forEntry)
+        // an ordinary save of the same name is kept beside it, and doesn't replace
+        val plain = box.add("DSC_1 (Warm).jpg", byteArrayOf(3), day.plusDays(1), forEntry = "drive.aa")
+        assertFalse(plain.replace)
+        assertEquals(2, box.count())
+    }
 }

@@ -203,9 +203,14 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
             onShareTo = { vm.export(vm.exportChoice, share = true) },
             onExportAs = { exportFor = true },
             onSave = { exportFor = false },
-            onShutterkeep = if (shutterkeep.linked) vm::saveToShutterkeep else null,
+            // with variants, which ones to save
+            onShutterkeep = if (shutterkeep.linked) ({ if (vm.variants.names.size > 1) ed.saveVariants = true else vm.saveToShutterkeep() }) else null,
         )
     }
+    LaunchedEffect(ed.photoId) { vm.loadVariants() }
+    OverlayHost(ed.variantsSheet.takeIf { it }) { VariantsSheet(vm, ed) { ed.variantsSheet = false } }
+    OverlayHost(ed.comparePage.takeIf { it }) { ComparePage(vm, ed) { ed.comparePage = false } }
+    OverlayHost(ed.saveVariants.takeIf { it }) { SaveVariantsSheet(vm, ed) { ed.saveVariants = false } }
     // the phone's files, for Import Profiles (kept while the picker is open, whatever the sheet does)
     val pickProfiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.importProfiles(it) }
     OverlayHost(ed.viewOptions.takeIf { it }) { ViewOptionsSheet(vm) { ed.viewOptions = false } }
@@ -755,7 +760,10 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
                 return@Row
             }
             BarButton(MdIcon.ArrowBack, "Back", size = 40.dp, tint = Lc.barIcon, onClick = vm::closeEditor)
-            Spacer(Modifier.weight(1f))
+            // the variant being edited, and the others (Variants)
+            Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                if (ed.device == null) VariantChip(vm, ed)
+            }
             // a photo from Shutterkeep edited from its preview: its original's download, and the switch to it
             ed.cloud?.let {
                 CloudQuality(vm, it)

@@ -33,7 +33,10 @@ import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
+import com.githin.nikontransfer.cloud.EditLook
 import com.githin.nikontransfer.cloud.TripFolders
+import ai.storyteller.lightcraft.variants.VariantStore
+import ai.storyteller.lightcraft.variants.Variants
 import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
@@ -283,6 +286,11 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
 
     /** Versions' page is open over the editor (the undo card's). */
     var versionsPage by mutableStateOf(false)
+
+    /** The Variants sheet (the variant chip's), Compare, and Save to Shutterkeep with variants are open. */
+    var variantsSheet by mutableStateOf(false)
+    var comparePage by mutableStateOf(false)
+    var saveVariants by mutableStateOf(false)
 
     /** Copy Settings' page of settings groups is open over the editor (its More menu). */
     var copyPicker by mutableStateOf(false)
@@ -3723,6 +3731,118 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         edit(render = false, after = { loadVersions() }) { s -> doomed.forEach { i -> s.execute("version.delete", JSONObject().put("index", i).toString()) } }
     }
 
+    // ---- edit variants (ROADMAP › "Edits like Lightroom")
+
+    /** The edited photo's edit variants ([Variants.single] until one is made). */
+    var variants by mutableStateOf(Variants.single)
+        private set
+
+    fun loadVariants() {
+        val ed = editor ?: return
+        variants = VariantStore.get(getApplication(), ed.photoId.toLong())
+    }
+
+    /** The named version holding variant [name]'s settings, as `version.restore` takes it. */
+    private fun MobileSession.variantIndex(id: ULong, name: String): Int? =
+        parseVersions(execute("photo.inspect", JSONObject().put("id", id.toLong()).toString()))
+            .firstOrNull { !it.auto && it.name == Variants.versionName(name) }?.index
+
+    /** Keep the settings being edited as variant [name]'s version. */
+    private fun MobileSession.keepVariant(id: ULong, name: String) {
+        val i = variantIndex(id, name)
+        if (i != null) execute("version.update", JSONObject().put("index", i).toString())
+        else execute("version.create", JSONObject().put("name", Variants.versionName(name)).toString())
+    }
+
+    /** Change the edited photo's variants by [change] (on the engine; null: no change), then keep and share them. */
+    private fun variantOp(change: (MobileSession, ULong, Variants) -> Variants?) {
+        val ed = editor ?: return
+        val app = getApplication<Application>()
+        val before = VariantStore.get(app, ed.photoId.toLong())
+        var after: Variants? = null
+        edit(after = {
+            after?.let {
+                VariantStore.put(app, ed.photoId.toLong(), it)
+                if (editor === ed) variants = it
+            }
+            refreshToolState()
+            loadVersions()
+            shareEdits(listOf(ed.photoId))
+        }) { s -> after = change(s, ed.photoId, before) }
+    }
+
+    /** A new variant, edited from now on: [fromScratch] from the unedited photo, else a copy of the one being edited. */
+    fun newVariant(fromScratch: Boolean) = variantOp { s, id, v ->
+        val name = v.nextName()
+        s.keepVariant(id, v.current)
+        if (fromScratch) s.execute("develop.reset", "{}")
+        v.copy(names = v.names + name, current = name)
+    }
+
+    /** Edit variant [name] (the one being edited is kept first). */
+    fun switchVariant(name: String) = variantOp { s, id, v ->
+        if (name == v.current || name !in v.names) return@variantOp null
+        s.keepVariant(id, v.current)
+        s.variantIndex(id, name)?.let { s.execute("version.restore", JSONObject().put("index", it).toString()) }
+        v.copy(current = name)
+    }
+
+    fun renameVariant(old: String, new: String) = variantOp { s, id, v ->
+        val name = Variants.cleanName(new)
+        if (name.isEmpty() || name.toIntOrNull() != null || name in v.names || old !in v.names) return@variantOp null
+        s.variantIndex(id, old)?.let { s.execute("version.rename", JSONObject().put("index", it).put("name", Variants.versionName(name)).toString()) }
+        fun r(n: String) = if (n == old) name else n
+        Variants(v.names.map(::r), r(v.current), v.main?.let(::r))
+    }
+
+    /** Delete variant [name]; when it's the one being edited, the main one (or the first) is edited instead. */
+    fun deleteVariant(name: String) = variantOp { s, id, v ->
+        if (v.names.size <= 1 || name !in v.names) return@variantOp null
+        var current = v.current
+        if (name == v.current) {
+            current = v.mainName.takeIf { it != name } ?: v.names.first { it != name }
+            s.variantIndex(id, current)?.let { s.execute("version.restore", JSONObject().put("index", it).toString()) }
+        }
+        s.variantIndex(id, name)?.let { s.execute("version.delete", JSONObject().put("index", it).toString()) }
+        Variants(v.names - name, current, v.main?.takeIf { it != name })
+    }
+
+    /** Variant [name] is shown in place of the photo (Shutterkeep) and saved first. */
+    fun makeMain(name: String) {
+        val ed = editor ?: return
+        val app = getApplication<Application>()
+        val v = VariantStore.get(app, ed.photoId.toLong())
+        if (name !in v.names) return
+        val now = v.copy(main = name)
+        VariantStore.put(app, ed.photoId.toLong(), now)
+        variants = now
+        say("${now.label(name)} is the main edit")
+        shareEdits(listOf(ed.photoId))
+    }
+
+    /** Each variant's whole develop settings (the one being edited: as it is now). */
+    suspend fun variantSettings(): Map<String, String> {
+        val ed = editor ?: return emptyMap()
+        val e = engine ?: return emptyMap()
+        val v = variants
+        return runCatching {
+            e.command {
+                val o = JSONObject(execute("photo.inspect", JSONObject().put("id", ed.photoId.toLong()).toString()))
+                val saved = parseVersions(o.toString()).mapNotNull { ver -> Variants.variantOf(ver.name, ver.auto)?.let { it to ver.settings } }.toMap()
+                v.names.mapNotNull { n -> if (n == v.current) o.optJSONObject("develop")?.toString()?.let { n to it } else saved[n]?.let { n to it } }.toMap()
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    /** The edited photo unedited (as imported), long edge [edge]. */
+    suspend fun originalPreview(edge: Int): ImageBitmap? {
+        val ed = editor ?: return null
+        val e = engine ?: return null
+        return withContext(e.looks) {
+            runCatching { e.session.renderResetThumbnail(ed.photoId, "import", null, edge.toUInt()).toImageBitmap() }.getOrNull()
+        }
+    }
+
     /** The edited photo with whole develop [settings] (a version's), long edge [edge]. */
     suspend fun settingsPreview(settings: String, edge: Int): ImageBitmap? {
         val ed = editor ?: return null
@@ -4028,27 +4148,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Shutterkeep manages: kept on the phone until it's sent, in the background, into the
      * `Edited` folder of the photo's album when it is a library photo, else LightCraft/<year>/<day>.
      */
-    fun saveToShutterkeep() {
+    fun saveToShutterkeep() = saveToShutterkeep(null)
+
+    /**
+     * As [saveToShutterkeep], for each of the edited photo's variants [names] (null: the one being
+     * edited, under the export's own name). A variant's file is named after it, "DSC_1234
+     * (Warm).jpg", and saving it again replaces the earlier one (that goes to the trash).
+     */
+    fun saveToShutterkeep(names: List<String>?) {
         val ed = editor ?: return
         val e = engine ?: return
         if (ed.exporting) return
         ed.exporting = true
-        val choice = exportChoice
-        val options = choice.json()
+        val options = exportChoice.json()
+        val v = variants
         viewModelScope.launch {
+            val settings = if (names != null) variantSettings() else emptyMap()
             val result = runCatching {
                 awaitOriginal(e, ed)
                 withContext(Dispatchers.IO) {
-                    val file = e.session.export(ed.photoId, options)
                     // a library photo's export goes into its album's Edited folder
                     val entry = CloudLibrary.records(getApplication()).forPhoto(ed.photoId.toLong())?.entry
-                    Shutterkeep.save(getApplication(), file.fileName, file.bytes, forEntry = entry)
-                    file to (entry != null)
+                    val saved = ArrayList<String>()
+                    for (n in names ?: listOf(null)) {
+                        val file = if (n == null || n == v.current) e.session.export(ed.photoId, options)
+                        else e.session.exportSettings(ed.photoId, options, settings[n] ?: continue)
+                        val name = if (n == null) file.fileName else EditLook.exportName(file.fileName, n, file.fileName.substringAfterLast('.', "jpg"))
+                        Shutterkeep.save(getApplication(), name, file.bytes, forEntry = entry, replace = n != null)
+                        saved += name
+                    }
+                    saved to (entry != null)
                 }
             }
             ed.exporting = false
             result
-                .onSuccess { (file, edited) -> say(if (edited) "Saving ${file.fileName} to the album's Edited folder in Shutterkeep" else "Saving ${file.fileName} to Shutterkeep") }
+                .onSuccess { (saved, edited) ->
+                    val what = saved.singleOrNull() ?: "${saved.size} edits"
+                    say(if (edited) "Saving $what to the album's Edited folder in Shutterkeep" else "Saving $what to Shutterkeep")
+                }
                 .onFailure { say("Couldn't save to Shutterkeep: ${it.message}") }
         }
     }

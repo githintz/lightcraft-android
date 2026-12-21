@@ -1402,6 +1402,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("version.update", "Update Version with Current Settings", [], None, "{index}", has_active, |s, p| {
             edit_version(s, p, "version.update", "Update Version", |v, current| v.settings = current)
         }),
+        cmd!(
+            "version.set",
+            "Set Versions",
+            [],
+            None,
+            "{id, versions: [{name, created, settings, auto?}]} — photo `id`'s versions replaced whole (versions synced from another device); not an undo step of its own",
+            always,
+            |s, p| {
+                let c = "version.set";
+                let id = PhotoId(p.get("id").and_then(Value::as_u64).ok_or_else(|| bad(c, "missing `id`"))?);
+                if s.catalog.photo(id).is_none() {
+                    return Err(bad(c, "no such photo"));
+                }
+                let versions: Vec<Version> = serde_json::from_value(p.get("versions").cloned().unwrap_or(Value::Null)).map_err(|e| bad(c, format!("versions: {e}")))?;
+                s.commit("Versions from another device", Op::SetVersions { id, versions })?;
+                ok()
+            }
+        ),
         cmd!("history.clear", "Clear History", [], None, "{} — keeps the current settings as the only step", has_active, |s, _| {
             let id = active(s, "history.clear")?;
             let d = s.develop_of(id).unwrap_or_default();

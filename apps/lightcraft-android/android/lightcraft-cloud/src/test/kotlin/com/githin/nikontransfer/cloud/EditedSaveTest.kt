@@ -76,6 +76,34 @@ class EditedSaveTest {
     }
 
     @Test
+    fun `saving a variant again replaces its earlier export but never a file read in place`() {
+        val dir = library()
+        val s = open(dir, "dev-editedsave00005")
+        val up = assertIs<UploadResult.Stored>(s.upload(file("DSC_0050.NEF", bytes(3000, 8)), UploadOptions(folder = "Photos")))
+        val name = EditLook.exportName("DSC_0050.NEF", "Warm", "jpg")
+        val first = assertIs<UploadResult.Stored>(s.uploadEdited(up.entryId, file(name, bytes(600, 9)), UploadOptions(folder = "Photos"), replace = true))
+        val second = assertIs<UploadResult.Stored>(s.uploadEdited(up.entryId, file(name, bytes(650, 10)), UploadOptions(folder = "Photos"), replace = true))
+        assertEquals("DSC_0050 (Warm).jpg", second.path.last())
+        assertTrue(s.manifest.get(first.entryId)!!.trashed, "the earlier export goes to the trash")
+        // without replace, a second one is numbered
+        val third = assertIs<UploadResult.Stored>(s.uploadEdited(up.entryId, file(name, bytes(700, 11)), UploadOptions(folder = "Photos")))
+        assertEquals("DSC_0050 (Warm) (1).jpg", third.path.last())
+
+        // an archive's own export of the same name, read in place, stays
+        val account = s.fleet.accounts.first().id
+        val root = plainRoot(dir, account)
+        val album = "Photos/2019/2019-06-14 Anna's wedding"
+        File(root, "$album/DSC_0001.NEF").apply { parentFile.mkdirs(); writeBytes(bytes(5000, 12)) }
+        File(root, "$album/Edited/DSC_0001 (Warm).jpg").apply { parentFile.mkdirs(); writeBytes(bytes(900, 13)) }
+        s.adoptPlain(account, listOf("Photos"))
+        val photo = s.manifest.entries().first { pathOf(s, it.id) == "$album/DSC_0001.NEF" }
+        val archived = s.manifest.entries().first { pathOf(s, it.id) == "$album/Edited/DSC_0001 (Warm).jpg" }
+        val saved = assertIs<UploadResult.Stored>(s.uploadEdited(photo.id, file("DSC_0001 (Warm).jpg", bytes(800, 14)), UploadOptions(), replace = true))
+        assertEquals("DSC_0001 (Warm) (1).jpg", saved.path.last())
+        assertTrue(!s.manifest.get(archived.id)!!.trashed)
+    }
+
+    @Test
     fun `a photo no longer in the library can't take an edited version`() {
         val dir = library()
         val s = open(dir, "dev-editedsave00004")

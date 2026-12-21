@@ -631,6 +631,24 @@ fn versions_history_and_reset() {
 }
 
 #[test]
+fn versions_set_from_another_device() {
+    let mut s = demo();
+    s.execute("develop.set", &json!({"control": "light.exposure", "value": 1.0})).unwrap();
+    s.execute("version.create", &json!({"name": "Warm"})).unwrap();
+    let id = s.active().unwrap();
+    let versions = s.catalog.photo(id).unwrap().versions.clone();
+    let mut sent = serde_json::to_value(&versions).unwrap();
+    sent[0]["name"] = json!("Moody");
+    s.execute("version.set", &json!({"id": id.0, "versions": sent})).unwrap();
+    let now = &s.catalog.photo(id).unwrap().versions;
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].name, "Moody");
+    assert_eq!(now[0].settings.light.exposure, 1.0);
+    assert!(s.execute("version.set", &json!({"id": 999_999, "versions": []})).is_err());
+    assert!(s.execute("version.set", &json!({"id": id.0, "versions": "no"})).is_err());
+}
+
+#[test]
 fn op_log_replay_reproduces_catalog() {
     let mut s = demo();
     let snap = s.catalog.to_snapshot();

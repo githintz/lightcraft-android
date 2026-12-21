@@ -120,4 +120,22 @@ class CloudEditsTest {
         states.flush()
         assertEquals("nothing new: not written again", written, file.lastModified())
     }
+
+    @Test
+    fun variantsReadBackAsWrittenAndRecordsWithoutThemAreUnchanged() {
+        val plain = fields(1.0)
+        val withVariants = plain.copy(
+            variants = listOf(VariantRecord("Edit", "2026-12-21T10:00:00", """{"light":{"exposure":1.0}}"""), VariantRecord("Warm", "2026-12-21T10:05:00", """{"light":{"exposure":0.3}}""")),
+            variant = "Edit",
+            main = "Warm",
+        )
+        val r = record(5, f = withVariants)
+        assertEquals(r, EditRecord.decode(r.encode()))
+        // a record from before variants: no variant keys, and its signature as before
+        val old = record(5).encode().decodeToString()
+        assertTrue(old, !old.contains("variant") && !old.contains("\"main\""))
+        assertEquals(EditFields(plain.develop, 0, "none", null, true).signature(), plain.signature())
+        assertNotEquals(plain.signature(), withVariants.signature())
+        assertNotEquals(withVariants.signature(), withVariants.copy(main = "Edit").signature())
+    }
 }

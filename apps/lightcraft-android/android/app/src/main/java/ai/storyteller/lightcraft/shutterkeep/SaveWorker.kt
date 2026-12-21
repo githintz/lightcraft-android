@@ -99,7 +99,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             // when that photo has gone from the library, into LightCraft's own folders as before
             val result = item.forEntry?.let { entry ->
                 try {
-                    sync.uploadEdited(entry, photo, Shutterkeep.options, onProgress)
+                    sync.uploadEdited(entry, photo, Shutterkeep.options, onProgress, replace = item.replace)
                 } catch (e: CloudException.NotFound) {
                     null
                 }

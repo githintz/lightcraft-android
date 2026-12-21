@@ -5,6 +5,8 @@ import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
 import ai.storyteller.lightcraft.core.engineVersion
 import ai.storyteller.lightcraft.engine.Engine
+import ai.storyteller.lightcraft.variants.VariantStore
+import ai.storyteller.lightcraft.variants.Variants
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
@@ -16,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -116,7 +120,7 @@ object EditSync {
                     if (st == null && !info.edited && info.rating.toInt() == 0 && info.flag == PhotoFlag.UNFLAGGED) continue
                     val id = r.photo.toULong()
                     val edit = runCatching { engine.command { editOf(id) } }.getOrNull() ?: continue
-                    val fields = fieldsOf(edit, info)
+                    val fields = withVariants(app, engine, id, r.photo, fieldsOf(edit, info))
                     val sig = fields.signature()
                     if (st != null && st.signature == sig) continue
                     if (st == null && fields.untouched) continue
@@ -125,7 +129,9 @@ object EditSync {
                     CullSync.noteLocal(app, r.entry, fields.flag, fields.rating, now)
                     // when the settings changed, if that is known and after what was in effect; else now
                     val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
-                    val thumbnail = if (r.local) thumbnail(engine, id) else null
+                    // the look shown in Shutterkeep: the main variant's
+                    val mainLook = fields.main?.takeIf { it != fields.variant }?.let { m -> fields.variants.firstOrNull { it.name == m }?.develop }
+                    val thumbnail = if (r.local) thumbnail(engine, id, mainLook) else null
                     val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, fields, engineVersion(), thumbnail)
                     val out = outFile(app, myRecord(app, r.entry))
                     // what this edit replaces: the last one sent or taken (an earlier one queued wasn't sent)
@@ -152,9 +158,60 @@ object EditSync {
     /** The engine and its library's change count when every photo was last looked at ([collectLocked]). */
     @Volatile private var collectedAt: Pair<Engine, ULong>? = null
 
-    /** The photo as edited, [THUMB_EDGE] px, as a base64 JPEG; null when it can't be rendered. */
-    private suspend fun thumbnail(engine: Engine, id: ULong): String? = runCatching {
-        val r = withContext(engine.thumbnails) { engine.session.renderThumbnail(id, THUMB_EDGE.toUInt()) }
+    /**
+     * Photo [id]'s variants added to [fields] (none when none were made): each one's settings, the
+     * one being edited from [fields] itself, the others from their versions.
+     */
+    private suspend fun withVariants(app: Context, engine: Engine, id: ULong, photo: Long, fields: EditFields): EditFields {
+        if (!VariantStore.has(app, photo)) return fields
+        val v = VariantStore.get(app, photo)
+        val saved = runCatching {
+            val o = JSONObject(engine.command { execute("photo.inspect", JSONObject().put("id", id.toLong()).toString()) })
+            val a = o.optJSONArray("versions") ?: JSONArray()
+            (0 until a.length()).mapNotNull { i ->
+                val ver = a.optJSONObject(i) ?: return@mapNotNull null
+                val name = Variants.variantOf(ver.optString("name"), ver.optBoolean("auto")) ?: return@mapNotNull null
+                val settings = ver.optJSONObject("settings") ?: return@mapNotNull null
+                name to VariantRecord(name, ver.optString("created"), settings.toString())
+            }.toMap()
+        }.getOrDefault(emptyMap())
+        val list = v.names.mapNotNull { n -> if (n == v.current) VariantRecord(n, saved[n]?.created.orEmpty(), fields.develop) else saved[n] }
+        return fields.copy(variants = list, variant = v.current, main = v.main)
+    }
+
+    /**
+     * Another device's variants of photo [id] ([fields], just taken): kept here as the photo's
+     * variant versions, in place of the ones it had (its other versions stay).
+     */
+    private suspend fun takeVariants(app: Context, engine: Engine, id: ULong, photo: Long, fields: EditFields) {
+        if (fields.variants.isEmpty()) return
+        val current = fields.variant?.takeIf { c -> fields.variants.any { it.name == c } } ?: fields.variants.first().name
+        engine.command {
+            val o = JSONObject(execute("photo.inspect", JSONObject().put("id", id.toLong()).toString()))
+            val old = o.optJSONArray("versions") ?: JSONArray()
+            val versions = JSONArray()
+            for (i in 0 until old.length()) {
+                val ver = old.optJSONObject(i) ?: continue
+                if (Variants.variantOf(ver.optString("name"), ver.optBoolean("auto")) == null) versions.put(ver)
+            }
+            for (v in fields.variants) {
+                if (v.name == current) continue
+                versions.put(JSONObject().put("name", Variants.versionName(v.name)).put("created", v.created).put("settings", JSONObject(v.develop)).put("auto", false))
+            }
+            execute("version.set", JSONObject().put("id", id.toLong()).put("versions", versions).toString())
+        }
+        VariantStore.put(app, photo, Variants(fields.variants.map { it.name }, current, fields.main))
+    }
+
+    /**
+     * The photo as edited ([settings]: as those, a variant's, in place of its own), [THUMB_EDGE] px,
+     * as a base64 JPEG; null when it can't be rendered.
+     */
+    private suspend fun thumbnail(engine: Engine, id: ULong, settings: String? = null): String? = runCatching {
+        val r = withContext(engine.thumbnails) {
+            if (settings != null) engine.session.renderResetThumbnail(id, "import", settings, THUMB_EDGE.toUInt())
+            else engine.session.renderThumbnail(id, THUMB_EDGE.toUInt())
+        }
         val bitmap = Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888)
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(r.rgba))
         val out = ByteArrayOutputStream()
@@ -214,8 +271,10 @@ object EditSync {
                         .onFailure { Log.w(TAG, "edit from ${step.record.device} not taken", it) }
                         .isSuccess
                     if (ok) {
+                        runCatching { takeVariants(app, engine, id, r.photo, step.record.fields) }
+                            .onFailure { Log.w(TAG, "variants from ${step.record.device} not taken", it) }
                         outFile(app, mine).delete()
-                        val now = engine.command { photo(id)?.let { p -> fieldsOf(editOf(id), p) } }
+                        val now = engine.command { photo(id)?.let { p -> fieldsOf(editOf(id), p) } }?.let { withVariants(app, engine, id, r.photo, it) }
                         states.put(r.entry, EditState(now?.signature() ?: step.record.fields.signature(), step.record.modified))
                         if (!r.local) step.record.thumbnail?.let { showLook(app, r.entry, it) }
                         applied++

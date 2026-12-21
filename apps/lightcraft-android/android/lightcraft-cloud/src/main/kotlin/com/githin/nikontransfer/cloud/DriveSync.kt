@@ -613,10 +613,12 @@ class DriveSync private constructor(
         file: PhotoFile,
         options: UploadOptions,
         onProgress: (phase: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+        replace: Boolean = false,
     ): UploadResult {
         checkWritable()
         check(pulled) { "pull() first" }
         val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
+        var replaced: String? = null
         val (parent, name, inPlace) = synchronized(edits) {
             val photo = manifest.get(photoId)?.takeIf { it.kind == EntryKind.FILE && !it.trashed && !inBin(photoId) }
                 ?: throw CloudException.NotFound("that photo is no longer in the library")
@@ -625,13 +627,29 @@ class DriveSync private constructor(
             val clean = cleanName(file.name) ?: "edited.jpg"
             // the same picture saved again is the same file: keep its name so it's found as already there
             val same = manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.content == content && it.replicas.isNotEmpty() }
-            val taken = manifest.children(parent).filter { !it.trashed && it.id != same?.id }.map { it.name }
-            // read in place: by the library's folder list, or by its copy being a drive file the library didn't write
-            val inPlace = fleet.inPlace(photo) || photo.replicas.values.any { PlainKey.isPlain(it) && !PlainKey.isChecked(it) }
+            // [replace]: an earlier export of this name the library wrote (never a file read in place) gives way
+            val old = if (replace && same == null) {
+                manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.name == clean && !readInPlace(it) }
+            } else null
+            val taken = manifest.children(parent).filter { !it.trashed && it.id != same?.id && it.id != old?.id }.map { it.name }
+            val inPlace = readInPlace(photo)
+            replaced = old?.id
             Triple(parent, same?.name ?: uniqueName(clean, taken), inPlace)
         }
-        return store(file.copy(name = name), parent, options.level, options.copies, content, onProgress, encrypt = if (inPlace) true else null)
+        // the earlier export goes to the trash first, so the new one takes its name; it comes back if this one isn't stored
+        replaced?.let { trash(it) }
+        val result = try {
+            store(file.copy(name = name), parent, options.level, options.copies, content, onProgress, encrypt = if (inPlace) true else null)
+        } catch (e: Exception) {
+            replaced?.let { restore(listOf(it)) }
+            throw e
+        }
+        if (result !is UploadResult.Stored) replaced?.let { restore(listOf(it)) }
+        return result
     }
+
+    /** Read in place: by the library's folder list, or by its copy being a drive file the library didn't write. */
+    private fun readInPlace(e: Entry): Boolean = fleet.inPlace(e) || e.replicas.values.any { PlainKey.isPlain(it) && !PlainKey.isChecked(it) }
 
     /** The `Edited` folder in [album] (any letter case, one read in place too), made when missing. */
     private fun editedFolder(album: String): String =

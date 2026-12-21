@@ -347,11 +347,11 @@ object Shutterkeep {
      * folder of the album of library photo [forEntry], else into LightCraft/<year>/<day>. Throws when LightCraft
      * isn't linked or the library can't take saves from this version.
      */
-    fun save(context: Context, name: String, bytes: ByteArray, forEntry: String? = null) {
+    fun save(context: Context, name: String, bytes: ByteArray, forEntry: String? = null, replace: Boolean = false) {
         val s = state(context).value
         check(s.linked) { "LightCraft isn't linked to Shutterkeep" }
         if (s.readOnly) throw IllegalStateException("A newer Shutterkeep changed the library: update LightCraft to save to it.")
-        outbox(context).add(name, bytes, LocalDate.now(), forEntry)
+        outbox(context).add(name, bytes, LocalDate.now(), forEntry, replace)
         update(context) { it }
         schedule(context)
     }
