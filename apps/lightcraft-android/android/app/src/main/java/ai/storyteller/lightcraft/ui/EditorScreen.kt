@@ -1588,7 +1588,10 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
         val mask = ed.masks.firstOrNull { it.id == ed.selectedMask }
         val picker = ed.rangePicker
-        if (ed.tool == MainTool.MASKING && picker != null && geometry != null && image != null && !ed.showingCropView) {
+        val objectTap = ed.objectTap
+        if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
+            ObjectTapOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
+        } else if (ed.tool == MainTool.MASKING && picker != null && geometry != null && image != null && !ed.showingCropView) {
             RangePickerOverlay(vm, ed, picker, ed.masks.firstOrNull { it.id == picker.mask }, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && ed.maskSection != "new" && mask != null && geometry != null && image != null && !ed.showingCropView) {
             MaskOverlay(vm, ed, mask, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
@@ -1607,7 +1610,11 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         if (targeting && image != null) TargetedOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize())
         // as the reference's: 16 dp from the right, its foot 51.6 dp above the photo's
         // the reference's tab against the right edge, 36 dp over the rows
-        if (ed.tool == MainTool.MASKING && picker == null) {
+        vm.aiBusy?.let { AiBusyPill(it, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)) }
+        if (ed.tool == MainTool.MASKING && objectTap != null) {
+            ObjectTapBar(vm, objectTap, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
+        }
+        if (ed.tool == MainTool.MASKING && picker == null && objectTap == null) {
             MaskColumn(vm, ed, Modifier.align(Alignment.BottomEnd).padding(end = coveredEnd, bottom = 36.dp))
             // the edited part's tools against the left edge, their foot level with the column's (the reference's)
             MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp))

@@ -1358,6 +1358,16 @@ impl MobileSession {
         Ok(rendered_image(id, r.rendered.map_err(MobileError::Render)?, draft))
     }
 
+    /// Photo `id` as AI selections read it (whole, uncropped, without lens corrections, Upright,
+    /// Transform or masks), at most `edge` pixels on its long side: the input for the phone's own
+    /// Select Subject / Sky / Object models, whose result is added as a mask's `seg`. Blocks.
+    pub fn render_segment_input(&self, id: u64, edge: u32) -> Result<RenderedImage, MobileError> {
+        let job = self.lock().segment_input_job(PhotoId(id), edge.max(1) as usize).ok_or(MobileError::NoPhoto(id))?;
+        let r = job.run();
+        self.lock().accept(&r);
+        Ok(rendered_image(id, r.rendered.map_err(MobileError::Render)?, false))
+    }
+
     /// Guided Upright's guides of photo `id` where the crop tool's view (its edits without the crop or
     /// straightening, [`Self::render_crop_view`]) shows them: `x0, y0, x1, y1` of each, normalized.
     pub fn upright_guides(&self, id: u64) -> Vec<f64> {

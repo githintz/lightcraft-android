@@ -402,6 +402,15 @@ impl Session {
         Some((h, d))
     }
 
+    /// A render of photo `id` as an AI selection reads it: whole and uncropped, without lens
+    /// corrections, Upright, Transform or masks, at most `edge` pixels on its long side. For a
+    /// segmenter outside the engine (a phone's own small models): what it finds is in the photo's
+    /// coordinates, where masks live (`Mask::on_photo`), and goes back in as a mask's `seg`.
+    pub fn segment_input_job(&mut self, id: PhotoId, edge: usize) -> Option<crate::media::RenderJob> {
+        let (_, d) = self.segment_key(id)?;
+        self.preview_job(id, edge.max(1), edge.max(1), false, &d)
+    }
+
     /// Clicks (in normalized photo coordinates) for the model.
     #[cfg(feature = "sam")]
     fn model_clicks(clicks: &[Click]) -> Vec<lightcraft_segment::Click> {

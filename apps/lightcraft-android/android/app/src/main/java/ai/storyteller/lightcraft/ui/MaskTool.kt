@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.ai.AiFeature
 import ai.storyteller.lightcraft.core.DevelopControl
 import ai.storyteller.lightcraft.core.MaskInfo
 import ai.storyteller.lightcraft.core.MaskPart
@@ -926,7 +927,7 @@ private fun MaskThumb(m: MaskInfo, photoW: Float, photoH: Float, frame: Color?, 
 
 /**
  * The new mask sheet, as the reference's: "Create new mask" over 47.7 dp rows every 55.5 dp in
- * groups 17.5 dp apart (its first group, Select Subject, Sky and Background, is AI and left out).
+ * groups 17.5 dp apart; its first group is the AI selections (Select Subject, Sky, Object), done on the phone.
  */
 @Composable
 fun NewMaskSheet(vm: AppViewModel, op: String?, onDismiss: () -> Unit) {
@@ -944,6 +945,32 @@ fun NewMaskSheet(vm: AppViewModel, op: String?, onDismiss: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.sectionChosen))
         Spacer(Modifier.height(16.dp))
+        // the reference's first group: AI selections, worked out on the phone
+        listOf(
+            Triple(AiFeature.SUBJECT, "Select Subject", MdIcon.AccountCircle),
+            Triple(AiFeature.SKY, "Select Sky", MdIcon.LightMode),
+            Triple(AiFeature.OBJECT, "Object", MdIcon.AutoFixHigh),
+        ).forEachIndexed { i, (feature, label, icon) ->
+            if (i > 0) Spacer(Modifier.height(7.8.dp))
+            Row(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+                    .height(47.7.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Lc.panelButton)
+                    .clickable(role = Role.Button) { vm.aiMask(feature, op) }
+                    .padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MdIcon(icon, null, tint = Lc.panelText, size = 24.dp)
+                Spacer(Modifier.width(20.dp))
+                Text(label, color = Lc.panelText, fontFamily = Inter, fontSize = 16.sp)
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Box(Modifier.align(Alignment.CenterHorizontally).width(320.dp).height(2.dp).background(Lc.panelButtonBorder))
+        Spacer(Modifier.height(7.dp))
         listOf(maskKinds.take(3), maskKinds.drop(3)).forEachIndexed { g, group ->
             if (g > 0) {
                 Spacer(Modifier.height(7.dp))

@@ -75,6 +75,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import ai.storyteller.lightcraft.ai.AiFeature
+import ai.storyteller.lightcraft.ai.AiModels
+import ai.storyteller.lightcraft.ai.AiSelect
+import ai.storyteller.lightcraft.ai.SegInput
 import org.json.JSONObject
 import ai.storyteller.lightcraft.shutterkeep.ImportWorker
 import kotlinx.coroutines.flow.drop
@@ -223,6 +227,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
 
     /** The colour or luminance range picker, while it's open (its sheet takes the rows' place). */
     var rangePicker by mutableStateOf<RangePicker?>(null)
+
+    /** Select Object taking taps on the photo (null: not). */
+    var objectTap by mutableStateOf<ObjectTap?>(null)
 
     /** The pill under the top bar while a value's slider beside the mask part's bar is open ("Refine: +50"). */
     var barPill by mutableStateOf<String?>(null)
@@ -2779,6 +2786,162 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshMasks()
             showNewMask(ed)
         }) { it.execute("mask.add", params.toString()) }
+    }
+
+    // ------------------------------------------------------------------ AI selections
+
+    /** Asking to download an AI selection's model (null: not asking). */
+    var aiPrompt by mutableStateOf<AiPrompt?>(null)
+
+    /** What an AI selection is doing ("Finding the sky…"; null: nothing). */
+    var aiBusy by mutableStateOf<String?>(null)
+
+    private val aiSelect by lazy { AiSelect(getApplication()) }
+    private val aiRuns = Dispatchers.Default.limitedParallelism(1)
+    private var aiDownloading: kotlinx.coroutines.Job? = null
+
+    /**
+     * Select Subject, Sky or Object: a new mask ([op] null) or a part added to the edited one
+     * (`add`, `subtract`). Worked out on the phone; the model is downloaded the first time.
+     */
+    fun aiMask(feature: AiFeature, op: String?) {
+        val ed = editor ?: return
+        ed.maskPicker = null
+        if (op != null && ed.selectedMask == null) return
+        if (!AiModels.ready(getApplication(), feature)) {
+            aiPrompt = AiPrompt(feature, op)
+            return
+        }
+        runAi(feature, op)
+    }
+
+    fun aiDownload() {
+        val p = aiPrompt ?: return
+        p.error = null
+        p.done = 0
+        aiDownloading = viewModelScope.launch {
+            runCatching { AiModels.download(getApplication(), p.feature) { d, _ -> p.done = d } }
+                .onSuccess {
+                    if (aiPrompt === p) aiPrompt = null
+                    runAi(p.feature, p.op)
+                }
+                .onFailure {
+                    if (it is CancellationException) return@onFailure
+                    p.error = (it.message ?: "The download failed") + ". Check the connection and try again."
+                    p.done = -1
+                }
+        }
+    }
+
+    fun aiCancel() {
+        aiDownloading?.cancel()
+        aiPrompt = null
+    }
+
+    private fun aiProblem(t: Throwable): String = when (t) {
+        is OutOfMemoryError -> "Not enough memory for this on the phone right now. Close other apps and try again."
+        else -> "Couldn't select: ${t.message ?: t.javaClass.simpleName}"
+    }
+
+    private fun segInput(img: ai.storyteller.lightcraft.core.RenderedImage) = SegInput(img.width.toInt(), img.height.toInt(), img.rgba)
+
+    private fun runAi(feature: AiFeature, op: String?) {
+        val ed = editor ?: return
+        val e = engine ?: return
+        if (feature == AiFeature.OBJECT) {
+            aiSelect.forgetObject()
+            ed.objectTap = ObjectTap(op)
+            return
+        }
+        aiBusy = if (feature == AiFeature.SUBJECT) "Finding the subject…" else "Finding the sky…"
+        viewModelScope.launch {
+            val r = runCatching {
+                val img = withContext(e.viewRenders) { e.session.renderSegmentInput(ed.photoId, 512u) }
+                withContext(aiRuns) { if (feature == AiFeature.SUBJECT) aiSelect.subject(segInput(img)) else aiSelect.sky(segInput(img)) }
+            }
+            aiBusy = null
+            if (editor !== ed) return@launch
+            r.onFailure { say(aiProblem(it)) }.onSuccess { seg ->
+                val name = if (feature == AiFeature.SUBJECT) "Subject" else "Sky"
+                val params = JSONObject().put("kind", "prompt").put("text", name.lowercase()).put("seg", JSONObject(seg)).put("name", name)
+                if (op != null) params.put("id", (ed.selectedMask ?: return@onSuccess).toLong()).put("op", op)
+                if (op == null) ed.maskPart = 0
+                edit(after = {
+                    refreshMasks(lastPart = op != null)
+                    showNewMask(ed)
+                }) { it.execute(if (op == null) "mask.add" else "mask.addComponent", params.toString()) }
+            }
+        }
+    }
+
+    /** A tap for Select Object at [u], [v] of the view (0–1). */
+    fun objectTap(u: Float, v: Float) {
+        val ed = editor ?: return
+        val e = engine ?: return
+        val t = ed.objectTap ?: return
+        if (t.working) return
+        val (x, y) = ed.geometry?.let { g -> Affine.of(g.toPhoto)?.apply(u.toDouble(), v.toDouble()) } ?: (u.toDouble() to v.toDouble())
+        if (x !in 0.0..1.0 || y !in 0.0..1.0) return
+        val leaving = t.leaveOut && t.include.isNotEmpty()
+        if (leaving) t.exclude += x to y else t.include += x to y
+        t.working = true
+        viewModelScope.launch {
+            val r = runCatching {
+                val img = t.image ?: withContext(e.viewRenders) { e.session.renderSegmentInput(ed.photoId, 1024u) }.also { t.image = it }
+                withContext(aiRuns) { aiSelect.objectAt(t, segInput(img), t.include.toList(), t.exclude.toList()) }
+            }
+            if (ed.objectTap !== t) return@launch
+            r.onFailure {
+                if (leaving) t.exclude.removeAt(t.exclude.lastIndex) else t.include.removeAt(t.include.lastIndex)
+                t.working = false
+                say(aiProblem(it))
+            }.onSuccess { seg -> applyObject(ed, e, t, seg) }
+        }
+    }
+
+    private fun applyObject(ed: EditorState, e: Engine, t: ObjectTap, seg: String) {
+        fun pts(l: List<Pair<Double, Double>>) = JSONArray().apply { l.forEach { (x, y) -> put(JSONArray().put(x).put(y)) } }
+        fun xy(l: List<Pair<Double, Double>>) = JSONArray().apply { l.forEach { (x, y) -> put(JSONObject().put("x", x).put("y", y)) } }
+        val first = t.mask == null
+        val (cmd, params) = if (first) {
+            val p = JSONObject().put("kind", "object").put("points", pts(t.include)).put("exclude", pts(t.exclude)).put("seg", JSONObject(seg))
+            if (t.op != null) p.put("id", (ed.selectedMask ?: return).toLong()).put("op", t.op) else p.put("name", "Object")
+            (if (t.op == null) "mask.add" else "mask.addComponent") to p
+        } else {
+            val shape = JSONObject().put("kind", "object").put("hint", xy(t.include)).put("seg", JSONObject(seg))
+            if (t.exclude.isNotEmpty()) shape.put("exclude", xy(t.exclude))
+            "mask.update" to JSONObject().put("id", t.mask!!.toLong()).put("component", t.part).put("shape", shape)
+        }
+        viewModelScope.launch {
+            runCatching {
+                e.command {
+                    execute(cmd, params.toString())
+                    val sel = selectedMask()
+                    Triple(sel, masks(ed.photoId), snapshot(ed.photoId))
+                }
+            }.onSuccess { (sel, ms, snap) ->
+                if (first) {
+                    t.mask = sel
+                    t.part = (ms.firstOrNull { it.id == sel }?.components?.size ?: 1) - 1
+                    if (t.op == null) ed.maskPart = 0
+                }
+                ed.update(snap)
+                t.working = false
+                refreshMasks(lastPart = true)
+                showNewMask(ed)
+                requestView()
+            }.onFailure {
+                t.working = false
+                say(it.message)
+            }
+        }
+    }
+
+    /** Select Object finished. */
+    fun objectDone() {
+        val ed = editor ?: return
+        ed.objectTap = null
+        aiSelect.forgetObject()
     }
 
     /** A part of [kind] added to the edited mask ([op] `add`) or taken from it (`subtract`); then it's the part edited. */

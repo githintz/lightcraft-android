@@ -177,6 +177,32 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-21 — Select Subject, Sky and Object on the phone (Claude, CI dev-46)
+- What and why: the owner approved the mockup (claude.ai/artifact/1GmNdhLQ9WE1KPYXas649C). The
+  Android build leaves SAM 3 out, so the new mask sheet now has a first group of AI selections
+  worked out on the phone with small ONNX models (ONNX Runtime Android 1.32.0, MIT), each
+  downloaded the first time it is used (a dialog says its size) into `noBackupFilesDir/ai-models`,
+  pinned by size and SHA-256: Select Subject = U²-Netp (4.6 MB, Apache-2.0, rembg's export);
+  Select Sky = PP-MobileSeg-Base ADE20K, class 2 (24 MB, Apache-2.0); Object = MobileSAM encoder +
+  decoder (45 MB, Apache-2.0). The answer is a `SegMask` (`ai/SegMaskCodec.kt`: logits ×8 in signed
+  bytes, raw deflate, base64) passed as the mask's `seg`, so the engine needs no model: Subject/Sky
+  add a `prompt` component (text "subject"/"sky"), Object adds an `object` component with its
+  clicks and each later tap replaces it with `mask.update`. Add/Subtract work too (`op`). New
+  engine call `segment_input_job` / uniffi `render_segment_input(id, edge)`: the photo as AI
+  selections read it (uncropped, without lens corrections, Upright, Transform or masks).
+  Sky's 150-class answer (157 MB) is written into JNA native memory (pinned output), not the
+  Java heap. Taps go through `toPhoto` (the corrected frame), so on photos with strong lens
+  corrections an Object tap can be slightly off; Make it sharper (SAM 3 on the worker) is later.
+- Files: `crates/engine/src/segment.rs`, `apps/lightcraft-android/src/lib.rs`,
+  `android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`, `ai/AiModels.kt`,
+  `ai/AiSelect.kt`, `ai/SegMaskCodec.kt` (+ `SegMaskCodecTest`, 4), `ui/AiSelectUi.kt`,
+  `ui/AppViewModel.kt`, `ui/MaskTool.kt`, `ui/EditorScreen.kt`, `ui/LightcraftRoot.kt`.
+- Tests run / results: `cargo check` of the engine and app crates; Kotlin compiles;
+  `SegMaskCodecTest` passes; the models' inputs and outputs and the Object tap mapping checked
+  with ONNX Runtime on a desktop (good Subject and Sky masks on test photos).
+- Not yet checked (needs a phone): speed and memory on the phone (Sky is the heaviest), the
+  download dialog, Object taps (Shutterkeep ROADMAP 0zr).
+
 ### 2026-12-21 — Swiping in the editor follows the grid's order (Claude, CI dev-45)
 - What and why: in a Shutterkeep trip the owner swiped to the next photo and got the previous one.
   The grid shows a trip day by day, oldest day first (`tripSegments`), but the editor's neighbours

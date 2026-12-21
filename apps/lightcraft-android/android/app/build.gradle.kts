@@ -262,6 +262,7 @@ dependencies {
     implementation(project(":lightcraft-cloud"))
     implementation(libs.androidx.work.runtime)
     implementation(libs.zxing.android.embedded)
+    implementation(libs.onnxruntime.android)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
