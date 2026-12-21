@@ -22,9 +22,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -130,7 +128,8 @@ fun VariantsSheet(vm: AppViewModel, ed: EditorState, onDismiss: () -> Unit) {
             modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp),
         )
         SheetDivider()
-        Column(Modifier.verticalScroll(rememberScrollState()).weight(1f, fill = false)) {
+        // the sheet scrolls itself: a weighted or scrolling list inside it gets no height
+        Column {
             for (n in v.names) {
                 var thumb by remember(n, settings[n]) { mutableStateOf<ImageBitmap?>(null) }
                 LaunchedEffect(n, settings[n]) { thumb = settings[n]?.let { vm.settingsPreview(it, ROW_EDGE) } }

@@ -117,7 +117,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-40** (dev-42: the variant chip fix) (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-40** (dev-42: the variant chip fix; dev-43: the variants list) (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -176,6 +176,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-21 — Variants sheet lists the variants again (Claude, CI dev-43)
+- What and why: the owner saw the Variants sheet with only its heading and the New variant /
+  Compare buttons. `LcSheet` scrolls its own column, so the list's `verticalScroll` plus
+  `weight(1f, fill = false)` got no height. The list is now a plain column; the sheet scrolls it.
+- Files: `ui/VariantsScreen.kt`.
+- Tests run / results: `:app:compileDebugKotlin` passes.
+- Not yet checked (needs phone): the list shows, tapping a row switches variant, ⋮ menu works.
 
 ### 2026-12-21 — Variant chip fits beside the download ring (Claude, CI dev-42)
 - What and why: the owner's screenshots showed the variant chip squeezed to "Va…" / "…" while a
