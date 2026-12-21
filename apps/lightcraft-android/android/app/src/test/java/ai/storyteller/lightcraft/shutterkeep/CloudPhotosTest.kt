@@ -32,6 +32,22 @@ class CloudPhotosTest {
     }
 
     @Test
+    fun `edited versions in an album's Edited folder are not photos of their own`() {
+        assertFalse(CloudPlanner.shows(item("drive.6", "DSC_0006.jpg", path = "Photos/2025/2025-06-13 Venice/Edited/DSC_0006.jpg")))
+        assertFalse(CloudPlanner.shows(item("drive.7", "DSC_0007 (1).jpg", path = "Photos/2025/2025-06-13/edited/Instagram/DSC_0007 (1).jpg")))
+        // a day album named like the folder is still an album
+        assertTrue(CloudPlanner.shows(item("drive.8", "Edited.jpg", path = "Photos/2025/2025-06-13 Edited/Edited.jpg")))
+    }
+
+    @Test
+    fun `an edited version added before leaves LightCraft even if it was opened here`() {
+        val records = mapOf("drive.1" to record("drive.1", 7, local = true), "drive.2" to record("drive.2", 8, local = true))
+        val plan = CloudPlanner.plan(emptyList(), records, { true }, edits = setOf("drive.1"))
+        assertEquals(listOf(7L), plan.drop.map { it.photo })
+        assertEquals(listOf(8L), plan.detach.map { it.photo })
+    }
+
+    @Test
     fun `new photos are added, known ones left alone`() {
         val plan = CloudPlanner.plan(listOf(item("drive.1", "a.jpg"), item("drive.2", "b.jpg")), mapOf("drive.1" to record("drive.1", 7)), { true })
         assertEquals(listOf("drive.2"), plan.add.map { it.id })

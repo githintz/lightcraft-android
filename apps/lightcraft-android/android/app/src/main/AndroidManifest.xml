@@ -19,6 +19,8 @@
 
     <!-- The Gallery tab's folders: Open from lists the apps that pick a picture -->
     <queries>
+        <!-- Open in Shutterkeep (a trip's day albums are changed there) -->
+        <package android:name="com.githin.shutterkeep" />
         <intent>
             <action android:name="android.intent.action.GET_CONTENT" />
             <data android:mimeType="image/*" />

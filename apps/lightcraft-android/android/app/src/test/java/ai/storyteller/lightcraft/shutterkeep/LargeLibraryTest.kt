@@ -39,7 +39,7 @@ class LargeLibraryTest {
 
         // going through the photos when the library changed
         var plan: CloudPlan? = null
-        val planMs = ms { plan = CloudPlanner.plan(items + item(n), records) { true } }
+        val planMs = ms { plan = CloudPlanner.plan(items + item(n), records, { true }) }
         println("plan of ${n + 1} photos: $planMs ms")
         assertEquals(listOf(item(n).id), plan!!.add.map { it.id })
         assertTrue("plan took $planMs ms", planMs < 3_000)

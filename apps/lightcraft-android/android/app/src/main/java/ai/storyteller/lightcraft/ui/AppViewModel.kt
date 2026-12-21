@@ -30,6 +30,10 @@ import ai.storyteller.lightcraft.engine.Engine
 import ai.storyteller.lightcraft.engine.PhotoFiles
 import ai.storyteller.lightcraft.engine.toImageBitmap
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
+import ai.storyteller.lightcraft.shutterkeep.SkAlbums
+import ai.storyteller.lightcraft.shutterkeep.SkDay
+import ai.storyteller.lightcraft.shutterkeep.SkTrip
+import com.githin.nikontransfer.cloud.TripFolders
 import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
@@ -684,7 +688,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshPhotos() {
         val e = engine ?: return
         runCatching { e.command { photos() to libraryOverview() } }.also { photosLoaded = true }.onSuccess { (p, o) ->
-            photos = p
+            photos = view.photoIds?.let { ids -> p.filter { it.id in ids } } ?: p
             overview = o
             // photos that left the view leave the selection
             if (selected.isNotEmpty()) selected = selected.intersect(p.map { it.id }.toSet())
@@ -1520,7 +1524,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "recentlyAdded" -> "recentlyAdded"
                 "deleted" -> "recentlyDeleted"
                 "album" -> "album"
-                else -> "all"
+                else -> "all" // a Shutterkeep trip or day: all photos, narrowed to its own
             },
         )
         v.albumId?.let { source.put("id", it.toLong()) }
@@ -1818,6 +1822,130 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selected = emptySet()
         deviceSelected = emptySet()
         addTarget = null
+    }
+
+    // ------------------------------------------------------------- Shutterkeep trips and day albums
+
+    /** The library's trips and day albums (null: not read yet, or not linked). */
+    var skAlbums by mutableStateOf<SkAlbums?>(null)
+        private set
+    private var skWatch: Job? = null
+
+    /** The trip whose options are open, the day album whose card is open (with the trip it was opened from). */
+    var tripMenu by mutableStateOf<SkTrip?>(null)
+    var dayMenu by mutableStateOf<Pair<SkDay, SkTrip?>?>(null)
+    /** The trip whose days are being picked, or "new" for a new trip; the trip being renamed. */
+    var tripDays by mutableStateOf<TripDaysEdit?>(null)
+    var tripRename by mutableStateOf<SkTrip?>(null)
+    var tripBusy by mutableStateOf(false)
+        private set
+
+    /** Follow the library's trips (the albums menu opened); made from the phone's copy at first. */
+    fun watchTrips() {
+        val app = getApplication<Application>()
+        if (!Shutterkeep.linked(app)) return
+        if (skWatch?.isActive != true) {
+            skWatch = viewModelScope.launch {
+                CloudLibrary.albums().collect { a ->
+                    skAlbums = a
+                    if (a != null) followTripView(a)
+                }
+            }
+        }
+        viewModelScope.launch { CloudLibrary.loadAlbums(app) }
+    }
+
+    /** The trip or day on screen, its photos as the trips now have them (gone: back to All photos). */
+    private fun followTripView(a: SkAlbums) {
+        val v = view
+        if (v.kind != "shutterkeep") return
+        val trip = v.trip?.let { a.trip(it) }
+        val next = when {
+            v.trip != null && trip == null -> LibraryView.ALL
+            trip != null -> tripView(trip, v.day)
+            v.day != null -> a.day(v.day)?.let(::dayView) ?: LibraryView.ALL
+            else -> return
+        }
+        // unchanged (most refreshes): the grid and a selection stay as they are
+        if (next != v) showView(next)
+    }
+
+    private fun tripView(trip: SkTrip, day: String?): LibraryView {
+        val d = day?.let { id -> trip.days.firstOrNull { it.album == id } }
+        return LibraryView.shutterkeep(trip.name, d?.photos ?: trip.photos, trip = trip.id, day = d?.album)
+    }
+
+    private fun dayView(day: SkDay) = LibraryView.shutterkeep(day.label, day.photos, day = day.album)
+
+    /** Show trip [trip] (one of its days when [day] is set). */
+    fun showTrip(trip: SkTrip, day: String? = null) = showView(tripView(trip, day))
+
+    fun showDay(day: SkDay) = showView(dayView(day))
+
+    /** The trip on screen, as the trips now have it. */
+    val shownTrip: SkTrip? get() = view.trip?.let { skAlbums?.trip(it) }
+
+    /** A trip's photos under a heading per day ("Day 2 · Fri 13 Jun · Venice"); null when no trip is shown. */
+    fun tripSegments(photos: List<PhotoInfo>): List<Segment>? {
+        val trip = shownTrip ?: return null
+        val byId = photos.associateBy { it.id }
+        return trip.days.mapIndexedNotNull { i, d ->
+            if (view.day != null && view.day != d.album) return@mapIndexedNotNull null
+            val list = d.photos.mapNotNull { byId[it.toULong()] }
+            if (list.isEmpty()) null else Segment("trip:${d.album}", "Day ${i + 1} · " + dayHeading(d), list)
+        }
+    }
+
+    private fun dayHeading(d: SkDay): String {
+        val date = d.day ?: return d.label
+        val rest = d.label.substringAfter(" · ", "")
+        return date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.getDefault())) + if (rest.isNotEmpty()) " · $rest" else ""
+    }
+
+    /** Change the trips and save them for every device; [done] says what happened. */
+    private fun changeTrips(done: String, change: (com.githin.nikontransfer.cloud.AlbumFolders, com.githin.nikontransfer.cloud.MediaLibrary, java.time.LocalDate, Long) -> Unit) {
+        if (tripBusy) return
+        tripBusy = true
+        viewModelScope.launch {
+            runCatching { CloudLibrary.changeTrips(getApplication(), change) }
+                .onSuccess { say(done) }
+                .onFailure { say("Couldn't save the trips: ${it.message ?: it.javaClass.simpleName}") }
+            tripBusy = false
+        }
+    }
+
+    fun renameTrip(trip: SkTrip, name: String) = changeTrips("Renamed") { f, _, _, now -> f.rename(trip.id, name, now) }
+
+    fun deleteTrip(trip: SkTrip) = changeTrips("Trip deleted. Its photos stay in their day albums.") { f, _, _, now -> f.delete(trip.id, now) }
+
+    /** New photos from Shutterlink (new day albums) join [trip] from today. */
+    fun useTripForNew(trip: SkTrip) = changeTrips("New photos go into ${trip.name}") { f, m, today, now ->
+        TripFolders.apply(f, TripFolders.Change.Pick(trip.id), today, now, m)
+    }
+
+    fun setTripAddsDays(trip: SkTrip, on: Boolean) =
+        if (on) useTripForNew(trip) else changeTrips("New days no longer join ${trip.name}") { f, _, _, now -> f.setAddsNewDays(trip.id, false, now) }
+
+    /** [trip] holds the day albums [albums] (added and removed as needed). */
+    fun setTripDays(trip: SkTrip, albums: Set<String>) = changeTrips("Days saved") { f, _, _, now ->
+        val had = f.get(trip.id)?.albums.orEmpty().toSet()
+        val gone = trip.days.map { it.album }.filter { it !in albums }
+        if (gone.isNotEmpty()) f.remove(trip.id, gone, now)
+        val add = albums.filter { it !in had }
+        if (add.isNotEmpty()) f.add(trip.id, add, now)
+    }
+
+    fun removeDayFromTrip(trip: SkTrip, day: SkDay) = changeTrips("Removed from ${trip.name}") { f, _, _, now -> f.remove(trip.id, listOf(day.album), now) }
+
+    /** A new trip [name] of the day albums [albums]; with [addNewDays], the trip new photos join from today. */
+    fun makeTrip(name: String, albums: List<String>, addNewDays: Boolean) = changeTrips("Trip made") { f, _, today, now ->
+        f.create(name, albums, now, addsNewDays = addNewDays, joinFrom = if (addNewDays) today.toString() else null)
+    }
+
+    /** Open Shutterkeep (day albums are renamed and their photos moved there). */
+    fun openShutterkeep(context: android.content.Context) {
+        val intent = context.packageManager.getLaunchIntentForPackage(SHUTTERKEEP_PACKAGE)
+        if (intent == null) say("Shutterkeep isn't installed on this phone") else context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** The album or folder whose menu is open (a long press in the albums), and the dialog it led to. */
@@ -3928,6 +4056,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Long edge the grid asks for (the engine caches thumbnails at 128, 256, 384 and 512 px). */
         const val THUMB_EDGE = 384
+        /** Shutterkeep's package, for "Open in Shutterkeep". */
+        const val SHUTTERKEEP_PACKAGE = "com.githin.shutterkeep"
         /** A grid tile without a picture asks for it once it has been on screen this long (ms). */
         const val ASK_PICTURE_AFTER_MS = 250L
         /** The Shutterkeep refresh when LightCraft starts waits this long after the grid shows (ms). */

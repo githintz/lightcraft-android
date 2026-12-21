@@ -8,7 +8,17 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 /** What the grid shows, picked from the title's menu: one of the library's views, or an album. */
-data class LibraryView(val kind: String, val name: String, val albumId: ULong? = null) {
+data class LibraryView(
+    val kind: String,
+    val name: String,
+    val albumId: ULong? = null,
+    /** A Shutterkeep trip or day album: only these photos (all photos otherwise). */
+    val photoIds: Set<ULong>? = null,
+    /** The Shutterkeep trip shown ([photoIds] its photos, or one day's when [day] is set). */
+    val trip: String? = null,
+    /** The Shutterkeep day album shown (alone, or a day of [trip]). */
+    val day: String? = null,
+) {
     companion object {
         val ALL = LibraryView("all", "All photos")
         val EDITED = LibraryView("edited", "Your edits")
@@ -17,6 +27,8 @@ data class LibraryView(val kind: String, val name: String, val albumId: ULong? =
         val DELETED = LibraryView("deleted", "Deleted")
 
         fun album(id: ULong, name: String) = LibraryView("album", name, id)
+        fun shutterkeep(name: String, photos: Collection<Long>, trip: String? = null, day: String? = null) =
+            LibraryView("shutterkeep", name, photoIds = photos.mapTo(HashSet()) { it.toULong() }, trip = trip, day = day)
     }
 }
 
@@ -156,3 +168,6 @@ fun squareRows(count: Int, columns: Int, cell: Float): List<GridRow> =
 
 /** What Local storage shows: the phone's space (bytes) and what LightCraft's library takes. */
 class StorageInfo(val deviceTotal: Long, val deviceFree: Long, val libraryBytes: Long, val photos: Int, val libraryPath: String)
+
+/** Picking a Shutterkeep trip's days: an existing [trip]'s, or a new trip's ([trip] null). */
+data class TripDaysEdit(val trip: ai.storyteller.lightcraft.shutterkeep.SkTrip?)

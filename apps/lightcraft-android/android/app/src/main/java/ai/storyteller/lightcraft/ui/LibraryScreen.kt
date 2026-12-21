@@ -641,7 +641,8 @@ private fun LibraryHeader(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoGrid(vm: AppViewModel, list: LazyListState) {
-    val segs = remember(vm.photos, vm.sortKey, vm.segmentBy) { segments(vm.photos, vm.sortKey, vm.segmentBy) }
+    val trip = vm.shownTrip
+    val segs = remember(vm.photos, vm.sortKey, vm.segmentBy, trip, vm.view) { vm.tripSegments(vm.photos) ?: segments(vm.photos, vm.sortKey, vm.segmentBy) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sideways = maxWidth > maxHeight
         // as the reference: 3.9 dp gaps and left margin, 7.8 dp at the right
@@ -678,6 +679,7 @@ private fun PhotoGrid(vm: AppViewModel, list: LazyListState) {
                 }
             },
         ) {
+            if (trip != null) item(key = "tripdays", contentType = "tripdays") { TripDayChips(vm) }
             segs.forEachIndexed { si, seg ->
                 seg.label?.let { label -> stickyHeader(key = "seg:$si:${seg.key}", contentType = "heading") { SegmentHeading(label, seg.photos.size) } }
                 items(rows[si], key = { r -> "row:${seg.photos[r.start].id}" }, contentType = { "row" }) { r ->

@@ -73,6 +73,12 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
   one per device per photo; JSON with the develop settings and an optional 512 px thumbnail). The
   later edit wins; the other stays one step back in the photo's history ("From Pixel 8"). Offline
   edits wait in `filesDir/shutterkeep/edits-out`.
+- **Trips and day albums (built, not yet on a phone):** the albums menu has a Shutterkeep section:
+  Trips (open one: its days as headings, a chip per day, ⋮ for Rename, Add or remove days, Use for
+  new photos from Shutterlink, Add new days automatically, Delete trip) and Years (every day album).
+  Day albums are read-only here (their files are moved in Shutterkeep); a long press shows "Open in
+  Shutterkeep" and "Remove from this trip". Files in an album's `Edited` folder are edited versions
+  and are not photos of their own in LightCraft.
 - **Phase 2 step 3 (later):** desktop LightCraft on Windows reading and writing the same records
   (needs the owner's go-ahead for changes in the desktop repo).
 
@@ -88,6 +94,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
+| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
 
@@ -107,7 +114,7 @@ cd apps/lightcraft-android/android
 
 Versions: `gradle.properties` `lightcraft.version=0.0.6-beta` (`lightcraft.versionCode=601`); dev
 builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `app/debug.keystore`
-so they install over each other. **The last build sent to the owner is CI dev-27** (CI numbers releases itself; see the change log).
+so they install over each other. **The last build sent to the owner is CI dev-38** (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
 debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
@@ -167,7 +174,31 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-20 — Honest count while getting pictures (Claude, next CI build)
+### 2026-12-21 — Shutterkeep trips and day albums in the albums menu; edits no longer listed twice (Claude, next CI build)
+- What and why: the owner approved the mockup (storage-distributor change log, 2026-12-21) and saw
+  their two exports (Save to Shutterkeep → the album's `Edited` folder) come back as new photos.
+  (1) `CloudPlanner.shows` leaves out files in an `Edited` folder (any case, or below one:
+  `isEditedVersion`); `plan(..., edits)` drops ones added before even if opened here. (2)
+  `CloudAlbums.kt`: `SkAlbums.build(media, folders, photoOf)` gives trips (days in date order, the
+  growing one first) and years (day albums newest first, labels "13 Jun · Venice" or "Andromeda 3 ›
+  Lights"; Edited folders and albums with no LightCraft photo left out). `CloudLibrary`: the trips
+  are kept in `filesDir/shutterkeep/trips.json` and read from the accounts only when the
+  `meta.folders` entry changed (`trips.seen`); remade after each refresh; `loadAlbums` when the menu
+  opens; `changeTrips` (read, change, `TripFolders.save`); unlink forgets them. UI
+  (`ui/ShutterkeepAlbums.kt`): Shutterkeep section in `AlbumList` (Trips with "Show all N trips" and
+  New trip, Years by year), `TripDayChips` over a trip's grid, headings "Day 2 · Fri 13 Jun ·
+  Venice" (`vm.tripSegments`), trip options sheet, day card (Open in Shutterkeep needs the
+  `<queries>` package entry), days picker for a new trip or an existing one. `LibraryView` has
+  `photoIds`/`trip`/`day`; `refreshPhotos` narrows to `photoIds`.
+- Files: `shutterkeep/CloudAlbums.kt` (new), `CloudLibrary.kt`, `CloudPhotos.kt`, `Shutterkeep.kt`,
+  `ui/ShutterkeepAlbums.kt` (new), `ui/AppViewModel.kt`, `ui/LibraryModel.kt`, `ui/LibrarySheets.kt`,
+  `ui/LibraryScreen.kt`, `AndroidManifest.xml`, tests `CloudAlbumsTest` (4), `CloudPhotosTest` (+2),
+  `LargeLibraryTest`.
+- Tests run / results: `:app:testDebugUnitTest` passes.
+- Not yet checked (needs phone): the menu with 37 trips and ~6,000 day albums (speed); trip
+  changes reaching Shutterkeep and Shutterlink; the two duplicate exports leaving the grid.
+
+### 2026-12-20 — Honest count while getting pictures (Claude, CI dev-38)
 - What and why: the owner saw "Getting pictures of the photos: 11 of 79,323" sit for a long time.
   The count was every photo without a picture, though a refresh only tries the packed ones, those
   on accounts without a download limit and 100 from OpenDrive. `CloudLibrary.pictures` now counts

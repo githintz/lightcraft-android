@@ -236,6 +236,7 @@ object Shutterkeep {
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()
         editsStateDir(context).deleteRecursively()
+        CloudLibrary.forgetTrips(context)
         prefs(context).edit().remove("linkCode").apply()
         runCatching { keyStore().deleteEntry(KEY_ALIAS) }
         update(context) { it.copy(linked = false, accounts = emptyList(), skipped = emptyList(), readOnly = false) }

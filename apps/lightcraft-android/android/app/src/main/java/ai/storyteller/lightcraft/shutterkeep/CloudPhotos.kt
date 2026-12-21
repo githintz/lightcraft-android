@@ -136,7 +136,17 @@ object CloudPlanner {
      */
     fun shows(item: MediaItem): Boolean =
         (item.kind == MediaKind.PHOTO || item.kind == MediaKind.RAW) &&
-            !(item.source == MediaSource.DRIVE && item.path.substringBefore('/') == EXPORTS)
+            !(item.source == MediaSource.DRIVE && item.path.substringBefore('/') == EXPORTS) &&
+            !isEditedVersion(item)
+
+    /**
+     * Whether [item] is an edited version: a file in an album's `Edited` folder (any letter case, or
+     * a folder below one). LightCraft's own exports go there, and an edit is shown on its original,
+     * not as a photo of its own.
+     */
+    fun isEditedVersion(item: MediaItem): Boolean =
+        item.source == MediaSource.DRIVE &&
+            item.path.split('/').dropLast(1).any { it.trim().equals(DriveSync.EDITED, ignoreCase = true) }
 
     /**
      * What a refresh does with the library's [items] (already filtered by [shows]), what was added
@@ -149,7 +159,12 @@ object CloudPlanner {
      */
     fun needsPlan(changed: Collection<String>): Boolean = changed.any { !it.startsWith(DriveSync.EDIT_PREFIX) }
 
-    fun plan(items: List<MediaItem>, records: Map<String, CloudRecord>, inLibrary: (Long) -> Boolean): CloudPlan {
+    /**
+     * [edits]: entries that are edited versions ([isEditedVersion]). One added before (when
+     * LightCraft still listed them) leaves even if it was opened here: it is an export of a photo
+     * LightCraft has.
+     */
+    fun plan(items: List<MediaItem>, records: Map<String, CloudRecord>, inLibrary: (Long) -> Boolean, edits: Set<String> = emptySet()): CloudPlan {
         val now = items.associateBy { it.id }
         val add = ArrayList<MediaItem>()
         val drop = ArrayList<CloudRecord>()
@@ -160,7 +175,7 @@ object CloudPlanner {
             val item = now[r.entry]
             when {
                 !inLibrary(r.photo) -> forget += r
-                item == null -> if (r.local) detach += r else drop += r
+                item == null -> if (r.local && r.entry !in edits) detach += r else drop += r
                 item.content != r.content && !r.local -> {
                     drop += r
                     add += item

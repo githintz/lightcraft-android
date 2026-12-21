@@ -91,6 +91,7 @@ data class AlbumDialog(val kind: String, val album: AlbumInfo? = null, val paren
 @Composable
 fun AlbumMenus(vm: AppViewModel, onPicked: () -> Unit, onNewAlbum: () -> Unit) {
     OverlayHost(vm.albumMenu) { a -> AlbumMenuSheet(vm, a, onPicked) { vm.albumMenu = null } }
+    TripMenus(vm)
     // the albums' order, as the reference's sheet: by when made, name or size; the one chosen blue with its
     // direction, which a second tap turns
     OverlayHost(vm.albumDialog?.takeIf { it.kind == "sort" }) {
@@ -635,6 +636,10 @@ private fun AlbumList(
 ) {
     val o = vm.overview
     var libraryOpen by remember { mutableStateOf(true) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val linked = remember { ai.storyteller.lightcraft.shutterkeep.Shutterkeep.linked(context) }
+    val sk = remember { SkMenuState() }
+    if (linked) WatchTrips(vm)
     var opened by remember { mutableStateOf(setOf<ULong>()) }
     // folders first at each level, then the albums, each in the chosen order; a folder's albums under it when open
     val albums = remember(o, vm.albumSort, vm.albumSortUp, opened) {
@@ -676,8 +681,9 @@ private fun AlbumList(
                 }
             }
         }
+        if (linked) shutterkeepSection(vm, sk, headingStart, onPicked)
         item(key = "albums") {
-            PickerHeading("Your albums", top = 22.4.dp, bottom = 0.dp, start = headingStart) {
+            PickerHeading(if (linked) "Your albums · on this phone" else "Your albums", top = 22.4.dp, bottom = 0.dp, start = headingStart) {
                 BarButton(LcIcon.Sort, "Sort albums", size = 48.2.dp, tint = Lc.text) { vm.albumDialog = AlbumDialog("sort") }
             }
         }

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Log
+import com.githin.nikontransfer.cloud.AlbumFolders
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.MediaInspector
@@ -15,6 +16,7 @@ import com.githin.nikontransfer.cloud.MediaKind
 import com.githin.nikontransfer.cloud.MediaLibrary
 import com.githin.nikontransfer.cloud.MediaSource
 import com.githin.nikontransfer.cloud.ThumbPacks
+import com.githin.nikontransfer.cloud.TripFolders
 import com.githin.nikontransfer.cloud.reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +42,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.security.MessageDigest
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -248,6 +251,91 @@ object CloudLibrary {
         }
     }
 
+    // ------------------------------------------------------------------ trips and day albums
+
+    private val albums = MutableStateFlow<SkAlbums?>(null)
+
+    /** The library's trips and day albums (null until first made: [loadAlbums]). */
+    fun albums(): StateFlow<SkAlbums?> = albums.asStateFlow()
+
+    /** The trips as last read from the accounts (`meta.folders`), and the content id they were read at. */
+    private fun tripsFile(context: Context) = File(Shutterkeep.dir(context), "trips.json")
+    private fun tripsSeen(context: Context) = File(Shutterkeep.dir(context), "trips.seen")
+
+    private fun keptTrips(context: Context): AlbumFolders =
+        runCatching { AlbumFolders.fromJson(tripsFile(context).readBytes()) }.getOrNull() ?: AlbumFolders()
+
+    private fun keepTrips(context: Context, sync: DriveSync, folders: AlbumFolders) {
+        Shutterkeep.dir(context).mkdirs()
+        tripsFile(context).writeBytes(folders.toJson())
+        tripsSeen(context).writeText(sync.manifest.get(AlbumFolders.ID)?.content?.hex.orEmpty())
+    }
+
+    /** The trips, read from the accounts only when another device changed them since the last time. */
+    private fun currentTrips(context: Context, sync: DriveSync): AlbumFolders {
+        val now = sync.manifest.get(AlbumFolders.ID)?.takeIf { !it.trashed }?.content?.hex
+        val seen = runCatching { tripsSeen(context).readText() }.getOrNull()
+        if (now == null) return AlbumFolders()
+        if (now == seen && tripsFile(context).isFile) return keptTrips(context)
+        return TripFolders.read(sync).also { keepTrips(context, sync, it) }
+    }
+
+    private fun makeAlbums(context: Context, sync: DriveSync, folders: AlbumFolders) {
+        val media = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW))
+        val photoOf = records(context).all().values.filter { !it.removed }.associate { it.entry to it.photo }
+        albums.value = SkAlbums.build(media, folders, photoOf::get)
+    }
+
+    /** After a refresh: the trips and day albums made again (a problem reading them leaves the last ones). */
+    private suspend fun refreshAlbums(app: Context, sync: DriveSync) {
+        try {
+            writing.withLock { makeAlbums(app, sync, currentTrips(app, sync)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "trips", e)
+        }
+    }
+
+    /** Unlinked: the trips leave with the library. */
+    fun forgetTrips(context: Context) {
+        tripsFile(context).delete()
+        tripsSeen(context).delete()
+        albums.value = null
+    }
+
+    /** The trips and day albums, made from the index on the phone and the trips as last read (the menu opens at once). */
+    suspend fun loadAlbums(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (albums.value != null || !Shutterkeep.linked(app)) return@withContext
+        try {
+            val sync = library(app, fresh = false)
+            writing.withLock {
+                val folders = if (tripsFile(app).isFile) keptTrips(app) else currentTrips(app, sync)
+                makeAlbums(app, sync, folders)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "trips", e)
+        }
+    }
+
+    /**
+     * Change the trips with [change] (given the trips as the accounts have them now, the library's
+     * photos and today) and save them to every account; Shutterkeep and Shutterlink see it.
+     */
+    suspend fun changeTrips(context: Context, change: (AlbumFolders, MediaLibrary, LocalDate, Long) -> Unit) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        withLibrary(app) { sync ->
+            val folders = TripFolders.read(sync)
+            change(folders, TripFolders.media(sync), LocalDate.now(), System.currentTimeMillis())
+            TripFolders.save(sync, folders)
+            keepTrips(app, sync, folders)
+            makeAlbums(app, sync, folders)
+        }
+    }
+
     /** Older versions kept a copy of the index for saves and one for edits: no longer used. */
     private fun forgetOldState(context: Context) {
         for (dir in listOf(Shutterkeep.stateDir(context), Shutterkeep.editsStateDir(context))) {
@@ -296,10 +384,13 @@ object CloudLibrary {
             val last = planned?.takeIf { it.first === sync && engine != null }
             if (!force && last != null && !CloudPlanner.needsPlan(sync.manifest.changedSince(last.second))) {
                 takeEdits(app, engine!!, sync, busy, onChange)
+                refreshAlbums(app, sync)
                 return@withContext
             }
             step(app, "Listing the library's photos", 0, 0)
-            val items = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW)).items.filter(CloudPlanner::shows)
+            val built = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW))
+            val items = built.items.filter(CloudPlanner::shows)
+            val editIds = built.items.filter(CloudPlanner::isEditedVersion).mapTo(HashSet()) { it.id }
             val records = records(app)
             val libraryDir = engine?.libraryDir
             val thumbs = ThumbPacks.Reader(sync).also { lastThumbs = sync to it }
@@ -317,7 +408,7 @@ object CloudLibrary {
             for (chunk in followed.chunked(LOOKUP_CHUNK)) {
                 present += engine.command { chunk.associate { it.photo to (photo(it.photo.toULong()) != null) } }
             }
-            val plan = CloudPlanner.plan(items, known) { present[it] ?: false }
+            val plan = CloudPlanner.plan(items, known, { present[it] ?: false }, editIds)
             if (plan.drop.isNotEmpty()) {
                 engine.command { deletePermanently(plan.drop.map { it.photo.toULong() }) }
                 records.remove(plan.drop.map { it.entry })
@@ -373,6 +464,7 @@ object CloudLibrary {
             // gone through: the next refresh skips the photos unless the library changes (or pictures wait)
             planned = if (waiting == 0) sync to count else null
             takeEdits(app, engine, sync, busy, onChange)
+            refreshAlbums(app, sync)
         } catch (e: Shutterkeep.Unlinked) {
             open = null
             status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }
