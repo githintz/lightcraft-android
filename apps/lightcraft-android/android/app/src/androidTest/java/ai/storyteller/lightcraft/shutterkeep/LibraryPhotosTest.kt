@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import ai.storyteller.lightcraft.LightcraftApplication
+import ai.storyteller.lightcraft.core.CloudPhoto
 import ai.storyteller.lightcraft.core.PhotoFlag
 import android.content.Context
 import android.graphics.Bitmap
@@ -220,6 +221,33 @@ class LibraryPhotosTest {
             refresh.join()
         }
         engine.command { deletePermanently(records.map { it.photo.toULong() }) }
+        Unit
+    }
+
+    /** Photos added without being noted (LightCraft stopped in between) are found again, not added twice. */
+    @Test
+    fun anImportCutShortLeavesNoSecondCopies() = runBlocking {
+        val (manager, code) = library()
+        val sent = (1..2).map { n ->
+            manager.upload(PhotoFile("DSC_030$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(40, 60 * n, 90))), LocalDate.of(2026, 12, 5)), UploadOptions())
+        }
+        manager.save()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+        CloudLibrary.refresh(context, engine, force = true)
+        val records = CloudLibrary.records(context)
+        val before = sent.map { records.all().getValue(it.entryId) }
+        // the first photo's record lost; a second copy of the other
+        records.remove(listOf(before[0].entry))
+        val again = CloudPhoto(CloudLibrary.originalFile(engine.libraryDir!!, before[1].entry, before[1].name).path, before[1].name, false, 384u, 256u, null, 1000u)
+        val copy = engine.command { addCloudPhotos(listOf(again)) }.single()
+        CloudLibrary.refresh(context, engine, force = true)
+        assertNull(CloudLibrary.status(context).value.problem)
+        assertEquals("followed again, not added again", before[0].photo, records.all().getValue(before[0].entry).photo)
+        assertEquals(before[1].photo, records.all().getValue(before[1].entry).photo)
+        assertNull("the second copy left", engine.command { photo(copy) })
+        assertNotNull(engine.command { photo(before[1].photo.toULong()) })
+        engine.command { deletePermanently(before.map { it.photo.toULong() }) }
         Unit
     }
 

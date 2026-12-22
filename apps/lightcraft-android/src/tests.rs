@@ -698,6 +698,45 @@ fn a_cloud_photo_is_listed_first_and_read_when_its_original_arrives() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An import cut short leaves photos no record follows: they are listed with whether anything was
+/// done to them, and leave the catalog without their (shared) file going.
+#[test]
+fn leftover_cloud_photos_are_listed_and_dropped_without_their_file() {
+    let dir = temp_dir("cloud-leftovers");
+    let lib = dir.join("library");
+    let s = MobileSession::open(lib.to_string_lossy().to_string(), true).unwrap();
+    let folder = lib.join("Shutterkeep");
+    let place = folder.join("drive.00000000000000aa").join("IMG_0042.JPG");
+    let photo = || CloudPhoto {
+        path: place.to_string_lossy().to_string(),
+        file_name: "IMG_0042.JPG".into(),
+        raw: false,
+        width: 300,
+        height: 200,
+        captured: None,
+        file_size: 1234,
+    };
+    // the same photo three times: once followed, once left alone, once rated
+    let ids = s.add_cloud_photos(vec![photo(), photo(), photo()]).unwrap();
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, b"the original").unwrap();
+    s.execute("photo.rate".into(), format!(r#"{{"ids":[{}],"rating":3}}"#, ids[2])).unwrap();
+    let list = |followed: Vec<u64>| {
+        let mut l = s.cloud_leftovers(folder.to_string_lossy().to_string(), followed);
+        l.sort_by_key(|x| x.photo);
+        l.into_iter().map(|x| (x.photo, x.worked, x.in_album)).collect::<Vec<_>>()
+    };
+    assert_eq!(list(vec![ids[0]]), [(ids[1], false, false), (ids[2], true, false)], "the demo photos aren't listed");
+    assert!(!s.cloud_photo_worked(ids[0]) && s.cloud_photo_worked(ids[2]));
+    let undo_before = s.history().undo.clone();
+    s.drop_cloud_leftovers(vec![ids[1], 999_999]).unwrap();
+    assert!(s.photo(ids[1]).is_none() && s.photo(ids[0]).is_some());
+    assert_eq!(list(vec![ids[0]]), [(ids[2], true, false)]);
+    assert!(place.is_file(), "the followed photo's original stays");
+    assert_eq!(s.history().undo, undo_before, "not an undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A cloud photo opens before its original arrives: its preview becomes a smart preview the
 /// engine renders and edits from; when the original arrives, the edit stays and the original is
 /// rendered, with the preview's smart preview gone.

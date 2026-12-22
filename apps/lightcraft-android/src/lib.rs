@@ -471,6 +471,31 @@ pub struct CloudPhoto {
     pub file_size: u64,
 }
 
+/// A photo in the Shutterkeep folder that no library record follows ([`MobileSession::cloud_leftovers`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct CloudLeftover {
+    pub photo: u64,
+    /// Where its original goes (`…/Shutterkeep/<entry>/<name>`).
+    pub path: String,
+    /// Something was done to it: an edit, a rating, a flag, a label, a variant, a virtual copy, info typed in.
+    pub worked: bool,
+    /// It is in an album.
+    pub in_album: bool,
+}
+
+/// Whether anything was done to `p` since it was added.
+fn cloud_worked(p: &Photo, copied: &std::collections::HashSet<PhotoId>) -> bool {
+    p.is_edited()
+        || p.edited.is_some()
+        || p.rating != 0
+        || p.flag != Flag::None
+        || p.label.is_some()
+        || !p.versions.is_empty()
+        || !p.history.is_empty()
+        || p.meta != Default::default()
+        || copied.contains(&p.id)
+}
+
 /// The engine version (`0.4.0`).
 #[uniffi::export]
 pub fn engine_version() -> String {
@@ -1007,6 +1032,59 @@ impl MobileSession {
         }
         s.apply_unrecorded(catalog::Op::Batch { ops })?;
         Ok(ids)
+    }
+
+    /// The photos whose originals belong in `folder` (the library's `Shutterkeep` folder) that aren't
+    /// among the `followed` ones: an import cut short between adding photos and noting them leaves
+    /// such copies. Virtual copies aren't listed.
+    pub fn cloud_leftovers(&self, folder: String, followed: Vec<u64>) -> Vec<CloudLeftover> {
+        let followed: std::collections::HashSet<u64> = followed.into_iter().collect();
+        let folder = std::path::PathBuf::from(folder);
+        let s = self.lock();
+        let copied: std::collections::HashSet<PhotoId> = s.catalog.photos().filter_map(|p| p.copy_of).collect();
+        let left: Vec<_> = s
+            .catalog
+            .photos()
+            .filter(|p| p.copy_of.is_none() && !followed.contains(&p.id.0))
+            .filter_map(|p| match &p.source {
+                catalog::Source::File { path } if std::path::Path::new(path).starts_with(&folder) => Some((p, path.clone())),
+                _ => None,
+            })
+            .collect();
+        if left.is_empty() {
+            return Vec::new();
+        }
+        let in_albums: std::collections::HashSet<PhotoId> = s.catalog.albums().flat_map(|a| a.photos.iter().copied()).collect();
+        left.into_iter()
+            .map(|(p, path)| CloudLeftover { photo: p.id.0, path, worked: cloud_worked(p, &copied), in_album: in_albums.contains(&p.id) })
+            .collect()
+    }
+
+    /// Whether anything was done to library photo `id` since it was added (see [`CloudLeftover::worked`]),
+    /// or it is in an album.
+    pub fn cloud_photo_worked(&self, id: u64) -> bool {
+        let s = self.lock();
+        if s.catalog.albums().any(|a| a.photos.contains(&PhotoId(id))) {
+            return true;
+        }
+        let copied = s.catalog.photos().filter_map(|p| p.copy_of).collect();
+        s.catalog.photo(PhotoId(id)).is_some_and(|p| cloud_worked(p, &copied))
+    }
+
+    /// Take leftover copies of library photos out of the catalog. No file is touched: another photo
+    /// may use the same original and smart preview. Not an undo step.
+    pub fn drop_cloud_leftovers(&self, ids: Vec<u64>) -> Result<(), MobileError> {
+        let mut s = self.lock();
+        let ids: Vec<PhotoId> = ids.into_iter().map(PhotoId).filter(|id| s.catalog.photo(*id).is_some()).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let op = s.catalog.delete_photos_permanently_ops(&ids);
+        s.apply_unrecorded(op)?;
+        for id in ids {
+            s.media.forget(id);
+        }
+        Ok(())
     }
 
     /// Let photo `id`, whose original isn't on the phone yet, be opened and edited at once: `jpeg`, a

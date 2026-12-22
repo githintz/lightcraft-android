@@ -490,6 +490,7 @@ object CloudLibrary {
                 if (wanted.isNotEmpty()) pictures(app, sync, thumbs, wanted) {}
                 return@withContext
             }
+            if (tidyLeftovers(app, engine, libraryDir, items)) onChange()
             val known = records.all()
             val followed = known.values.filter { !it.removed }
             // a few hundred per call into the engine: an open photo isn't kept waiting
@@ -575,6 +576,36 @@ object CloudLibrary {
             clearProgress(app)
             refreshing.unlock()
         }
+    }
+
+    /** Photos an earlier import added without noting them ([CloudPlanner.leftovers]). True when something changed. */
+    private suspend fun tidyLeftovers(app: Context, engine: Engine, libraryDir: File, items: List<MediaItem>): Boolean {
+        // (an index that says the library is empty isn't trusted with this)
+        if (items.isEmpty()) return false
+        val records = records(app)
+        val known = records.all()
+        val ids = known.values.filter { !it.removed }.map { it.photo.toULong() }
+        val folder = File(libraryDir, "Shutterkeep").path
+        val left = engine.command { cloudLeftovers(folder, ids) }.mapNotNull { l ->
+            val file = File(l.path)
+            Leftover(l.photo.toLong(), file.parentFile?.name ?: return@mapNotNull null, l.worked || l.inAlbum, file.isFile)
+        }
+        if (left.isEmpty()) return false
+        val theirs = left.mapNotNullTo(HashSet()) { known[it.entry]?.photo }
+        val present = HashSet<Long>()
+        val worked = HashSet<Long>()
+        val asked = left.filter { it.worked }.mapNotNullTo(HashSet()) { known[it.entry]?.photo }
+        for (chunk in theirs.chunked(LOOKUP_CHUNK)) engine.command { chunk.filterTo(present) { photo(it.toULong()) != null } }
+        for (chunk in asked.chunked(BATCH)) engine.command { chunk.filterTo(worked) { cloudPhotoWorked(it.toULong()) } }
+        val plan = CloudPlanner.leftovers(left, items.associateBy { it.id }, known, { it in present }, { it in worked })
+        val open = busy().toSet()
+        // noted first: stopped here, the copies are found again at the next refresh
+        records.put(plan.follow)
+        val drop = plan.drop.filter { it !in open }
+        if (drop.isNotEmpty()) engine.command { dropCloudLeftovers(drop.map { it.toULong() }) }
+        AppLog.pictures.note("(background) ${left.size} photos without a library record: ${plan.follow.size} followed again, ${drop.size} second copies taken out, ${plan.kept} left as they are")
+        counts(app)
+        return plan.follow.isNotEmpty() || drop.isNotEmpty()
     }
 
     /** Edits: this device's queued, other devices' taken. */

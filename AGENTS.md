@@ -178,6 +178,23 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-22 — Grey tiles: leftover copies of an import cut short (Claude, CI dev-54)
+- What and why: the owner's log settles it. The grey tiles had no library record: the engine tried to draw
+  an original that isn't there ("No such file"), then nothing asked for a picture. All 515 December photos
+  that do have a record had their picture on the phone. A refresh adds photos to the catalog and writes their records
+  after; stopped in between (the likely cause: the out-of-memory crashes of 18 December), they stay without a
+  record and the next refresh adds them again. Now each refresh, before adding anything,
+  runs `CloudLibrary.tidyLeftovers`: `CloudPlanner.leftovers` (pure, tested) follows one copy of each photo and
+  takes out the others. A copy that was edited, rated, flagged, labelled, has variants or is in an album is
+  never taken out (it replaces a followed copy nothing was done to). No file is deleted. A photo deleted
+  here doesn't come back through a copy. The log line "drawn by LightCraft" now says "it has no library record".
+- Files: `apps/lightcraft-android/src/lib.rs` (`cloud_leftovers`, `cloud_photo_worked`,
+  `drop_cloud_leftovers`), `src/tests.rs` (+1), `shutterkeep/CloudPhotos.kt`, `CloudLibrary.kt`,
+  `ui/AppViewModel.kt`, `CloudPhotosTest.kt` (+4), `LibraryPhotosTest.kt` (+1, emulator).
+- Tests run / results: `cargo test --lib cloud` and the app's unit tests pass; the emulator test runs in CI.
+- Not yet checked (needs phone): ROADMAP 0zw. Also seen in the log, not changed: opening the index
+  fills most of the 512 MB heap and other threads wait for memory for about 3 s.
+
 ### 2026-12-22 — A log of what happened to each grid picture (Claude, CI dev-53)
 - What and why: the owner asked for a log to share when tiles stay grey. `AppLog.pictures` (shared
   library's `PictureLog`) notes each tile's wait, where its photo is kept, its requests and how it

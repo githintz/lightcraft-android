@@ -828,7 +828,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }.also {
                 val took = System.currentTimeMillis() - asked
                 if (it == null || took > 2_000) {
-                    AppLog.pictures.note("${photo.fileName}: drawn by LightCraft (${if (photo.edited) "edited" else "its original is here"}): ${if (it == null) "no picture" else "done"} in $took ms ($opened ms waiting for the library)")
+                    val why = if (photo.edited) "edited" else if (CloudLibrary.records(app).forPhoto(photo.id.toLong()) == null) "it has no library record" else "its original is here"
+                    AppLog.pictures.note("${photo.fileName}: drawn by LightCraft ($why): ${if (it == null) "no picture" else "done"} in $took ms ($opened ms waiting for the library)")
                 }
             } ?: fetchedPicture(photo)
         }

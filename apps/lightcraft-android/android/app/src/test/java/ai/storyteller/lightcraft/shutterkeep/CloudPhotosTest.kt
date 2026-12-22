@@ -47,6 +47,57 @@ class CloudPhotosTest {
         assertEquals(listOf(8L), plan.detach.map { it.photo })
     }
 
+    private fun tidy(left: List<Leftover>, items: List<MediaItem>, records: List<CloudRecord> = emptyList(), gone: Set<Long> = emptySet(), worked: Set<Long> = emptySet()) =
+        CloudPlanner.leftovers(left, items.associateBy { it.id }, records.associateBy { it.entry }, { it !in gone }, { it in worked })
+
+    @Test
+    fun `second copies of an import cut short leave, and one is followed when none was`() {
+        val items = listOf(item("drive.1", "a.NEF"), item("drive.2", "b.NEF"))
+        val left = listOf(Leftover(1, "drive.1", false, false), Leftover(2, "drive.2", false, false), Leftover(3, "drive.2", false, false))
+        val plan = tidy(left, items, listOf(record("drive.1", 9)))
+        assertEquals(listOf(CloudRecord("drive.2", 3, "c-drive.2", "b.NEF")), plan.follow)
+        assertEquals(listOf(1L, 2L), plan.drop)
+        // followed, it isn't added once more
+        assertTrue(CloudPlanner.plan(items, mapOf("drive.1" to record("drive.1", 9), "drive.2" to plan.follow.single()), { true }).add.isEmpty())
+    }
+
+    @Test
+    fun `a copy that was worked on is never taken out`() {
+        val items = listOf(item("drive.1", "a.NEF"))
+        val edited = listOf(Leftover(1, "drive.1", true, false))
+        // it takes the place of a followed copy nothing was done to
+        val swap = tidy(edited, items, listOf(record("drive.1", 9)))
+        assertEquals(1L, swap.follow.single().photo)
+        assertEquals(listOf(9L), swap.drop)
+        // both worked on, or the followed one has its original: both stay
+        for (plan in listOf(tidy(edited, items, listOf(record("drive.1", 9)), worked = setOf(9)), tidy(edited, items, listOf(record("drive.1", 9, local = true))))) {
+            assertTrue(plan.follow.isEmpty() && plan.drop.isEmpty())
+            assertEquals(1, plan.kept)
+        }
+        // no longer in the library: it stays too
+        assertEquals(1, tidy(edited, emptyList()).kept)
+    }
+
+    @Test
+    fun `a photo deleted here doesn't come back through a copy, only through Undo`() {
+        val items = listOf(item("drive.1", "a.NEF"))
+        val deleted = listOf(record("drive.1", 9, removed = true))
+        assertEquals(LeftoverPlan(drop = listOf(1L)), tidy(listOf(Leftover(1, "drive.1", false, false)), items, deleted))
+        assertEquals(LeftoverPlan(drop = listOf(1L)), tidy(listOf(Leftover(1, "drive.1", false, false)), items, listOf(record("drive.1", 9)), gone = setOf(9)))
+        val undone = tidy(listOf(Leftover(1, "drive.1", false, false), Leftover(9, "drive.1", false, false)), items, deleted)
+        assertEquals(9L, undone.follow.single().photo)
+        assertFalse(undone.follow.single().removed)
+        assertEquals(listOf(1L), undone.drop)
+    }
+
+    @Test
+    fun `copies of a photo gone from the library leave unless their original is here`() {
+        val plan = tidy(listOf(Leftover(1, "drive.1", false, false), Leftover(2, "drive.2", false, true)), emptyList())
+        assertEquals(listOf(1L), plan.drop)
+        assertEquals(1, plan.kept)
+        assertTrue(plan.follow.isEmpty())
+    }
+
     @Test
     fun `new photos are added, known ones left alone`() {
         val plan = CloudPlanner.plan(listOf(item("drive.1", "a.jpg"), item("drive.2", "b.jpg")), mapOf("drive.1" to record("drive.1", 7)), { true })

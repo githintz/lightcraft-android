@@ -142,7 +142,76 @@ data class CloudPlan(
     val forget: List<CloudRecord> = emptyList(),
 )
 
+/** A photo in LightCraft's Shutterkeep folder that no [CloudRecord] follows. */
+data class Leftover(
+    val photo: Long,
+    /** The library's entry id its folder is named after. */
+    val entry: String,
+    /** Edited, rated or otherwise worked on, or in an album: it is never taken out. */
+    val worked: Boolean,
+    /** Its original is on the phone. */
+    val original: Boolean,
+)
+
+/** What becomes of the [Leftover]s. */
+data class LeftoverPlan(
+    /** Followed (again) as library photos. */
+    val follow: List<CloudRecord> = emptyList(),
+    /** Second copies nothing was done to: they leave LightCraft (no file goes). */
+    val drop: List<Long> = emptyList(),
+    /** Left as they are. */
+    val kept: Int = 0,
+)
+
 object CloudPlanner {
+    /**
+     * Photos are added to LightCraft's library first and noted in the records after: stopped in
+     * between (a crash), they have no record, never get a picture, and the next refresh added them
+     * once more. [left]: those photos; [items]: the library's; [inLibrary]: LightCraft's library
+     * has the photo; [worked]: something was done to it. One of each is followed, the other
+     * copies go unless something was done to them.
+     */
+    fun leftovers(
+        left: List<Leftover>,
+        items: Map<String, MediaItem>,
+        records: Map<String, CloudRecord>,
+        inLibrary: (Long) -> Boolean,
+        worked: (Long) -> Boolean,
+    ): LeftoverPlan {
+        val follow = ArrayList<CloudRecord>()
+        val drop = ArrayList<Long>()
+        var kept = 0
+        for ((entry, group) in left.groupBy { it.entry }) {
+            val record = records[entry]
+            val item = items[entry]
+            val (own, plain) = group.partition { it.worked }
+            if (record != null && !record.removed && inLibrary(record.photo)) {
+                // a copy that was worked on takes the place of a followed one that wasn't
+                val better = own.firstOrNull()?.takeIf { !record.local && !worked(record.photo) }
+                if (better != null) {
+                    follow += record.copy(photo = better.photo)
+                    drop += record.photo
+                }
+                drop += plain.map { it.photo }
+                kept += own.size - (if (better != null) 1 else 0)
+                continue
+            }
+            // deleted here and brought back (Undo); else, never noted: one of them is followed.
+            // (Copies of a photo that was deleted here don't bring it back.)
+            val back = group.firstOrNull { it.photo == record?.photo }
+            val chosen = if (item == null) null else back ?: own.firstOrNull() ?: plain.maxByOrNull { it.photo }?.takeIf { record == null }
+            if (chosen != null) follow += CloudRecord(entry, chosen.photo, item!!.content, item.name, local = chosen === back && record!!.local && chosen.original)
+            for (l in group) when {
+                l === chosen -> {}
+                l.worked -> kept++
+                // the last copy of a file that is no longer in the library stays while its original is here
+                item == null && l.original -> kept++
+                else -> drop += l.photo
+            }
+        }
+        return LeftoverPlan(follow, drop, kept)
+    }
+
     /** The folder Save to Shutterkeep writes exports to ([Shutterkeep.FOLDER]). */
     const val EXPORTS = "LightCraft"
 
