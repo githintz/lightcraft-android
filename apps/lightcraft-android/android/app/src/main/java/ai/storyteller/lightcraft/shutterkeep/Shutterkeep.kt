@@ -18,6 +18,9 @@ import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.LinkCode
 import com.githin.nikontransfer.cloud.LinkedLibrary
+import com.githin.nikontransfer.cloud.OkHttpTransport
+import com.githin.nikontransfer.cloud.UrlConnectionHttp
+import ai.storyteller.lightcraft.engine.AppLog
 import com.githin.nikontransfer.cloud.Links
 import com.githin.nikontransfer.cloud.Provider
 import com.githin.nikontransfer.cloud.UploadOptions
@@ -83,7 +86,7 @@ object Shutterkeep {
     val options = UploadOptions(folder = FOLDER, byDate = true)
 
     /** How a storage account is reached (Google Drive); tests reach folders instead. */
-    @Volatile internal var providers: (AccountSecret) -> Provider? = DriveSync.defaultProvider()
+    @Volatile internal var providers: (AccountSecret) -> Provider? = AppLog.pictures.let { DriveSync.defaultProvider(it.watch(UrlConnectionHttp()), it.watch(OkHttpTransport())) }
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences("shutterkeep", Context.MODE_PRIVATE)
     internal fun dir(context: Context) = File(context.applicationContext.filesDir, "shutterkeep").also { it.mkdirs() }

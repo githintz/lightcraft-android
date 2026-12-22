@@ -178,6 +178,17 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-22 — A log of what happened to each grid picture (Claude, CI dev-53)
+- What and why: the owner asked for a log to share when tiles stay grey. `AppLog.pictures` (shared
+  library's `PictureLog`) notes each tile's wait, where its photo is kept, its requests and how it
+  ended; "Share the log" on the Shutterkeep page adds a count of photos without a picture by month
+  and account (`CloudLibrary.pictureReport`) and the app's own log, without email addresses.
+- Files: `engine/AppLog.kt`, `LightcraftApplication.kt`, `shutterkeep/CloudLibrary.kt`,
+  `shutterkeep/Shutterkeep.kt`, `ui/AppViewModel.kt`, `ui/DrawerPages.kt`, `LibraryPhotosTest.kt`,
+  `lightcraft-cloud/` (synced).
+- Tests run / results: app unit tests pass; the emulator test checks the log is written (CI).
+- Not yet checked (needs phone): storage-distributor ROADMAP 0zv.
+
 ### 2026-12-22 — Grid pictures read less of each file (Claude, CI dev-52)
 - What and why: dev-50 made no visible difference on 4G. The grey tiles are photos kept only on
   OpenDrive without a packed thumbnail; each cost megabytes to find a small JPEG in its RAW file. Now

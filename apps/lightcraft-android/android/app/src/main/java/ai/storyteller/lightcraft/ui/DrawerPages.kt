@@ -521,13 +521,18 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                         PageNote("Originals downloaded: ${"%,d".format(p.originals)}")
                         PageNote("Space used: pictures ${sizeText(p.pictureBytes)}, originals ${sizeText(p.originalBytes)}")
                     }
+                    val logScope = androidx.compose.runtime.rememberCoroutineScope()
                     val tiles by CloudLibrary.tilePictures().collectAsState()
                     if (tiles.fetched > 0) PageNote("Fetched while you scrolled: ${"%,d".format(tiles.fetched)} (the last took ${"%.1f".format(tiles.lastTookMs / 1000.0)} s)")
                     tiles.problem?.let {
                         val ago = android.text.format.DateUtils.getRelativeTimeSpanString(tiles.problemMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
                         PageNote("The last picture that couldn't be fetched, $ago: $it", problem = true)
                     }
-                    PageRow("Share the log", null) { ai.storyteller.lightcraft.engine.AppLog.share(context) }
+                    var gathering by remember { mutableStateOf(false) }
+                    PageNote("Tiles staying grey? The log says where each picture came from and what went wrong. It holds file names and dates, never passwords or keys.")
+                    PageRow(if (gathering) "Gathering the log…" else "Share the log", null) {
+                        if (!gathering) ai.storyteller.lightcraft.engine.AppLog.share(context, logScope) { gathering = it }
+                    }
                     if (library.lastMs > 0) {
                         PageNote("Last checked: ${android.text.format.DateUtils.getRelativeTimeSpanString(library.lastMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)}")
                     }

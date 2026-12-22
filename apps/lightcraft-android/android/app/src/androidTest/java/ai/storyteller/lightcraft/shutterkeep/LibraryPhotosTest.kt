@@ -210,6 +210,11 @@ class LibraryPhotosTest {
             assertTrue(withTimeout(20_000) { CloudLibrary.pictureNow(context, records[1].photo) })
             assertTrue(CloudLibrary.previewFile(context, records[1].entry).isFile)
             assertTrue("the refresh still waits", refresh.isActive)
+            // the log its user can share says so
+            val log = ai.storyteller.lightcraft.engine.AppLog.pictures.text()
+            assertTrue(log.takeLast(3000), "DSC_0202.JPG: begun after" in log && "DSC_0202.JPG: picture from its file" in log)
+            val report = CloudLibrary.pictureReport(context)
+            assertTrue(report, "without a picture here; " in report)
         } finally {
             never.countDown()
             refresh.join()

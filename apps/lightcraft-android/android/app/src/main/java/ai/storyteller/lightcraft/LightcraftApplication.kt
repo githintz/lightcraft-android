@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft
 
+import ai.storyteller.lightcraft.engine.AppLog
 import ai.storyteller.lightcraft.engine.Engine
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -18,6 +19,11 @@ class LightcraftApplication : Application() {
      * it is open, so activities come and go but share this one.
      */
     val engine: Deferred<Result<Engine>> by lazy { scope.async { runCatching { Engine.open(this@LightcraftApplication) } } }
+
+    override fun onCreate() {
+        super.onCreate()
+        AppLog.start(this)
+    }
 
     // (the RUNNING_ levels: phones before Android 14 also say when memory runs low in the foreground)
     @Suppress("DEPRECATION")

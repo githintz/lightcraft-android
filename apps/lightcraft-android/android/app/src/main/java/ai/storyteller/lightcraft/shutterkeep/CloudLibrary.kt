@@ -16,6 +16,9 @@ import com.githin.nikontransfer.cloud.MediaKind
 import com.githin.nikontransfer.cloud.MediaLibrary
 import com.githin.nikontransfer.cloud.MediaSource
 import com.githin.nikontransfer.cloud.ThumbPacks
+import com.githin.nikontransfer.cloud.pictureReport
+import com.githin.nikontransfer.cloud.whereKept
+import ai.storyteller.lightcraft.engine.AppLog
 import com.githin.nikontransfer.cloud.TripFolders
 import com.githin.nikontransfer.cloud.reader
 import kotlinx.coroutines.CancellationException
@@ -588,8 +591,14 @@ object CloudLibrary {
     private const val LOOKUP_CHUNK = 500
 
     /** Show what a refresh is doing, on the Shutterkeep page and in the notification. */
+    @Volatile private var lastStep = ""
+
     private fun step(context: Context, what: String, done: Int, total: Int) {
         val text = if (total > 0) "$what: ${"%,d".format(done)} of ${"%,d".format(total)}" else what
+        if (what != lastStep) {
+            lastStep = what
+            AppLog.pictures.note("(background) $text")
+        }
         status.update { it.copy(progress = text, done = done, total = total) }
         notifyProgress(context, text, done, total)
     }
@@ -982,10 +991,10 @@ object CloudLibrary {
             if (place(r).isFile) return@withLock true
             val started = System.currentTimeMillis()
             var kept = 0
-            for ((content, jpeg) in reader.around(r.content)) for (other in records(context).withContent(content)) {
+            for ((content, jpeg) in AppLog.pictures.reading(r.name) { reader.around(r.content) }) for (other in records(context).withContent(content)) {
                 if (!place(other).isFile && keep(other, jpeg)) kept++
             }
-            Log.i(TAG, "${r.name}: $kept pictures from $pack in ${System.currentTimeMillis() - started} ms")
+            AppLog.pictures.note("${r.name}: $kept pictures from pack $pack in ${System.currentTimeMillis() - started} ms, here: ${place(r).isFile}")
             if (kept > 1) arrived.update { it + 1 }
             place(r).isFile
         }
@@ -1012,27 +1021,34 @@ object CloudLibrary {
         val r = records(context).forPhoto(photo)?.takeIf { !it.local } ?: return false
         if (previewFile(context, r.entry).isFile) return true
         if (!Shutterkeep.linked(context) || r.entry in noPicture) return false
+        val begun = System.currentTimeMillis()
+        val waited = askedAt[photo]?.let { begun - it } ?: 0
         val sync = library(context, fresh = false)
-        val e = sync.manifest.get(r.entry) ?: return false
+        val opened = System.currentTimeMillis() - begun
+        val e = sync.manifest.get(r.entry) ?: run {
+            AppLog.pictures.note("${r.name}: isn't in the library any more")
+            return false
+        }
+        AppLog.pictures.note("${r.name}: begun after $waited ms for its turn, $opened ms for the library; kept on ${sync.fleet.whereKept(e)}; ${e.size / 1_000_000} MB")
         val item = itemOf(r, e.size)
         try {
             val l = lists(context, sync)
             if (fromPack(context, l.grid, r, { previewFile(context, it.entry) }) { other, jpeg -> keepPacked(context, itemOf(other, 0), jpeg) }) return true
         } catch (e: CloudException) {
-            Log.i(TAG, "no packed picture of ${r.name} now: $e")
+            AppLog.pictures.note("${r.name}: no packed picture now: $e")
         }
         val started = System.currentTimeMillis()
         val got = try {
-            refreshPreview(context, sync, item) != null
+            AppLog.pictures.reading(r.name) { refreshPreview(context, sync, item) } != null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.i(TAG, "no picture of ${r.name} now: $e")
+            AppLog.pictures.note("${r.name}: FAILED after ${System.currentTimeMillis() - started} ms: $e")
             tilePictures.update { it.copy(problem = "${r.name}: ${e.message ?: e.javaClass.simpleName}", problemMs = System.currentTimeMillis()) }
             return false
         }
         val took = System.currentTimeMillis() - started
-        Log.i(TAG, "${r.name}: picture read from its file in $took ms (found: $got)")
+        AppLog.pictures.note("${r.name}: ${if (got) "picture" else "NO PICTURE"} from its file in $took ms")
         if (got) {
             tilePictures.update { it.copy(fetched = it.fetched + 1, lastTookMs = took) }
         } else {
@@ -1052,7 +1068,31 @@ object CloudLibrary {
      */
     suspend fun pictureNow(context: Context, photo: Long): Boolean {
         app = context.applicationContext
-        return pictureAsks.ask(photo)
+        val asked = System.currentTimeMillis()
+        askedAt.putIfAbsent(photo, asked)
+        var got: Boolean? = null
+        try {
+            return pictureAsks.ask(photo).also { got = it }
+        } finally {
+            askedAt.remove(photo)
+            val took = System.currentTimeMillis() - asked
+            // (a quick scroll past isn't worth a line)
+            if (got == null && took > 1_000) AppLog.pictures.note("${records(context).forPhoto(photo)?.name}: its tile left the screen after waiting $took ms")
+        }
+    }
+
+    /** When the tiles waiting for a picture asked for it. */
+    private val askedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** Which photos have no picture on the phone, and where those are kept (for the log). */
+    suspend fun pictureReport(context: Context): String = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val names = previewDir(app).list().orEmpty().toHashSet()
+        val sync = library(app, fresh = false)
+        val l = lists(app, sync)
+        val mine = records(app).all().values.filter { !it.removed && !it.local }.map { it.entry }
+        "Packed pictures known: ${l.grid.spots.size} for the grid, ${l.small.spots.size} small. Read today from files on a limited account: ${RATIONED_PER_DAY - rationedLeft(app)}.\n" +
+            sync.fleet.pictureReport(mine, hasPicture = { "${key(it)}.jpg" in names }, packed = { it in l.grid.spots })
     }
 
     /** Fetch the small picture of photo [photo] now (shown until [pictureNow]'s is here). True when it is on the phone. */

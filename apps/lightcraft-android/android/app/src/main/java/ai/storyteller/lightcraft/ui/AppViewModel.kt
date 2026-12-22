@@ -23,6 +23,7 @@ import ai.storyteller.lightcraft.core.ToneCurveInfo
 import ai.storyteller.lightcraft.core.ViewGeometry
 import ai.storyteller.lightcraft.core.engineVersion
 import ai.storyteller.lightcraft.core.whiteBalanceModes
+import ai.storyteller.lightcraft.engine.AppLog
 import ai.storyteller.lightcraft.engine.DeviceAccess
 import ai.storyteller.lightcraft.engine.DeviceMedia
 import ai.storyteller.lightcraft.engine.DevicePhoto
@@ -812,7 +813,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // which takes seconds to open a large library (and is busy while photos are added)
         if (!photo.edited && withContext(tileReads) { CloudLibrary.cloudOnly(app, photo.id.toLong()) }) return fetchedPicture(photo)
         // the grid may show from the kept list before the library is open
+        val asked = System.currentTimeMillis()
         val e = engine ?: lightcraft.engine.await().getOrNull() ?: return null
+        val opened = System.currentTimeMillis() - asked
         return run {
             val render = {
                 runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }
@@ -822,6 +825,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             withContext(e.thumbnails) {
                 // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
                 if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render()
+            }.also {
+                val took = System.currentTimeMillis() - asked
+                if (it == null || took > 2_000) {
+                    AppLog.pictures.note("${photo.fileName}: drawn by LightCraft (${if (photo.edited) "edited" else "its original is here"}): ${if (it == null) "no picture" else "done"} in $took ms ($opened ms waiting for the library)")
+                }
             } ?: fetchedPicture(photo)
         }
     }
@@ -838,9 +846,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repeat(ASK_PICTURE_TIMES) {
             delay(wait)
             if (CloudLibrary.pictureNow(app, id)) return withContext(tileReads) { cloudPreview(photo) }
-            if (CloudLibrary.hasNoPicture(app, id)) return null
+            if (CloudLibrary.hasNoPicture(app, id)) {
+                AppLog.pictures.note("${photo.fileName}: not asked again (its file holds no picture, or it isn't a library photo)")
+                return null
+            }
             wait = maxOf(wait * 2, 2_000L)
         }
+        AppLog.pictures.note("${photo.fileName}: given up after $ASK_PICTURE_TIMES tries")
         return null
     }
 
@@ -881,6 +893,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val f = CloudLibrary.previewFile(app, r.entry)
         if (!f.isFile) return null
         return runCatching { BitmapFactory.decodeFile(f.path, TileStore.opaque())?.asImageBitmap() }.getOrNull()
+            .also { if (it == null) AppLog.pictures.note("${photo.fileName}: its picture is here (${f.length()} bytes) but can't be shown") }
     }
 
     // ------------------------------------------------------------------ Shutterkeep library
