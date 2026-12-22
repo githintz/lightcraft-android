@@ -418,9 +418,14 @@ struct SnapHeader {
     version: u32,
 }
 
-/// The whole `catalog.snap` (after [`SnapHeader`] was checked; `format` and `version` are ignored).
+/// The whole `catalog.snap`. Read in one pass; its `format` and `version` are checked after it
+/// parses (a large library's snapshot is hundreds of MB: reading it twice doubled the open time).
 #[derive(serde::Deserialize)]
 struct SnapFile {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    version: Option<u32>,
     seq: u64,
     catalog: Catalog,
 }
@@ -435,15 +440,29 @@ impl Journal {
         report.created = snap.is_none() && log.is_none();
         let (mut catalog, snapshot_seq, snapshot_version) = match snap {
             Some(bytes) => {
-                // the header first: a newer snapshot may not parse as this version's catalog
-                let h: SnapHeader = serde_json::from_slice(&bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
-                if h.format != FORMAT {
-                    return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: not a LightCraft catalog (format {:?})", h.format)));
+                let check = |h: SnapHeader| {
+                    if h.format != FORMAT {
+                        return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: not a LightCraft catalog (format {:?})", h.format)));
+                    }
+                    if h.version > VERSION {
+                        return Err(newer(format!("{SNAPSHOT} is catalog format v{}", h.version)));
+                    }
+                    Ok(())
+                };
+                let s: SnapFile = match serde_json::from_slice(&bytes) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        // a newer snapshot may not parse as this version's catalog: its header says why
+                        let h: SnapHeader = serde_json::from_slice(&bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+                        check(h)?;
+                        return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")));
+                    }
+                };
+                match (s.format.clone(), s.version) {
+                    (Some(format), Some(version)) => check(SnapHeader { format, version })?,
+                    _ => return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: no format or version"))),
                 }
-                if h.version > VERSION {
-                    return Err(newer(format!("{SNAPSHOT} is catalog format v{}", h.version)));
-                }
-                let s: SnapFile = serde_json::from_slice(&bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+                let h = SnapHeader { format: s.format.clone().unwrap_or_default(), version: s.version.unwrap_or_default() };
                 // a seq this high can't come from real use; the next record's seq would wrap
                 if s.seq > MAX_SEQ {
                     return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: seq {} is out of range", s.seq)));

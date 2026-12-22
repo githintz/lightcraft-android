@@ -101,10 +101,29 @@ object CloudLibrary {
     private const val PLACE_H = 256
 
     /**
-     * Pictures made from files kept only on an account with a download allowance (OpenDrive):
-     * at most this many a refresh. The rest wait for Shutterkeep's thumbnail packs.
+     * Pictures made from files kept only on an account with a download allowance (OpenDrive): at
+     * most this many a day in the background (each reads a few hundred KB: about 3 GB of the
+     * account's daily allowance), on Wi-Fi. Every picture is kept on the phone, so each is read once.
      */
-    private const val RATIONED_PER_REFRESH = 100
+    private const val RATIONED_PER_DAY = 10_000
+
+    private fun rationedPrefs(context: Context) = context.applicationContext.getSharedPreferences("shutterkeep_rationed", Context.MODE_PRIVATE)
+
+    /** How many more pictures may be read from OpenDrive in the background today. */
+    private fun rationedLeft(context: Context): Int {
+        val p = rationedPrefs(context)
+        val today = LocalDate.now().toEpochDay()
+        return if (p.getLong("day", -1) == today) (RATIONED_PER_DAY - p.getInt("count", 0)).coerceAtLeast(0) else RATIONED_PER_DAY
+    }
+
+    /** [n] pictures were read from OpenDrive (background or on screen). */
+    private fun rationedRead(context: Context, n: Int) {
+        if (n <= 0) return
+        val p = rationedPrefs(context)
+        val today = LocalDate.now().toEpochDay()
+        val before = if (p.getLong("day", -1) == today) p.getInt("count", 0) else 0
+        p.edit().putLong("day", today).putInt("count", before + n).apply()
+    }
 
 
     private const val CHANNEL = "shutterkeep_library"
@@ -284,8 +303,14 @@ object CloudLibrary {
 
     private fun makeAlbums(context: Context, sync: DriveSync, folders: AlbumFolders) {
         val media = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW))
-        albums.value = SkAlbums.build(media, folders, photoOf(context)::get)
+        val made = SkAlbums.build(media, folders, photoOf(context)::get)
+        albums.value = made
+        // kept, so the next start shows them at once
+        runCatching { KeptAlbums.write(albumsFile(context), made) }.onFailure { Log.w(TAG, "keeping the albums", it) }
     }
+
+    /** The trips and day albums as last made ([KeptAlbums]). */
+    private fun albumsFile(context: Context) = File(Shutterkeep.dir(context), "albums.bin")
 
     /**
      * After a refresh: Pick/Reject and stars changed here saved to the library ([CullSync]), the
@@ -326,6 +351,7 @@ object CloudLibrary {
     fun forgetTrips(context: Context) {
         tripsFile(context).delete()
         tripsSeen(context).delete()
+        albumsFile(context).delete()
         albums.value = null
     }
 
@@ -333,6 +359,11 @@ object CloudLibrary {
     suspend fun loadAlbums(context: Context) = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         if (albums.value != null || !Shutterkeep.linked(app)) return@withContext
+        // as last made: shown at once (the refresh after LightCraft starts makes them again)
+        KeptAlbums.read(albumsFile(app))?.let { kept ->
+            albums.compareAndSet(null, kept)
+            return@withContext
+        }
         try {
             val sync = library(app, fresh = false)
             writing.withLock {
@@ -537,7 +568,7 @@ object CloudLibrary {
      * Get the grid pictures of [items]: first from the thumbnails Shutterkeep keeps in packs on
      * accounts without a download allowance (a pack read once for its ~400 pictures), then from
      * the files themselves when a copy is on such an account, and only a few
-     * ([RATIONED_PER_REFRESH]) from files kept only where downloads are rationed (OpenDrive): the
+     * a day ([RATIONED_PER_DAY]) from files kept only where downloads are rationed (OpenDrive): the
      * others wait for Shutterkeep to pack their thumbnails. [onChange] runs as pictures arrive.
      *
      * Returns how many to try again at the next refresh even if the library doesn't change (failed,
@@ -563,7 +594,8 @@ object CloudLibrary {
         val packed = packs.values.flatten().toSet()
         val (freeLeft, rationedLeft) = items.filter { it.content !in packed }
             .partition { item -> sync.manifest.get(item.id)?.let { sync.fleet.freeToRead(it) } != false }
-        val total = packs.values.sumOf { keys -> keys.sumOf { byContent[it].orEmpty().size } } + freeLeft.size + minOf(rationedLeft.size, RATIONED_PER_REFRESH)
+        val allowance = rationedLeft(context)
+        val total = packs.values.sumOf { keys -> keys.sumOf { byContent[it].orEmpty().size } } + freeLeft.size + minOf(rationedLeft.size, allowance)
         val got = HashSet<String>()
         for ((pack, keys) in packs) {
             step(context, what, done, total)
@@ -585,19 +617,22 @@ object CloudLibrary {
         }
         val rest = items.filter { it.id !in got }
         val (free, rationed) = rest.partition { item -> sync.manifest.get(item.id)?.let { sync.fleet.freeToRead(it) } != false }
-        val now = free + rationed.take(RATIONED_PER_REFRESH)
+        val fromOpenDrive = rationed.take(allowance)
+        val rationedIds = fromOpenDrive.mapTo(HashSet()) { it.id }
+        val now = free + fromOpenDrive
         for (chunk in now.chunked(BATCH)) {
             step(context, what, done, total)
             val before = done
             done += previews(context, sync, chunk).size
+            rationedRead(context, chunk.count { it.id in rationedIds })
             if (done > before) onChange()
         }
-        val waiting = rationed.size - minOf(rationed.size, RATIONED_PER_REFRESH)
+        val waiting = rationed.size - fromOpenDrive.size
         val failed = now.size - (done - got.size)
         status.update {
             it.copy(
                 note = listOfNotNull(
-                    if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. They get one once Shutterkeep has made their thumbnails (it does this while the phone charges). A photo gets its picture as soon as you scroll to it." else null,
+                    if (waiting > 0) "${"%,d".format(waiting)} photos kept only on a storage account with a daily download limit (OpenDrive) have no picture yet. LightCraft reads up to ${"%,d".format(RATIONED_PER_DAY)} a day from it on Wi-Fi (about 3 GB), and keeps each on the phone; Shutterkeep's thumbnails fill in the rest. A photo gets its picture as soon as you scroll to it." else null,
                     if (failed > 0) "${"%,d".format(failed)} pictures couldn't be read now. They're tried again at the next refresh." else null,
                     if (later > 0) "${"%,d".format(later)} pictures wait for Wi-Fi (turn on \"Use mobile data\" below to get them now). Photos you open or scroll to get theirs anyway." else null,
                 ).joinToString("\n\n").ifEmpty { null },
@@ -857,6 +892,7 @@ object CloudLibrary {
                     return@withPermit false
                 }
                 if (!got) noPicture += r.entry
+                rationedRead(app, 1)
                 got
             }
         } finally {

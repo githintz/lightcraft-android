@@ -66,6 +66,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
@@ -347,6 +349,10 @@ class BitmapCache(bytes: Int) {
     }
 
     fun peek(key: String): ImageBitmap? = cache.get(key)
+
+    fun put(key: String, picture: ImageBitmap) {
+        cache.put(key, picture)
+    }
 
     suspend fun load(key: String, render: suspend () -> ImageBitmap?): ImageBitmap? = peek(key) ?: render()?.also { cache.put(key, it) }
 
@@ -632,7 +638,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefetched = HashSet<String>()
 
     /** Grid thumbnails by photo and look (an edit is a new key). */
-    val thumbnails = BitmapCache(48 shl 20)
+    /** Grid pictures in memory: about a fifth of the app's memory (scrolling back shows them at once). */
+    val thumbnails = BitmapCache((Runtime.getRuntime().maxMemory() / 5).coerceIn(48L shl 20, 192L shl 20).toInt())
 
     /** Preset and profile previews of the edited photo. */
     private val looks = BitmapCache(32 shl 20)
@@ -650,7 +657,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The latest sharp part a zoomed view wants (null: none). */
     private val detailRequests = MutableStateFlow<DetailRequest?>(null)
 
+    /** The grid shows the kept list ([QuickStart]) until the library's own list is read. */
+    private var listFromLibrary = false
+    private val quickFile get() = File(getApplication<Application>().filesDir, "quick-start.bin")
+    private var quickSave: Job? = null
+    private var waitingToOpen: Job? = null
+
     init {
+        // the grid as last shown, at once, while the library opens (seconds for a large one)
+        viewModelScope.launch {
+            val kept = withContext(Dispatchers.IO) { QuickStart.read(quickFile) }
+            if (kept != null && !listFromLibrary && kept.isNotEmpty()) {
+                photos = kept
+                photosLoaded = true
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // the library photos' records (which preview is whose) read before the first tiles ask
+            if (Shutterkeep.linked(getApplication())) runCatching { CloudLibrary.records(getApplication()) }
+            runCatching { TileStore.trim(getApplication()) }
+        }
         viewModelScope.launch {
             lightcraft.engine.await()
                 .onSuccess { e ->
@@ -703,10 +729,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshPhotos() {
         val e = engine ?: return
         runCatching { e.command { photos() to libraryOverview() } }.also { photosLoaded = true }.onSuccess { (p, o) ->
+            listFromLibrary = true
             photos = view.photoIds?.let { ids -> p.filter { it.id in ids } } ?: p
             overview = o
+            if (view == LibraryView.ALL && filter == LibraryFilter()) keepQuickStart(p)
             // photos that left the view leave the selection
             if (selected.isNotEmpty()) selected = selected.intersect(p.map { it.id }.toSet())
+        }
+    }
+
+    /** The grid's list kept for the next start, a few seconds after the last change (not on every one). */
+    private fun keepQuickStart(list: List<PhotoInfo>) {
+        quickSave?.cancel()
+        quickSave = viewModelScope.launch(Dispatchers.IO) {
+            delay(QUICK_SAVE_AFTER_MS)
+            runCatching { QuickStart.write(quickFile, list) }.onFailure { Log.w("LightCraft", "quick start", it) }
         }
     }
 
@@ -718,16 +755,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A photo by id (an album's cover, say), when the library has it. */
     suspend fun photoInfo(id: ULong): PhotoInfo? {
-        val e = engine ?: return null
+        // before the library is open: from the grid's kept list (album covers show at once)
+        val e = engine ?: return photos.firstOrNull { it.id == id }
         return runCatching { e.command { photo(id) } }.getOrNull()
     }
 
     fun thumbnailKey(p: PhotoInfo) = "${p.id}:${p.settingsHash}"
 
     suspend fun thumbnail(photo: PhotoInfo): ImageBitmap? {
-        val e = engine ?: return null
+        val app = getApplication<Application>()
         return thumbnails.load(thumbnailKey(photo)) {
-            val render = { runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull() }
+            // kept on the phone: read at once, before the library has opened
+            withContext(tileReads) { TileStore.read(app, photo) ?: if (!photo.edited) cloudPreview(photo) else null }
+                ?: rendered(photo)
+        }
+    }
+
+    private var prefetching: Job? = null
+
+    /**
+     * The pictures of [ahead] (the rows coming up) read from the phone into memory, the nearest
+     * first, so they are there when they scroll in. Only what is kept on the phone: nothing is
+     * rendered or downloaded for a photo not on screen yet. A newer call replaces this one.
+     */
+    fun prefetchTiles(ahead: List<PhotoInfo>) {
+        prefetching?.cancel()
+        if (ahead.isEmpty()) return
+        val app = getApplication<Application>()
+        val todo = ahead.filter { thumbnails.peek(thumbnailKey(it)) == null }
+        prefetching = viewModelScope.launch {
+            for (chunk in todo.chunked(6)) {
+                chunk.map { p ->
+                    async(tileReads) {
+                        val pic = TileStore.read(app, p) ?: if (!p.edited) cloudPreview(p) else null
+                        if (pic != null) thumbnails.put(thumbnailKey(p), pic)
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    /** Grid pictures read from the phone's storage: several at a time (renders have their own threads). */
+    private val tileReads = Dispatchers.IO.limitedParallelism(6)
+
+    /** [photo]'s grid picture made by the engine (kept on the phone for next time), or its library preview. */
+    private suspend fun rendered(photo: PhotoInfo): ImageBitmap? {
+        // the grid may show from the kept list before the library is open
+        val e = engine ?: lightcraft.engine.await().getOrNull() ?: return null
+        val app = getApplication<Application>()
+        return run {
+            val render = {
+                runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
+                    ?.also { TileStore.write(app, photo, it) }
+            }
             // an untouched Shutterkeep photo has only its library preview: the engine (busy while
             // photos are added) isn't asked for it
             val cloudOnly = !photo.edited && CloudLibrary.cloudOnly(getApplication(), photo.id.toLong())
@@ -739,7 +819,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // is on screen (after a moment, so a fast scroll past doesn't fetch every tile)
                 delay(ASK_PICTURE_AFTER_MS)
                 if (!CloudLibrary.pictureNow(getApplication(), photo.id.toLong())) return@run null
-                withContext(e.thumbnails) { cloudPreview(photo) }
+                withContext(tileReads) { cloudPreview(photo) }
             }
         }
     }
@@ -759,7 +839,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (CloudLibrary.previewFile(app, r.entry).isFile) return@withContext null
         val f = CloudLibrary.smallFile(app, r.entry)
         if (!f.isFile) return@withContext null
-        smalls.load(photo.id.toString()) { runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull() }
+        smalls.load(photo.id.toString()) { runCatching { BitmapFactory.decodeFile(f.path, TileStore.opaque())?.asImageBitmap() }.getOrNull() }
     }
 
     /** A Shutterkeep photo whose original isn't on the phone: its preview from the library, as the grid shows it. */
@@ -767,7 +847,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val r = CloudLibrary.records(app).forPhoto(photo.id.toLong())?.takeIf { !it.local } ?: return null
         val f = CloudLibrary.previewFile(app, r.entry)
-        return runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull()
+        if (!f.isFile) return null
+        return runCatching { BitmapFactory.decodeFile(f.path, TileStore.opaque())?.asImageBitmap() }.getOrNull()
     }
 
     // ------------------------------------------------------------------ Shutterkeep library
@@ -2274,7 +2355,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ editor
 
     fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
-        val e = engine ?: return
+        val e = engine ?: run {
+            // tapped on the kept grid while the library still opens: opens once it has
+            if (waitingToOpen?.isActive == true) return
+            say("Opening your library: the photo opens in a moment")
+            waitingToOpen = viewModelScope.launch {
+                lightcraft.engine.await().getOrNull() ?: return@launch
+                while (!listFromLibrary) delay(100)
+                photos.firstOrNull { it.id == p.id }?.let { openEditor(it, device) }
+            }
+            return
+        }
         if (device != null) {
             openEditorNow(e, p, device, prepare = null)
             return
@@ -4379,6 +4470,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val ASK_PICTURE_AFTER_MS = 250L
         /** The Shutterkeep refresh when LightCraft starts waits this long after the grid shows (ms). */
         const val START_REFRESH_AFTER_MS = 4_000L
+        /** The grid's list is kept for the next start this long after its last change (ms). */
+        const val QUICK_SAVE_AFTER_MS = 5_000L
 
         /** Least time between rebuilds of the photo list while the Shutterkeep library is read in. */
         const val LIBRARY_REFRESH_GAP_MS = 3_000L

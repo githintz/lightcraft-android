@@ -177,6 +177,29 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-22 — Opening as fast as Lightroom: quick start, albums kept, pictures kept (Claude, CI dev-47)
+- What and why: the owner's screen recording showed Lightroom's grid in 2 s and LightCraft's
+  "Opening your library…" for 10 s, the Shutterkeep albums ~15 s later and grey tiles. Measured
+  on an 85,000-photo library (`tests/large_library_timing.rs`, ignored by default): opening read
+  the 185 MB `catalog.snap` twice (header, then whole), then `photos()` and the overview took ~2 s.
+  (1) `crates/catalog` journal: the snapshot is parsed once (its `format`/`version` checked after;
+  the header pass only on a parse error, for the right message): open ~20 % faster.
+  (2) `ui/QuickStart.kt`: the All photos list (gzip binary) kept 5 s after each change of the
+  library's list; drawn at once at start while the engine opens; a tap before then opens the photo
+  once the library is open. (3) `shutterkeep/KeptAlbums.kt`: the trips and day albums kept after
+  each `makeAlbums`; `loadAlbums` shows them at once (the start refresh makes them again).
+  (4) `ui/TileStore.kt`: grid pictures the engine renders kept in `noBackupFiles/tiles` (by photo
+  id and settings hash, oldest dropped past 2 GB); `thumbnail()` reads kept pictures and library
+  previews on 6 threads (`tileReads`) without waiting for the engine; RGB_565; memory cache a fifth
+  of the heap (≤192 MB); `prefetchTiles` reads the next 60 photos' kept pictures in the scroll
+  direction. (5) OpenDrive: instead of 100 a refresh, up to 10,000 pictures a day (`RATIONED_PER_DAY`,
+  ~3 GB, on Wi-Fi) from files kept only on OpenDrive, all kept on the phone; on-screen ones as before.
+- Files: `crates/catalog/src/journal.rs`, `apps/lightcraft-android/tests/large_library_timing.rs`,
+  `ui/QuickStart.kt`, `ui/TileStore.kt`, `shutterkeep/KeptAlbums.kt`, `ui/AppViewModel.kt`,
+  `ui/LibraryScreen.kt`, `shutterkeep/CloudLibrary.kt` (+ `QuickStartTest`, `KeptAlbumsTest`).
+- Tests run / results: catalog tests pass (312); app unit tests pass; timing test.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zs.
+
 ### 2026-12-21 — Select Subject, Sky and Object on the phone (Claude, CI dev-46)
 - What and why: the owner approved the mockup (claude.ai/artifact/1GmNdhLQ9WE1KPYXas649C). The
   Android build leaves SAM 3 out, so the new mask sheet now has a first group of AI selections

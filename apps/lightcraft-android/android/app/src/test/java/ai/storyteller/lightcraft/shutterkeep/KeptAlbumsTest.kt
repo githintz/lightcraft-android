@@ -1,0 +1,31 @@
+package ai.storyteller.lightcraft.shutterkeep
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.io.File
+import java.time.LocalDate
+
+class KeptAlbumsTest {
+    @Test
+    fun `the kept trips and day albums read back the same`() {
+        val d1 = SkDay("a1", "13 Jun · Venice", LocalDate.of(2025, 6, 13), listOf(1L, 2L, 3L))
+        val d2 = SkDay("a2", "14 Jun", LocalDate.of(2025, 6, 14), listOf(4L))
+        val undated = SkDay("a3", "Scans", null, listOf(5L, 6L))
+        val a = SkAlbums(
+            trips = listOf(SkTrip("t1", "Venice 2025", listOf(d1, d2), growing = true), SkTrip("t2", "Empty", emptyList(), growing = false)),
+            years = listOf(SkYear(2025, listOf(d2, d1)), SkYear(null, listOf(undated))),
+            made = 1_766_000_000_000L,
+        )
+        val f = File.createTempFile("albums", ".bin").apply { deleteOnExit() }
+        KeptAlbums.write(f, a)
+        assertEquals(a, KeptAlbums.read(f))
+    }
+
+    @Test
+    fun `a damaged file gives nothing`() {
+        val f = File.createTempFile("albums", ".bin").apply { deleteOnExit() }
+        f.writeText("not albums")
+        assertNull(KeptAlbums.read(f))
+    }
+}

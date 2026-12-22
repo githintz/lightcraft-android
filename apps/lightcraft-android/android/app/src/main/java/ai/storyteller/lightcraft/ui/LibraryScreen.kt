@@ -71,6 +71,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -209,7 +210,8 @@ fun LibraryScreen(vm: AppViewModel, snackbar: SnackbarHostState, list: LazyListS
                 val error = vm.loadError
                 when {
                     error != null -> Centered("LightCraft couldn't start its engine:\n$error")
-                    vm.engine == null -> OpeningLibrary(Modifier.align(Alignment.Center))
+                    // the grid as last shown is drawn while the library opens
+                    vm.engine == null && vm.photos.isEmpty() -> OpeningLibrary(Modifier.align(Alignment.Center))
                     device -> DeviceGallery(vm, deviceList, refused, onAllow = askMore, onSettings = openSettings, onBrowse = pickers.browse)
                     !vm.photosLoaded -> OpeningLibrary(Modifier.align(Alignment.Center))
                     vm.photos.isEmpty() -> EmptyLibrary(vm, Modifier.align(Alignment.Center))
@@ -659,6 +661,22 @@ private fun PhotoGrid(vm: AppViewModel, list: LazyListState) {
                 if (justified) justify(s.photos.map { it.aspect }, inner, target = target, gap = gap) else squareRows(s.photos.size, columns, square / CELL_ASPECT)
             }
         }
+        // the pictures of the rows coming up, read from the phone ahead of the scroll
+        val order = remember(segs) { segs.flatMap { it.photos } }
+        val where = remember(order) { HashMap<ULong, Int>(order.size * 2).also { m -> order.forEachIndexed { i, p -> m[p.id] = i } } }
+        LaunchedEffect(list, order) {
+            var lastFirst = -1
+            snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.removePrefix("row:")?.toULongOrNull() } }
+                .collect { ids ->
+                    val first = ids.firstOrNull()?.let { where[it] } ?: return@collect
+                    val last = ids.lastOrNull()?.let { where[it] } ?: first
+                    val down = first >= lastFirst
+                    lastFirst = first
+                    val ahead = if (down) order.subList((last + 1).coerceAtMost(order.size), (last + 1 + PREFETCH_AHEAD).coerceAtMost(order.size))
+                    else order.subList((first - PREFETCH_AHEAD).coerceAtLeast(0), first.coerceAtLeast(0)).asReversed()
+                    vm.prefetchTiles(ahead)
+                }
+        }
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(start = 3.9.dp, top = 3.9.dp, end = 7.8.dp, bottom = 88.dp),
@@ -714,6 +732,9 @@ private fun SegmentHeading(label: String, count: Int) {
 }
 
 private val scrim = Color.Black.copy(alpha = 0.5f)
+
+/** How many photos past the screen have their pictures read ahead while scrolling. */
+private const val PREFETCH_AHEAD = 60
 
 /** The square grid's cells are a little wider than tall (125.5 × 121.6 dp), as the reference's. */
 const val CELL_ASPECT = 125.5f / 121.6f
