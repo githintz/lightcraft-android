@@ -182,7 +182,8 @@ class PieceReader(private val provider: Provider, private val remote: RemoteRef,
 
     companion object {
         const val PIECE = 64 * 1024
-        const val HEAD = 256 * 1024
+        /** The first request: a Z 8's or Z 6's headers and its 640 px preview are within it (they end at about 250 and 270 KB). */
+        const val HEAD = 320 * 1024
         /** Pieces kept (4 MB). */
         private const val KEPT = 64
     }
