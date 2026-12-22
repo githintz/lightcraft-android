@@ -96,6 +96,9 @@ object Shutterkeep {
      */
     internal fun libraryStateDir(context: Context) = File(dir(context), "library-state")
 
+    /** The lists of Shutterkeep's packed pictures, kept (encrypted) so a restart knows them at once. */
+    internal fun thumbListDir(context: Context) = File(dir(context), "picture-lists")
+
     /** Sending edits' own copy of the library's index ([EditWorker]), for the same reason. */
     internal fun editsStateDir(context: Context) = File(dir(context), "edits-state")
     fun outbox(context: Context) = Outbox(File(dir(context), "outbox"))
@@ -181,6 +184,7 @@ object Shutterkeep {
             WorkManager.getInstance(context).cancelUniqueWork(WORK)
             stateDir(context).deleteRecursively()
             libraryStateDir(context).deleteRecursively()
+            thumbListDir(context).deleteRecursively()
             editsStateDir(context).deleteRecursively()
             val sync = try {
                 DriveSync.open(vault, device(context), stateDir(context), providers)
@@ -236,6 +240,7 @@ object Shutterkeep {
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()
+        thumbListDir(context).deleteRecursively()
         editsStateDir(context).deleteRecursively()
         CloudLibrary.forgetTrips(context)
         CullSync.clear(context)
@@ -299,6 +304,26 @@ object Shutterkeep {
         }
     }
 
+    /**
+     * The library as this phone last read it, from its copy here: nothing goes over the network,
+     * so pictures can be asked for at once. Its link is checked ([linkStillHolds]) and the newest
+     * index read (`pull`) before anything is listed from it or written.
+     */
+    internal fun openKept(context: Context, stateDir: File): DriveSync {
+        val app = context.applicationContext
+        val sync = DriveSync.open(openVault(app).first, device(app), stateDir, providers)
+        noteLibrary(app, sync)
+        return sync
+    }
+
+    private fun noteLibrary(app: Context, sync: DriveSync) = update(app) { s ->
+        s.copy(
+            accounts = sync.fleet.accounts.map { it.provider.info.label },
+            skipped = sync.skipped.map { (a, why) -> "${a.label}: $why" },
+            readOnly = !sync.writable,
+        )
+    }
+
     internal fun openLibrary(
         context: Context,
         stateDir: File?,
@@ -326,13 +351,7 @@ object Shutterkeep {
                 sync = DriveSync.open(r.vault, device, stateDir, providers)
             }
         }
-        update(app) { s ->
-            s.copy(
-                accounts = sync.fleet.accounts.map { it.provider.info.label },
-                skipped = sync.skipped.map { (a, why) -> "${a.label}: $why" },
-                readOnly = !sync.writable,
-            )
-        }
+        noteLibrary(app, sync)
         onStep("Reading the library's index", 0, 0)
         sync.fleet.onManifestParts = { done, total -> onStep("Reading the library's index (first time: slow on mobile data)", done, total) }
         try {

@@ -137,6 +137,59 @@ class ThumbPacksTest {
     }
 
     @Test
+    fun `the lists of packs are kept on the phone, so a restart needs no download to use them`() {
+        val dir = library()
+        val b = open(dir, "dev-thumbtest000020").fleet.accounts[0].id
+        val one = open(dir, "dev-thumbtest000020")
+        one.storeThumbPack((0 until 5).map { "k$it" to jpeg(500 + it, it) }, setOf(b))
+        one.save()
+        val kept = File(temp, "kept")
+        val s = open(dir, "dev-thumbtest000021")
+        assertTrue(!ThumbPacks.Reader(s, keptIn = kept).load(), "nothing kept yet, and nothing downloaded for it")
+        ThumbPacks.Reader(s, keptIn = kept).refresh()
+        assertTrue(kept.listFiles()!!.single().readBytes().toString(Charsets.ISO_8859_1).let { "thumbs.p." !in it }, "kept encrypted")
+        val after = ThumbPacks.Reader(s, keptIn = kept)
+        assertTrue(after.load())
+        assertEquals((0 until 5).map { "k$it" }.toSet(), after.spots.keys)
+        // a changed index takes the old copy's place
+        one.storeThumbPack(listOf("k9" to jpeg(700, 9)), setOf(b))
+        one.save()
+        s.pull()
+        assertTrue(after.refresh())
+        assertEquals(6, after.spots.size)
+        assertEquals(1, kept.listFiles()!!.size)
+        // a damaged copy is read from the account again
+        kept.listFiles()!!.single().writeBytes(ByteArray(40))
+        val again = ThumbPacks.Reader(s, keptIn = kept)
+        assertTrue(!again.load())
+        assertTrue(again.refresh())
+        assertEquals(6, again.spots.size)
+    }
+
+    @Test
+    fun `one thumbnail brings the ones stored beside it, for the same download`() {
+        val dir = library()
+        val b = open(dir, "dev-thumbtest000022").fleet.accounts[0].id
+        val one = open(dir, "dev-thumbtest000022")
+        // 30 pictures of 400 KB: 12 MB, so three encrypted segments of 4 MiB
+        val thumbs = (0 until 30).map { "k$it" to jpeg(400_000, it) }
+        assertEquals(30, one.storeThumbPack(thumbs, setOf(b)).size)
+        one.storeThumbPack(listOf("other" to jpeg(900, 3)), setOf(b))
+        one.save()
+        val r = ThumbPacks.Reader(open(dir, "dev-thumbtest000023")).also { it.refresh() }
+        val start = r.around("k2")
+        assertEquals("k2", start.keys.first())
+        assertEquals((0 until 10).map { "k$it" }.toSet(), start.keys, "all that lie whole in the first segment")
+        // one on the border of two segments, and one in the last
+        val border = r.around("k10")
+        assertTrue(border.keys.containsAll((0 until 20).map { "k$it" }), "both segments it is in")
+        val end = r.around("k29")
+        assertTrue("k28" in end && "k15" !in end && "other" !in end)
+        for (got in listOf(start, border, end)) for ((k, v) in got) assertContentEquals(thumbs.toMap().getValue(k), v, k)
+        assertTrue(r.around("not packed").isEmpty())
+    }
+
+    @Test
     fun `accounts with a download allowance are known, from a rule or from OpenDrive's address`() {
         assertEquals(DownloadMeter.OPENDRIVE_DAILY, DownloadMeter.knownAllowance("https://webdav.opendrive.com/Photos"))
         assertEquals(null, DownloadMeter.knownAllowance("https://cloud.example.org/remote.php/dav"))

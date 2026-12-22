@@ -90,6 +90,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 |---|---|
 | `Shutterkeep.kt` | the link: stored code (encrypted with a Keystore key), opening the library through the shared library |
 | `LinkScreens.kt` | Menu › Shutterkeep screens: link (scan/paste/Send), accounts, unlink, refresh |
+| `TileAsks.kt` | pictures fetched for tiles on screen (shared, dropped when scrolled past) |
 | `CloudLibrary.kt`, `CloudPhotos.kt` | which library photos LightCraft shows, previews, `filesDir/shutterkeep/photos.json`, adding/removing them in the catalog |
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
@@ -176,6 +177,29 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-22 — Tiles on screen get their pictures at once, as in Shutterkeep (Claude, CI dev-49)
+- What and why: the owner's video on 4G: grey tiles stayed grey for the 24 s filmed after LightCraft
+  opened, while Shutterkeep filled the same ones. A tile's picture waited for, in turn: the engine
+  opening, the link being checked on every account, the newest index being read (all inside
+  `openLibrary`, under the `opening` lock), and Shutterkeep's thumbnail list being downloaded again at
+  every start. From code, not from a phone log: which part took longest wasn't measured.
+  Now: (1) `CloudLibrary.kept` opens the drive from the phone's copy (`Shutterkeep.openKept`, no
+  network); `library(fresh = true)` checks the link and pulls afterwards, under `writing`; an
+  original whose copy moved since is tried again after a pull. (2) An untouched library photo's
+  picture is fetched without the engine (`AppViewModel.fetchedPicture`), and tried again while its
+  tile is shown. (3) `TileAsks`: a tile drawn again while its picture downloads waits for that
+  fetch (it used to be told no and stayed grey); ones scrolled past before their turn are dropped; a
+  stalled one gives its turn back after 15 s. (4) The lists of packed pictures are kept on the phone
+  (`picture-lists`, encrypted); a tile asks for its small picture first (`smallNow`), and every
+  picture in the 4 MiB pieces downloaded for it is kept (`ThumbPacks.Reader.around`), so the tiles
+  around it fill too; then the sharp one. (5) Background fetching lets tiles on screen go first.
+- Files: `shutterkeep/CloudLibrary.kt`, `Shutterkeep.kt`, `CloudPhotos.kt`, `TileAsks.kt` (new, +
+  `TileAsksTest`, 4), `ui/AppViewModel.kt`, `ui/LibraryScreen.kt`, `LibraryPhotosTest` (emulator: tiles
+  get pictures while the accounts don't answer a listing), `lightcraft-cloud` synced from
+  storage-distributor 9136fa5.
+- Tests run / results: `:app:testDebugUnitTest` passes; the emulator tests run in CI.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zu.
 
 ### 2026-12-22 — Performance review: faster dev builds, library list, tiles (Claude, CI dev-48)
 - What and why: the owner asked for a performance review of the three apps. Measured on an

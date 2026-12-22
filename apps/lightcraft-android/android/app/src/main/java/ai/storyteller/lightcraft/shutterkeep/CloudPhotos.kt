@@ -37,6 +37,7 @@ data class CloudRecord(
 class CloudRecords(private val file: File) {
     private class Kept(val byEntry: Map<String, CloudRecord>) {
         val byPhoto: Map<Long, CloudRecord> = byEntry.values.associateBy { it.photo }
+        val byContent: Map<String, List<CloudRecord>> by lazy { byEntry.values.filter { !it.removed && !it.local }.groupBy { it.content } }
     }
 
     // read without waiting: every grid tile asks for its record, also while a refresh writes them all
@@ -47,6 +48,9 @@ class CloudRecords(private val file: File) {
     fun all(): Map<String, CloudRecord> = kept().byEntry
 
     fun forPhoto(photo: Long): CloudRecord? = kept().byPhoto[photo]?.takeIf { !it.removed }
+
+    /** The photos with content [content] whose originals aren't on the phone. */
+    fun withContent(content: String): List<CloudRecord> = kept().byContent[content].orEmpty()
 
     /** Add or replace [records] (by entry). */
     @Synchronized

@@ -15,12 +15,18 @@ import com.githin.nikontransfer.cloud.FolderProvider
 import com.githin.nikontransfer.cloud.Key
 import com.githin.nikontransfer.cloud.LinkCode
 import com.githin.nikontransfer.cloud.Links
+import com.githin.nikontransfer.cloud.Listed
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.Provider
 import com.githin.nikontransfer.cloud.StorageManagerApi
+import com.githin.nikontransfer.cloud.ThumbPacks
 import com.githin.nikontransfer.cloud.UploadOptions
 import com.githin.nikontransfer.cloud.Vault
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
@@ -157,6 +163,58 @@ class LibraryPhotosTest {
         assertNull(engine.command { photo(r2!!.photo.toULong()) })
 
         engine.command { deletePermanently(listOf(r.photo.toULong())) }
+        Unit
+    }
+
+    /**
+     * After a restart the pictures of the tiles on screen come at once: they don't wait for the link
+     * to be checked or the newest index to be read (which here never end, as on a bad connection),
+     * and one small picture brings the ones packed beside it.
+     */
+    @Test
+    fun tilesGetTheirPicturesBeforeTheLibraryIsBroughtUpToDate() = runBlocking {
+        val (manager, code) = library()
+        val sent = (1..3).map { n ->
+            manager.upload(PhotoFile("DSC_020$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(60 * n, 80, 40))), LocalDate.of(2026, 12, 4)), UploadOptions())
+        }
+        val small = sent.map { manager.manifest.get(it.entryId)!!.content!!.hex to jpeg(160, 107, Color.GRAY) }
+        assertEquals(3, manager.storeThumbPack(small, tier = ThumbPacks.Tier.SMALL).size)
+        manager.save()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+        CloudLibrary.refresh(context, engine, force = true)
+        assertNull(CloudLibrary.status(context).value.problem)
+        val records = sent.map { CloudLibrary.records(context).all().getValue(it.entryId) }
+        // the pictures gone, and LightCraft started again with accounts that never answer a listing
+        for (r in records) {
+            CloudLibrary.previewFile(context, r.entry).delete()
+            CloudLibrary.smallFile(context, r.entry).delete()
+        }
+        val never = java.util.concurrent.CountDownLatch(1)
+        Shutterkeep.providers = { s ->
+            folders(s)?.let { real ->
+                object : Provider by real {
+                    override fun list(prefix: String): List<Listed> {
+                        never.await()
+                        return real.list(prefix)
+                    }
+                }
+            }
+        }
+        CloudLibrary.forgetOpen()
+        val refresh = launch(Dispatchers.IO) { CloudLibrary.refresh(context, engine, force = true) }
+        try {
+            delay(300) // the refresh is under way, waiting for the accounts
+            assertTrue(withTimeout(20_000) { CloudLibrary.smallNow(context, records[0].photo) })
+            for (r in records) assertTrue("${r.name}'s small picture came along", CloudLibrary.smallFile(context, r.entry).isFile)
+            assertTrue(withTimeout(20_000) { CloudLibrary.pictureNow(context, records[1].photo) })
+            assertTrue(CloudLibrary.previewFile(context, records[1].entry).isFile)
+            assertTrue("the refresh still waits", refresh.isActive)
+        } finally {
+            never.countDown()
+            refresh.join()
+        }
+        engine.command { deletePermanently(records.map { it.photo.toULong() }) }
         Unit
     }
 

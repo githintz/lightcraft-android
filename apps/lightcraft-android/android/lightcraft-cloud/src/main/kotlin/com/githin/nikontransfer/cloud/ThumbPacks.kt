@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import java.io.File
 
 /**
  * Grid thumbnails of files whose copies are on accounts that are rationed to read (OpenDrive's
@@ -123,8 +124,11 @@ object ThumbPacks {
      * every device's index, read again only when it changed, and the thumbnails of many files by
      * pack, so a pack is read once for all of its thumbnails wanted, not once per thumbnail.
      * Thumbnails are JPEGs turned upright, their longest side at most 512 px.
+     *
+     * [keptIn]: a folder on the phone for copies of the indexes (encrypted with the library's key),
+     * so after a restart [load] knows every pack without downloading megabytes of index again.
      */
-    class Reader(private val sync: DriveSync, val tier: Tier = Tier.GRID) {
+    class Reader(private val sync: DriveSync, val tier: Tier = Tier.GRID, private val keptIn: File? = null) {
         private val indexes = HashMap<String, Pair<ContentId, Map<String, Spot>>>()
 
         /** Every device's index together: a file's content id → where its thumbnail is. */
@@ -133,15 +137,44 @@ object ThumbPacks {
             private set
 
         /** Read the indexes new or changed since the last call (an index that can't be read is left out); true when any was. */
-        fun refresh(): Boolean = synchronized(this) {
+        fun refresh(): Boolean = read(network = true)
+
+        /** Like [refresh], from the copies kept on the phone alone: nothing is downloaded. */
+        fun load(): Boolean = read(network = false)
+
+        private fun keptFile(content: ContentId): File? = keptIn?.let { File(it, tier.indexPrefix + content.hex) }
+
+        private fun index(e: Entry, content: ContentId, network: Boolean): Index? {
+            val kept = keptFile(content)
+            if (kept != null && kept.isFile) {
+                runCatching { Index.fromJson(BlobCrypto.decrypt(sync.fleet.dataKey, kept.readBytes(), MAX_INDEX)) }.getOrNull()?.let { return it }
+            }
+            if (!network) return null
+            val bytes = runCatching { sync.fleet.restore(e) }.getOrNull() ?: return null
+            val index = runCatching { Index.fromJson(bytes) }.getOrNull() ?: return null
+            if (kept != null) runCatching {
+                kept.parentFile?.mkdirs()
+                val tmp = File(kept.parentFile, kept.name + ".tmp")
+                tmp.writeBytes(BlobCrypto.encrypt(sync.fleet.dataKey, bytes))
+                if (!tmp.renameTo(kept)) tmp.delete()
+            }
+            return index
+        }
+
+        private fun read(network: Boolean): Boolean = synchronized(this) {
             val current = sync.manifest.entries().filter { it.id.startsWith(tier.indexPrefix) && !it.trashed && it.content != null }.toList()
             var changed = indexes.keys.retainAll(current.mapTo(HashSet()) { it.id })
             for (e in current) {
                 val content = e.content ?: continue
                 if (indexes[e.id]?.first == content) continue
-                val index = runCatching { Index.fromJson(sync.fleet.restore(e)) }.getOrNull() ?: continue
+                val index = index(e, content, network) ?: continue
                 indexes[e.id] = content to index.spots()
                 changed = true
+            }
+            // the copies of indexes since replaced go
+            if (network && changed) {
+                val current = current.mapNotNullTo(HashSet()) { e -> e.content?.let { tier.indexPrefix + it.hex } }
+                keptIn?.listFiles()?.filter { it.name.startsWith(tier.indexPrefix) && it.name !in current }?.forEach { it.delete() }
             }
             if (changed || spots.isEmpty()) spots = HashMap<String, Spot>().also { m -> for ((_, s) in indexes.values) m.putAll(s) }
             changed
@@ -173,6 +206,32 @@ object ThumbPacks {
                     if (s.offset + s.length > r.size) continue
                     out[k] = ByteArray(s.length).also { r.read(s.offset, it, 0, s.length) }
                 }
+            }
+            return out
+        }
+
+        /**
+         * [key]'s thumbnail with every other one that arrives with it. A pack is stored encrypted
+         * in segments of 4 MiB and is read a segment at a time, so one thumbnail costs as much as
+         * the hundreds beside it (packed together, they are mostly the photos next to it in the
+         * grid): keep them all. Empty when [key] isn't packed; throws when the pack can't be read now.
+         */
+        fun around(key: String): Map<String, ByteArray> {
+            val all = spots
+            val spot = all[key] ?: return emptyMap()
+            val e = sync.manifest.get(spot.pack)?.takeIf { !it.trashed && it.content != null } ?: return emptyMap()
+            val r = sync.fleet.reader(e).second
+            if (spot.offset + spot.length > r.size) return emptyMap()
+            val out = LinkedHashMap<String, ByteArray>()
+            // [key]'s own first: it may span two segments
+            out[key] = ByteArray(spot.length).also { r.read(spot.offset, it, 0, spot.length) }
+            val segment = (r as? BlobReader)?.segment?.toLong() ?: return out
+            // the segments here now: the first (it comes with the pack's header) and the ones [key] is in
+            val here = setOf(0L) + (spot.offset / segment..(spot.offset + spot.length - 1) / segment)
+            for ((k, s) in all) {
+                if (s.pack != spot.pack || k == key || s.offset + s.length > r.size) continue
+                if (s.offset / segment !in here || (s.offset + s.length - 1) / segment !in here) continue
+                out[k] = ByteArray(s.length).also { r.read(s.offset, it, 0, s.length) }
             }
             return out
         }

@@ -746,6 +746,7 @@ private fun PhotoCell(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier) {
     // a small picture at once (when the photo's preview isn't on the phone yet), then the sharp one
     val thumb by produceState(vm.thumbnails.peek(key) ?: vm.peekSmall(photo), key, vm.previewVersion) {
         if (vm.thumbnails.peek(key) == null) vm.smallPicture(photo)?.let { value = it }
+        if (value == null) launch { vm.fetchedSmall(photo)?.let { if (value == null) value = it } }
         vm.thumbnail(photo)?.let { value = it }
     }
     val selected = vm.selecting && photo.id in vm.selected

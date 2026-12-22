@@ -19,20 +19,25 @@ import com.githin.nikontransfer.cloud.ThumbPacks
 import com.githin.nikontransfer.cloud.TripFolders
 import com.githin.nikontransfer.cloud.reader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -146,7 +151,10 @@ object CloudLibrary {
 
     /** The drive as last opened, with the link file it was opened with. */
     @Volatile private var open: Pair<ByteArray, DriveSync>? = null
-    @Volatile private var openedAt = 0L
+    /** When the open drive's link was last checked and its newest index read (0: not yet, it is the phone's copy). */
+    @Volatile private var checkedAt = 0L
+    /** Whether the open drive had an index on the phone when it was opened (not just linked). */
+    @Volatile private var keptIndex = false
     /** Taken while the open drive reads the newest index or something is written to it. */
     private val writing = Mutex()
 
@@ -212,30 +220,52 @@ object CloudLibrary {
     }
 
     /**
-     * The library's drive, ONE for the whole app (the refresh, saves and edits share it): a large
-     * library's index takes a lot of memory, and a second copy of it ran the phone out of memory.
-     * [fresh]: brought up to date (only the changed parts of the index are read); opened again
-     * (link file read) when the link changed or every few hours.
+     * The library's drive, ONE for the whole app (the refresh, saves, edits and tiles share it): a
+     * large library's index takes a lot of memory, and a second copy of it ran the phone out of
+     * memory. Opened from the copy on the phone, with no network: a tile's picture never waits for
+     * the link to be checked or the newest index to be read (over mobile data that took longer
+     * than anyone looks at a grey grid).
      */
-    private suspend fun library(context: Context, fresh: Boolean): DriveSync = opening.withLock {
+    private suspend fun kept(context: Context): DriveSync {
         val app = context.applicationContext
         val link = Shutterkeep.currentLink(app) ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
-        open?.let { (bytes, sync) ->
-            if (bytes.contentEquals(link) && System.currentTimeMillis() - openedAt < REOPEN_MS) {
-                if (fresh) writing.withLock { pull(app, sync, report = true) }
-                return sync
+        open?.let { (bytes, sync) -> if (bytes.contentEquals(link)) return sync }
+        return opening.withLock {
+            open?.let { (bytes, sync) -> if (bytes.contentEquals(link)) return sync }
+            // the one open now goes first, so two indexes are never in memory together
+            open = null
+            lists = null
+            forgetOldState(app)
+            val started = System.currentTimeMillis()
+            val sync = Shutterkeep.openKept(app, Shutterkeep.libraryStateDir(app))
+            checkedAt = 0L
+            keptIndex = sync.manifest.entries().any()
+            open = link to sync
+            Log.i(TAG, "library opened from the phone's copy in ${System.currentTimeMillis() - started} ms")
+            sync
+        }
+    }
+
+    /**
+     * [kept], and [fresh]: brought up to date (its link checked every few hours, and only the
+     * changed parts of the index read). Without a copy on the phone yet it is always read first.
+     */
+    private suspend fun library(context: Context, fresh: Boolean): DriveSync {
+        val app = context.applicationContext
+        val sync = kept(app)
+        if (!fresh && (checkedAt > 0L || keptIndex)) return sync
+        return writing.withLock {
+            var now = kept(app)
+            // (another caller brought it up to date while this one waited)
+            if (!fresh && checkedAt > 0L) return@withLock now
+            if (System.currentTimeMillis() - checkedAt >= RECHECK_MS) {
+                if (fresh) step(app, "Checking the link", 0, 0)
+                if (!Shutterkeep.linkStillHolds(app, now)) now = kept(app)
             }
+            pull(app, now, report = fresh)
+            checkedAt = System.currentTimeMillis()
+            now
         }
-        // the one open now goes first, so two indexes are never in memory together
-        open = null
-        forgetOldState(app)
-        // the index is kept on the phone: after the first time only what changed is read
-        val sync = Shutterkeep.openLibrary(app, Shutterkeep.libraryStateDir(app)) { what, done, total ->
-            if (fresh) step(app, what, done, total)
-        }
-        open = (Shutterkeep.currentLink(app) ?: link) to sync
-        openedAt = System.currentTimeMillis()
-        sync
     }
 
     private fun pull(context: Context, sync: DriveSync, report: Boolean) {
@@ -265,6 +295,7 @@ object CloudLibrary {
         if (!holds) sync = library(app, fresh = false)
         return writing.withLock {
             pull(app, sync, report = false)
+            checkedAt = System.currentTimeMillis()
             block(sync)
         }
     }
@@ -398,8 +429,8 @@ object CloudLibrary {
         }
     }
 
-    /** After this long the drive is opened again, so the link file (an unlink, a changed library) is read. */
-    private const val REOPEN_MS = 3L * 60 * 60 * 1000
+    /** After this long a refresh reads the link file again (an unlink, a changed library). */
+    private const val RECHECK_MS = 3L * 60 * 60 * 1000
 
     /**
      * Bring LightCraft's library up to date with Shutterkeep's: add the new photos, take out the
@@ -448,7 +479,7 @@ object CloudLibrary {
             val editIds = built.items.filter(CloudPlanner::isEditedVersion).mapTo(HashSet()) { it.id }
             val records = records(app)
             val libraryDir = engine?.libraryDir
-            val thumbs = ThumbPacks.Reader(sync).also { lastThumbs = sync to it }
+            val thumbs = lists(app, sync).grid
             if (engine == null || libraryDir == null) {
                 val known = records.all()
                 // photos new to LightCraft, and ones it has listed but without a picture yet
@@ -580,12 +611,16 @@ object CloudLibrary {
         val sorted = all.sortedByDescending { it.date ?: 0L }
         val items = if (LibrarySettings.bulkAllowed(context)) sorted else emptyList()
         val later = sorted.size - items.size
+        letTilesGoFirst()
         // first a small picture of each (a few KB, 2,000 to a pack): every tile has one at once
         if (items.isNotEmpty() && LibrarySettings.get(context).smallPictures) smallPictures(context, sync, items, onChange)
         var done = 0
         val what = "Getting pictures of the photos"
-        step(context, "Reading Shutterkeep's thumbnail list", 0, 0)
-        runCatching { thumbs.refresh() }.onFailure { Log.i(TAG, "thumbnail list: $it") }
+        // (nothing to fetch now, on mobile data say: the list is left for the tiles that need it)
+        if (items.isNotEmpty()) {
+            step(context, "Reading Shutterkeep's thumbnail list", 0, 0)
+            runCatching { thumbs.refresh() }.onFailure { Log.i(TAG, "thumbnail list: $it") }
+        }
         val byContent = items.groupBy { it.content }
         val packs = thumbs.byPack(byContent.keys)
         // the count shown is what this refresh will try: the packed ones, the ones on accounts
@@ -597,6 +632,7 @@ object CloudLibrary {
         val total = packs.values.sumOf { keys -> keys.sumOf { byContent[it].orEmpty().size } } + freeLeft.size + minOf(rationedLeft.size, allowance)
         val got = HashSet<String>()
         for ((pack, keys) in packs) {
+            letTilesGoFirst()
             step(context, what, done, total)
             val jpegs = try {
                 thumbs.read(pack, keys)
@@ -620,6 +656,7 @@ object CloudLibrary {
         val rationedIds = fromOpenDrive.mapTo(HashSet()) { it.id }
         val now = free + fromOpenDrive
         for (chunk in now.chunked(BATCH)) {
+            letTilesGoFirst()
             step(context, what, done, total)
             val before = done
             done += previews(context, sync, chunk).size
@@ -647,7 +684,7 @@ object CloudLibrary {
     private suspend fun smallPictures(context: Context, sync: DriveSync, items: List<MediaItem>, onChange: suspend () -> Unit) {
         val wanted = items.filter { !smallFile(context, it.id).isFile && !previewFile(context, it.id).isFile }
         if (wanted.isEmpty()) return
-        val reader = ThumbPacks.Reader(sync, ThumbPacks.Tier.SMALL)
+        val reader = lists(context, sync).small
         step(context, "Reading Shutterkeep's list of small pictures", 0, 0)
         runCatching { reader.refresh() }.onFailure { Log.i(TAG, "small picture list: $it"); return }
         val byContent = wanted.groupBy { it.content }
@@ -658,6 +695,7 @@ object CloudLibrary {
         val what = "Getting small pictures of the library"
         val dir = previewDir(context).apply { mkdirs() }
         for ((pack, keys) in packs) {
+            letTilesGoFirst()
             step(context, what, done, total)
             val jpegs = try {
                 reader.read(pack, keys)
@@ -667,11 +705,7 @@ object CloudLibrary {
                 Log.i(TAG, "small picture pack $pack: $e")
                 continue
             }
-            for ((k, jpeg) in jpegs) for (item in byContent[k].orEmpty()) {
-                val target = smallFile(context, item.id)
-                val tmp = File(dir, target.name + ".tmp")
-                runCatching { tmp.writeBytes(jpeg); if (!tmp.renameTo(target)) tmp.delete() }
-            }
+            for ((k, jpeg) in jpegs) for (item in byContent[k].orEmpty()) keepSmall(dir, smallFile(context, item.id), jpeg)
             done += keys.size
             onChange()
         }
@@ -747,11 +781,18 @@ object CloudLibrary {
         return keep(context, item.id, jpeg, PreviewInfo(bounds.outWidth, bounds.outHeight, item.taken ?: item.named))
     }
 
+    private fun keepSmall(dir: File, target: File, jpeg: ByteArray): Boolean = runCatching {
+        val tmp = File.createTempFile("s", ".tmp", dir)
+        tmp.writeBytes(jpeg)
+        tmp.renameTo(target).also { if (!it) tmp.delete() }
+    }.getOrDefault(false)
+
     /** Keep [jpeg] as entry [entry]'s preview, with its shape and capture time. */
     private fun keep(context: Context, entry: String, jpeg: ByteArray, p: PreviewInfo): Boolean {
         val dir = previewDir(context).apply { mkdirs() }
         val target = previewFile(context, entry)
-        val tmp = File(dir, target.name + ".tmp")
+        // (its own temporary file: a tile and the background may fetch the same picture)
+        val tmp = File.createTempFile("p", ".tmp", dir)
         tmp.writeBytes(jpeg)
         if (!tmp.renameTo(target)) {
             tmp.delete()
@@ -854,60 +895,167 @@ object CloudLibrary {
     /** Marks photo [entry]'s smart preview as made from the largest preview its file embeds. */
     private fun largeMark(context: Context, entry: String) = File(previewDir(context), key(entry) + ".large")
 
-    /** Pictures being fetched for the grid right now (entries), and ones with none to fetch. */
-    private val asking = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-    private val noPicture = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-    private val askGate = Semaphore(ASK_PARALLEL)
+    // ------------------------------------------------------------------ pictures of the tiles on screen
 
     /** Pictures fetched at once for tiles on screen. */
     private const val ASK_PARALLEL = 6
 
-    /** Shutterkeep's thumbnail list as the last refresh read it, for tiles that ask on their own. */
-    @Volatile private var lastThumbs: Pair<DriveSync, ThumbPacks.Reader>? = null
+    /** Files that hold no picture (entries): not asked again until LightCraft restarts. */
+    private val noPicture = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
-    /**
-     * Fetch the grid picture of photo [photo] now, because its tile is on screen (a photo kept only
-     * on OpenDrive waits for Shutterkeep's thumbnails otherwise): a few ranged reads of its file.
-     * True when its picture is on the phone.
-     */
-    suspend fun pictureNow(context: Context, photo: Long): Boolean = withContext(Dispatchers.IO) {
-        val app = context.applicationContext
-        val r = records(app).forPhoto(photo)?.takeIf { !it.local } ?: return@withContext false
-        if (previewFile(app, r.entry).isFile) return@withContext true
-        if (!Shutterkeep.linked(app) || r.entry in noPicture || !asking.add(r.entry)) return@withContext false
-        try {
-            askGate.withPermit {
-                if (previewFile(app, r.entry).isFile) return@withPermit true
-                // the drive as open now (not waiting for a refresh reading the newest index)
-                val sync = open?.second ?: library(app, fresh = false)
-                val e = sync.manifest.get(r.entry) ?: return@withPermit false
-                val item = MediaItem(r.entry, r.name, MediaKind.of(r.name), MediaSource.DRIVE, e.size, r.content, "", "", null, false, 1)
-                var read = false // from the file itself, not a pack
-                val got = try {
-                    packed(app, sync, item) || run { read = true; refreshPreview(app, sync, item) != null }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.i(TAG, "no picture of ${r.name} now: $e")
-                    return@withPermit false
+    /** What tiles ask for goes on when they are drawn again or scroll away. */
+    private val tiles = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var app: Context? = null
+    private val pictureAsks = TileAsks<Long>(tiles, ASK_PARALLEL) { fetchPicture(app!!, it) }
+    private val smallAsks = TileAsks<Long>(tiles, ASK_PARALLEL) { fetchSmall(app!!, it) }
+
+    /** Counts pictures that arrived for photos beside the one asked for: grid cells without a picture look again. */
+    private val arrived = MutableStateFlow(0)
+    fun arrived(): StateFlow<Int> = arrived.asStateFlow()
+
+    /** Background work waits (a while at most) for the pictures of the tiles on screen. */
+    private suspend fun letTilesGoFirst() {
+        withTimeoutOrNull(TILES_FIRST_MS) { while (pictureAsks.busy || smallAsks.busy) delay(100) }
+    }
+    private const val TILES_FIRST_MS = 10_000L
+
+    /** Shutterkeep's lists of packed pictures for the open drive [sync]. */
+    private class PictureLists(val sync: DriveSync, val grid: ThumbPacks.Reader, val small: ThumbPacks.Reader)
+
+    @Volatile private var lists: PictureLists? = null
+    private val listing = Mutex()
+    @Volatile private var listsAskedAt = 0L
+
+    /** The lists of packed pictures, as kept on the phone at first (no download). */
+    private suspend fun lists(context: Context, sync: DriveSync): PictureLists {
+        lists?.takeIf { it.sync === sync }?.let { return it }
+        return listing.withLock {
+            lists?.takeIf { it.sync === sync } ?: run {
+                val dir = Shutterkeep.thumbListDir(context)
+                PictureLists(sync, ThumbPacks.Reader(sync, ThumbPacks.Tier.GRID, dir), ThumbPacks.Reader(sync, ThumbPacks.Tier.SMALL, dir)).also {
+                    it.grid.load()
+                    it.small.load()
+                    lists = it
                 }
-                if (!got) noPicture += r.entry
-                // only what OpenDrive's allowance pays for counts towards the day's number
-                if (read && !sync.fleet.freeToRead(e)) rationedRead(app, 1)
-                got
             }
-        } finally {
-            asking -= r.entry
         }
     }
 
-    /** [item]'s thumbnail from Shutterkeep's packs (on an account without a download allowance), if it has one. */
-    private fun packed(context: Context, sync: DriveSync, item: MediaItem): Boolean {
-        val thumbs = lastThumbs?.takeIf { it.first === sync }?.second ?: return false
-        val (pack, keys) = runCatching { thumbs.byPack(listOf(item.content)) }.getOrNull()?.entries?.firstOrNull() ?: return false
-        val jpeg = runCatching { thumbs.read(pack, keys)[item.content] }.getOrNull() ?: return false
-        return keepPacked(context, item, jpeg)
+    /**
+     * A photo on screen is in neither list: newer lists are read in the background (at most every
+     * few minutes; a list unchanged isn't read again), and the tiles still grey look again.
+     */
+    private fun readNewerLists(context: Context, l: PictureLists) {
+        // a changed list is a few MB: less often on mobile data
+        val every = if (LibrarySettings.bulkAllowed(context)) LISTS_EVERY_MS else 6 * LISTS_EVERY_MS
+        synchronized(this) {
+            val now = System.currentTimeMillis()
+            if (now - listsAskedAt < every) return
+            listsAskedAt = now
+        }
+        tiles.launch {
+            val grid = runCatching { l.grid.refresh() }.getOrDefault(false)
+            val small = runCatching { l.small.refresh() }.getOrDefault(false)
+            if (grid || small) arrived.update { it + 1 }
+        }
     }
+    private const val LISTS_EVERY_MS = 5 * 60_000L
+
+    /** One read of a pack at a time: the tiles waiting for it find their pictures came with the first. */
+    private val packReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * [r]'s picture from the packs of [reader], and with it those of the photos stored beside it (one
+     * download brings them all), each put in its [place] by [keep]. False when it isn't packed.
+     */
+    private suspend fun fromPack(context: Context, reader: ThumbPacks.Reader, r: CloudRecord, place: (CloudRecord) -> File, keep: (CloudRecord, ByteArray) -> Boolean): Boolean {
+        val pack = reader.spots[r.content]?.pack ?: return false
+        return packReads.getOrPut(pack) { Mutex() }.withLock {
+            if (place(r).isFile) return@withLock true
+            val started = System.currentTimeMillis()
+            var kept = 0
+            for ((content, jpeg) in reader.around(r.content)) for (other in records(context).withContent(content)) {
+                if (!place(other).isFile && keep(other, jpeg)) kept++
+            }
+            Log.i(TAG, "${r.name}: $kept pictures from $pack in ${System.currentTimeMillis() - started} ms")
+            if (kept > 1) arrived.update { it + 1 }
+            place(r).isFile
+        }
+    }
+
+    private suspend fun fetchSmall(context: Context, photo: Long): Boolean {
+        val r = records(context).forPhoto(photo)?.takeIf { !it.local } ?: return false
+        if (smallFile(context, r.entry).isFile) return true
+        if (previewFile(context, r.entry).isFile || !Shutterkeep.linked(context)) return false
+        val l = lists(context, library(context, fresh = false))
+        // its grid picture is packed too: that one comes as fast
+        if (r.content in l.grid.spots) return false
+        if (r.content !in l.small.spots) {
+            readNewerLists(context, l)
+            return false
+        }
+        val dir = previewDir(context).apply { mkdirs() }
+        return fromPack(context, l.small, r, { smallFile(context, it.entry) }) { other, jpeg ->
+            !previewFile(context, other.entry).isFile && keepSmall(dir, smallFile(context, other.entry), jpeg)
+        }
+    }
+
+    private suspend fun fetchPicture(context: Context, photo: Long): Boolean {
+        val r = records(context).forPhoto(photo)?.takeIf { !it.local } ?: return false
+        if (previewFile(context, r.entry).isFile) return true
+        if (!Shutterkeep.linked(context) || r.entry in noPicture) return false
+        val sync = library(context, fresh = false)
+        val e = sync.manifest.get(r.entry) ?: return false
+        val item = itemOf(r, e.size)
+        try {
+            val l = lists(context, sync)
+            if (fromPack(context, l.grid, r, { previewFile(context, it.entry) }) { other, jpeg -> keepPacked(context, itemOf(other, 0), jpeg) }) return true
+        } catch (e: CloudException) {
+            Log.i(TAG, "no packed picture of ${r.name} now: $e")
+        }
+        val started = System.currentTimeMillis()
+        val got = try {
+            refreshPreview(context, sync, item) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.i(TAG, "no picture of ${r.name} now: $e")
+            return false
+        }
+        Log.i(TAG, "${r.name}: picture read from its file in ${System.currentTimeMillis() - started} ms")
+        if (!got) noPicture += r.entry
+        // only what OpenDrive's allowance pays for counts towards the day's number
+        if (!sync.fleet.freeToRead(e)) rationedRead(context, 1)
+        return got
+    }
+
+    private fun itemOf(r: CloudRecord, size: Long) = MediaItem(r.entry, r.name, MediaKind.of(r.name), MediaSource.DRIVE, size, r.content, "", "", null, false, 1)
+
+    /**
+     * Fetch the grid picture of photo [photo] now, because its tile is on screen: from Shutterkeep's
+     * packs, else a few ranged reads of its file. True when its picture is on the phone.
+     */
+    suspend fun pictureNow(context: Context, photo: Long): Boolean {
+        app = context.applicationContext
+        return pictureAsks.ask(photo)
+    }
+
+    /** Fetch the small picture of photo [photo] now (shown until [pictureNow]'s is here). True when it is on the phone. */
+    suspend fun smallNow(context: Context, photo: Long): Boolean {
+        app = context.applicationContext
+        return smallAsks.ask(photo)
+    }
+
+    /** The open library let go, as when the app starts again: only what's kept on the phone is left. */
+    internal fun forgetOpen() {
+        open = null
+        lists = null
+        listsAskedAt = 0L
+        checkedAt = 0L
+    }
+
+    /** Photo [photo]'s file holds no picture: no use asking again. */
+    fun hasNoPicture(context: Context, photo: Long): Boolean = records(context).forPhoto(photo)?.let { it.entry in noPicture } ?: true
 
     /**
      * Let photo [photo], whose original isn't on the phone, open and be edited at once: its grid
@@ -976,20 +1124,28 @@ object CloudLibrary {
             val target = originalFile(dir, r.entry, r.name)
             val ready = staged(target)
             if (ready.isFile || records(app).forPhoto(photo)?.local == true) return@withLock
-            val sync = try {
-                library(app, fresh = false)
+            suspend fun drive(fresh: Boolean) = try {
+                library(app, fresh)
             } catch (e: Shutterkeep.Unlinked) {
                 throw IllegalStateException("Shutterkeep unlinked LightCraft from the library: link again to open this photo")
             } catch (e: IllegalStateException) {
                 throw IllegalStateException("Link LightCraft to Shutterkeep again to open this photo")
             }
+            val sync = drive(fresh = false)
             target.parentFile?.mkdirs()
             val part = File(target.parentFile, target.name + ".part")
             val job = coroutineContext[Job]
             try {
-                sync.download(r.entry, part) { done, total ->
+                val progress = { done: Long, total: Long ->
                     if (job?.isActive == false) throw CancellationException("download cancelled")
                     onProgress(done, total)
+                }
+                try {
+                    sync.download(r.entry, part, progress)
+                } catch (e: CloudException) {
+                    // the phone's copy of the index may be older than where the file is now
+                    if (checkedAt > 0L) throw e
+                    drive(fresh = true).download(r.entry, part, progress)
                 }
             } catch (e: Throwable) {
                 part.delete()
@@ -1035,7 +1191,12 @@ object CloudLibrary {
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, target.name + ".part")
         try {
-            sync.download(entry, part)
+            try {
+                sync.download(entry, part)
+            } catch (e: CloudException) {
+                if (checkedAt > 0L) throw e
+                library(context.applicationContext, fresh = true).download(entry, part)
+            }
         } catch (e: Throwable) {
             part.delete()
             throw e

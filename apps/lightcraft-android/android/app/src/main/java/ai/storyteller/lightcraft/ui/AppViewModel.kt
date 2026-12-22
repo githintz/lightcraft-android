@@ -672,6 +672,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 photosLoaded = true
             }
         }
+        viewModelScope.launch {
+            // pictures that came with a tile's own, for the tiles around it
+            CloudLibrary.arrived().drop(1).conflate().collect {
+                previewVersion++
+                delay(PICTURES_GAP_MS)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             // the library photos' records (which preview is whose) read before the first tiles ask
             if (Shutterkeep.linked(getApplication())) runCatching { CloudLibrary.records(getApplication()).all() }
@@ -800,28 +807,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [photo]'s grid picture made by the engine (kept on the phone for next time), or its library preview. */
     private suspend fun rendered(photo: PhotoInfo): ImageBitmap? {
+        val app = getApplication<Application>()
+        // an untouched Shutterkeep photo has only its library preview: fetched without the engine,
+        // which takes seconds to open a large library (and is busy while photos are added)
+        if (!photo.edited && withContext(tileReads) { CloudLibrary.cloudOnly(app, photo.id.toLong()) }) return fetchedPicture(photo)
         // the grid may show from the kept list before the library is open
         val e = engine ?: lightcraft.engine.await().getOrNull() ?: return null
-        val app = getApplication<Application>()
         return run {
             val render = {
                 runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
                     ?.also { TileStore.write(app, photo, it) }
             }
-            // an untouched Shutterkeep photo has only its library preview: the engine (busy while
-            // photos are added) isn't asked for it
-            val cloudOnly = !photo.edited && CloudLibrary.cloudOnly(getApplication(), photo.id.toLong())
             withContext(e.thumbnails) {
                 // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
-                if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render.takeUnless { cloudOnly }?.invoke()
-            } ?: run {
-                // a Shutterkeep photo with no picture yet (kept only on OpenDrive): fetched now its tile
-                // is on screen (after a moment, so a fast scroll past doesn't fetch every tile)
-                delay(ASK_PICTURE_AFTER_MS)
-                if (!CloudLibrary.pictureNow(getApplication(), photo.id.toLong())) return@run null
-                withContext(tileReads) { cloudPreview(photo) }
-            }
+                if (photo.edited) render() ?: cloudPreview(photo) else cloudPreview(photo) ?: render()
+            } ?: fetchedPicture(photo)
         }
+    }
+
+    /**
+     * A Shutterkeep photo's picture fetched now its tile is on screen (after a moment, so a fast
+     * scroll past doesn't fetch every tile); one that didn't come is tried again while it is shown.
+     */
+    private suspend fun fetchedPicture(photo: PhotoInfo): ImageBitmap? {
+        val app = getApplication<Application>()
+        val id = photo.id.toLong()
+        withContext(tileReads) { cloudPreview(photo) }?.let { return it }
+        var wait = ASK_PICTURE_AFTER_MS
+        repeat(ASK_PICTURE_TIMES) {
+            delay(wait)
+            if (CloudLibrary.pictureNow(app, id)) return withContext(tileReads) { cloudPreview(photo) }
+            if (CloudLibrary.hasNoPicture(app, id)) return null
+            wait = maxOf(wait * 2, 2_000L)
+        }
+        return null
     }
 
     /** Small pictures (≤ 160 px) of Shutterkeep photos, shown until their preview is here. */
@@ -840,6 +859,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val f = CloudLibrary.smallFile(app, r.entry)
         if (!f.isFile) return@withContext null
         smalls.load(photo.id.toString()) { runCatching { BitmapFactory.decodeFile(f.path, TileStore.opaque())?.asImageBitmap() }.getOrNull() }
+    }
+
+    /**
+     * The small picture of a Shutterkeep photo with none on the phone, fetched because its tile is
+     * on screen: it comes with those of the photos around it, so the whole grid fills at once.
+     */
+    suspend fun fetchedSmall(photo: PhotoInfo): ImageBitmap? {
+        val app = getApplication<Application>()
+        if (!withContext(tileReads) { CloudLibrary.cloudOnly(app, photo.id.toLong()) }) return null
+        delay(ASK_PICTURE_AFTER_MS)
+        if (!CloudLibrary.smallNow(app, photo.id.toLong())) return null
+        return smallPicture(photo)
     }
 
     /** A Shutterkeep photo whose original isn't on the phone: its preview from the library, as the grid shows it. */
@@ -4468,6 +4499,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val SHUTTERKEEP_PACKAGE = "com.githin.shutterkeep"
         /** A grid tile without a picture asks for it once it has been on screen this long (ms). */
         const val ASK_PICTURE_AFTER_MS = 250L
+        /** How often a picture that doesn't come is asked for while its tile stays on screen. */
+        const val ASK_PICTURE_TIMES = 5
+        /** Grid cells look for pictures that arrived beside another's at most this often. */
+        const val PICTURES_GAP_MS = 400L
         /** The Shutterkeep refresh when LightCraft starts waits this long after the grid shows (ms). */
         const val START_REFRESH_AFTER_MS = 4_000L
         /** The grid's list is kept for the next start this long after its last change (ms). */
