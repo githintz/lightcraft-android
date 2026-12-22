@@ -201,7 +201,7 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - **Don't use dev-49**: no picture could be saved (`File.createTempFile("p", …)`: a prefix needs 3
   letters or more). The emulator tests caught it; fixed in dev-50, and `smoke.sh` now prints the
   app's own log lines when an instrumented test fails.
-- Tests run / results: `:app:testDebugUnitTest` passes; the emulator tests run in CI.
+- Tests run / results: `:app:testDebugUnitTest` passes; the emulator tests pass in CI (dev-50).
 - Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zu.
 
 ### 2026-12-22 — Performance review: faster dev builds, library list, tiles (Claude, CI dev-48)
