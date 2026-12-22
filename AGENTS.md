@@ -178,6 +178,13 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-22 — Shared library: which photos get a packed grid picture (Claude, no build)
+- What and why: copy of the shared library at c9d0852 (Shutterkeep dev-117): `ThumbPacks.worthPacking` and
+  `ThumbPacks.around` as a function of its own (`Reader.around` uses it). Nothing changes in this app.
+- Files: `lightcraft-cloud/`.
+- Tests run / results: this app's unit tests pass.
+- Not yet checked: nothing.
+
 ### 2026-12-22 — Grey tiles: leftover copies of an import cut short (Claude, CI dev-54)
 - What and why: the owner's log settles it. The grey tiles had no library record: the engine tried to draw
   an original that isn't there ("No such file"), then nothing asked for a picture. All 515 December photos

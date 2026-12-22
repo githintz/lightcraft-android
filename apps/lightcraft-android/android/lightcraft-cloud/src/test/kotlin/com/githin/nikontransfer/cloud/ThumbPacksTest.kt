@@ -190,6 +190,22 @@ class ThumbPacksTest {
     }
 
     @Test
+    fun `grid pictures are packed for files only encrypted or only on an account with an allowance`() {
+        val big = 30L shl 20
+        val drive = "drive" to "blobkey"
+        val open = "open" to "blobkey"
+        fun worth(vararg copies: Pair<String, String>, size: Long = big) = ThumbPacks.worthPacking(mapOf(*copies), size, setOf("open"))
+        assertTrue(worth(drive), "encrypted: 4 MB for its picture")
+        assertTrue(worth(drive, open))
+        assertTrue(worth("open" to PlainKey.UNCHECKED + "Photos/a.NEF"), "read in place on the account with the allowance")
+        assertTrue(worth(drive, "open" to PlainKey.PREFIX + "Photos/a.NEF"), "its plain copy costs allowance")
+        assertTrue(!worth("drive" to PlainKey.PREFIX + "Photos/a.NEF", open), "a plain copy gives its picture for little")
+        assertTrue(!worth(drive, size = 200_000), "a small file is read whole anyway")
+        assertTrue(worth(open, size = 200_000))
+        assertTrue(!worth())
+    }
+
+    @Test
     fun `accounts with a download allowance are known, from a rule or from OpenDrive's address`() {
         assertEquals(DownloadMeter.OPENDRIVE_DAILY, DownloadMeter.knownAllowance("https://webdav.opendrive.com/Photos"))
         assertEquals(null, DownloadMeter.knownAllowance("https://cloud.example.org/remote.php/dav"))

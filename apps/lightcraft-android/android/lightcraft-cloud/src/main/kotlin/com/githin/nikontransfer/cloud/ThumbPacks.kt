@@ -120,6 +120,39 @@ object ThumbPacks {
     }
 
     /**
+     * [key]'s thumbnail read from its pack [r] ([spots]: every packed thumbnail's place), with the
+     * others in the same encrypted segments: they were downloaded anyway. See [Reader.around].
+     */
+    fun around(r: StoredReader, spots: Map<String, Spot>, key: String): Map<String, ByteArray> {
+        val spot = spots[key] ?: return emptyMap()
+        if (spot.offset + spot.length > r.size) return emptyMap()
+        val out = LinkedHashMap<String, ByteArray>()
+        // [key]'s own first: it may span two segments
+        out[key] = ByteArray(spot.length).also { r.read(spot.offset, it, 0, spot.length) }
+        val segment = (r as? BlobReader)?.segment?.toLong() ?: return out
+        // the segments here now: the first (it comes with the pack's header) and the ones [key] is in
+        val here = setOf(0L) + (spot.offset / segment..(spot.offset + spot.length - 1) / segment)
+        for ((k, s) in spots) {
+            if (s.pack != spot.pack || k == key || s.offset + s.length > r.size) continue
+            if (s.offset / segment !in here || (s.offset + s.length - 1) / segment !in here) continue
+            out[k] = ByteArray(s.length).also { r.read(s.offset, it, 0, s.length) }
+        }
+        return out
+    }
+
+    /**
+     * Whether a grid picture is worth keeping in a pack for a file of [size] bytes with these
+     * [replicas] (account → key): when every copy is slow or costly to take one from. An account in
+     * [rationed] has a daily download allowance; an encrypted file comes in segments of 4 MiB, a
+     * plain one gives its picture for a few hundred KB.
+     */
+    fun worthPacking(replicas: Map<String, String>, size: Long, rationed: Set<String>): Boolean =
+        replicas.isNotEmpty() && replicas.all { (account, key) -> account in rationed || (size > SMALL_FILE && !PlainKey.isPlain(key)) }
+
+    /** A file this small is read whole for its picture, packed or not. */
+    private const val SMALL_FILE = 1L shl 20
+
+    /**
      * Packed thumbnails as an app reads many at once (LightCraft adding the library's photos):
      * every device's index, read again only when it changed, and the thumbnails of many files by
      * pack, so a pack is read once for all of its thumbnails wanted, not once per thumbnail.
@@ -220,20 +253,7 @@ object ThumbPacks {
             val all = spots
             val spot = all[key] ?: return emptyMap()
             val e = sync.manifest.get(spot.pack)?.takeIf { !it.trashed && it.content != null } ?: return emptyMap()
-            val r = sync.fleet.reader(e).second
-            if (spot.offset + spot.length > r.size) return emptyMap()
-            val out = LinkedHashMap<String, ByteArray>()
-            // [key]'s own first: it may span two segments
-            out[key] = ByteArray(spot.length).also { r.read(spot.offset, it, 0, spot.length) }
-            val segment = (r as? BlobReader)?.segment?.toLong() ?: return out
-            // the segments here now: the first (it comes with the pack's header) and the ones [key] is in
-            val here = setOf(0L) + (spot.offset / segment..(spot.offset + spot.length - 1) / segment)
-            for ((k, s) in all) {
-                if (s.pack != spot.pack || k == key || s.offset + s.length > r.size) continue
-                if (s.offset / segment !in here || (s.offset + s.length - 1) / segment !in here) continue
-                out[k] = ByteArray(s.length).also { r.read(s.offset, it, 0, s.length) }
-            }
-            return out
+            return around(sync.fleet.reader(e).second, all, key)
         }
     }
 
