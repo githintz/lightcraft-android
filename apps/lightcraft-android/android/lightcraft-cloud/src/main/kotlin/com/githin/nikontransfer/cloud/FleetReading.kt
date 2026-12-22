@@ -14,16 +14,17 @@ import java.nio.file.StandardCopyOption
 /**
  * A seekable reader of [entry]'s content from the first account holding it whose copy opens
  * (header and key check). Accounts that fail are skipped; the last error is thrown when none opens.
- * [prefer] puts some accounts first (e.g. the one that worked last time).
+ * [prefer] puts some accounts first (e.g. the one that worked last time). [pieces]: only a small
+ * part will be read (a grid picture), see [openStored].
  */
-fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList()): Pair<String, StoredReader> {
+fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList(), pieces: Boolean = false): Pair<String, StoredReader> {
     if (entry.content == null) throw CloudException.Corrupt("${entry.id} has no content")
     var last: Exception = CloudException.NotFound("${entry.id}: no account holding it is available")
     val order = readOrder(entry).sortedBy { (a, _) -> prefer.indexOf(a).let { if (it < 0) Int.MAX_VALUE else it } }
     for ((accountId, key) in order) {
         val a = account(accountId) ?: continue
         try {
-            val r = a.provider.openStored(dataKey, key, entry.size)
+            val r = a.provider.openStored(dataKey, key, entry.size, pieces)
             a.note(true)
             return accountId to r
         } catch (e: CloudException) {

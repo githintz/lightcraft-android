@@ -40,11 +40,34 @@ object MediaInspector {
     private const val MAX_ENTRIES = 1024
     private const val MAX_BOXES = 4096
 
-    fun inspect(src: ByteSource, name: String): MediaInfo = try {
+    fun inspect(src: ByteSource, name: String): MediaInfo = inspect(src, name, check = true)
+
+    /** A photo's picture for a grid tile (JPEG bytes, null when the file holds none), with what was learned on the way. */
+    class GridPicture(val jpeg: ByteArray?, val info: MediaInfo)
+
+    /**
+     * The grid picture embedded in a file, with as little read as can be: the headers, then the one
+     * preview wanted ([MediaInfo.thumbnail]) in a single read. The other previews a RAW file holds,
+     * megabytes apart, aren't touched (their places are in the [GridPicture.info], not looked at:
+     * [readJpeg] checks one when it is read). Best with a reader of small pieces ([PieceReader]).
+     */
+    fun gridPicture(src: ByteSource, name: String, minBytes: Int = 24 * 1024): GridPicture {
+        var info = inspect(src, name, check = false)
+        // the smallest that is big enough, then bigger ones, then the largest of the small ones
+        val order = info.previews.filter { it.length >= minBytes } + info.previews.filter { it.length < minBytes }.reversed()
+        for (p in order) {
+            val jpeg = readJpeg(src, p)?.takeIf { sofType(ByteArraySource(it), 0, it.size.toLong()) != 0xC3 }
+            if (jpeg != null) return GridPicture(jpeg, info)
+            info = info.copy(previews = info.previews - p)
+        }
+        return GridPicture(null, info)
+    }
+
+    private fun inspect(src: ByteSource, name: String, check: Boolean): MediaInfo = try {
         val head = read(src, 0, minOf(src.size, 64L).toInt()) ?: ByteArray(0)
         when {
             head.size >= 4 && (head[0] == 'I'.code.toByte() && head[1] == 'I'.code.toByte() || head[0] == 'M'.code.toByte() && head[1] == 'M'.code.toByte()) ->
-                Tiff(src, 0).inspect()
+                Tiff(src, 0, check).inspect()
             head.size >= 2 && (head[0].toInt() and 0xff) == 0xFF && (head[1].toInt() and 0xff) == 0xD8 -> inspectJpeg(src)
             head.size >= 16 && String(head, 0, 16, Charsets.US_ASCII) == "FUJIFILMCCD-RAW " -> inspectRaf(src)
             head.size >= 8 && isBox(String(head, 4, 4, Charsets.ISO_8859_1)) -> Bmff(src).inspect()
@@ -71,8 +94,9 @@ object MediaInspector {
         return out
     }
 
-    private fun jpegAt(src: ByteSource, offset: Long, length: Long): EmbeddedJpeg? {
+    private fun jpegAt(src: ByteSource, offset: Long, length: Long, check: Boolean = true): EmbeddedJpeg? {
         if (offset <= 0 || length < 4 || length > MAX_JPEG || offset + length > src.size) return null
+        if (!check) return EmbeddedJpeg(offset, length.toInt())
         val soi = read(src, offset, 2) ?: return null
         if ((soi[0].toInt() and 0xff) != 0xFF || (soi[1].toInt() and 0xff) != 0xD8) return null
         // a lossless JPEG (a DNG's raw data, SOF3) can't be shown
@@ -109,7 +133,8 @@ object MediaInspector {
 
     // ---- TIFF (and RAW files built on it) ----
 
-    private class Tiff(private val src: ByteSource, private val base: Long) {
+    /** [check]: look at each preview found (its first bytes), not only at where the file says it is. */
+    private class Tiff(private val src: ByteSource, private val base: Long, private val check: Boolean = true) {
         private var little = true
         private val previews = ArrayList<EmbeddedJpeg>()
         private var taken: String? = null
@@ -197,14 +222,14 @@ object MediaInspector {
             // a JPEG by offset and length (IFD1 thumbnails, NEF's JpgFromRaw, maker-note previews)
             val jOff = tags[0x0201]?.let { values(it, 1).firstOrNull() }
             val jLen = tags[0x0202]?.let { values(it, 1).firstOrNull() }
-            if (jOff != null && jLen != null) jpegAt(src, base + jOff, jLen)?.let(previews::add)
+            if (jOff != null && jLen != null) jpegAt(src, base + jOff, jLen, check)?.let(previews::add)
             // or as a single strip: compression 6 (old JPEG) or 7 (JPEG) on a reduced-size image
             val compression = tags[0x0103]?.let { values(it, 1).firstOrNull() }
             val subfile = tags[0x00FE]?.let { values(it, 1).firstOrNull() } ?: 0
             if (compression == 6L || (compression == 7L && subfile and 1L == 1L)) {
                 val offs = tags[0x0111]?.let { values(it, 2) }.orEmpty()
                 val lens = tags[0x0117]?.let { values(it, 2) }.orEmpty()
-                if (offs.size == 1 && lens.size == 1) jpegAt(src, base + offs[0], lens[0])?.let(previews::add)
+                if (offs.size == 1 && lens.size == 1) jpegAt(src, base + offs[0], lens[0], check)?.let(previews::add)
             }
             // where the rest is
             tags[0x014A]?.let { t -> for (o in values(t, 8)) walk(o, chain = false, depth = depth + 1) }
@@ -217,7 +242,7 @@ object MediaInspector {
             if (t.count < 18 || t.count > (16L shl 20)) return
             val sig = read(src, t.valueAt, 6) ?: return
             if (String(sig, Charsets.ISO_8859_1) != "Nikon\u0000") return
-            val inner = Tiff(src, t.valueAt + 10)
+            val inner = Tiff(src, t.valueAt + 10, check)
             val h = read(src, inner.base, 8) ?: return
             inner.little = h[0] == 'I'.code.toByte()
             if (!(h[0] == h[1] && (h[0] == 'I'.code.toByte() || h[0] == 'M'.code.toByte()))) return

@@ -86,12 +86,14 @@ object PhotoFiles {
      * phone's photos (saving does that). Shares older than a day go (the app shared with may read
      * one later, an email sent afterwards say).
      */
-    fun shareable(context: Context, file: ExportedFile): Uri {
+    fun shareable(context: Context, file: ExportedFile): Uri = shareable(context, file.fileName, file.bytes)
+
+    fun shareable(context: Context, name: String, bytes: ByteArray): Uri {
         val dir = File(context.cacheDir, "share").apply { mkdirs() }
         val old = System.currentTimeMillis() - 24 * 3_600_000L
         dir.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
-        val target = uniqueFile(dir, file.fileName.replace(unsafeChars, "_").ifBlank { "photo" })
-        target.writeBytes(file.bytes)
+        val target = uniqueFile(dir, name.replace(unsafeChars, "_").ifBlank { "photo" })
+        target.writeBytes(bytes)
         return FileProvider.getUriForFile(context, "${context.packageName}.files", target)
     }
 

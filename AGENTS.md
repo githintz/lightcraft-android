@@ -178,6 +178,18 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-22 — Grid pictures read less of each file (Claude, CI dev-51)
+- What and why: dev-50 made no visible difference on 4G. The grey tiles are photos kept only on
+  OpenDrive without a packed thumbnail; each cost megabytes to find a small JPEG in its RAW file. Now
+  `CloudLibrary` reads them with `Fleet.reader(pieces = true)` and `MediaInspector.gridPicture` (shared
+  library). The Shutterkeep page (On this phone) shows pictures fetched while scrolling, how long the
+  last took, the last failure (`CloudLibrary.tilePictures`), and "Share the log" (`engine/AppLog.kt`,
+  this app's log only).
+- Files: `shutterkeep/CloudLibrary.kt`, `ui/DrawerPages.kt`, `ui/AppViewModel.kt`, `engine/AppLog.kt`
+  (new), `engine/PhotoFiles.kt`, `lightcraft-cloud/` (synced).
+- Tests run / results: app unit tests pass, emulator tests compile (CI runs them).
+- Not yet checked (needs phone): storage-distributor ROADMAP 0zv.
+
 ### 2026-12-22 — Tiles on screen get their pictures at once, as in Shutterkeep (Claude, CI dev-50)
 - What and why: the owner's video on 4G: grey tiles stayed grey for the 24 s filmed after LightCraft
   opened, while Shutterkeep filled the same ones. A tile's picture waited for, in turn: the engine

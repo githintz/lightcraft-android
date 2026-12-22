@@ -521,6 +521,13 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                         PageNote("Originals downloaded: ${"%,d".format(p.originals)}")
                         PageNote("Space used: pictures ${sizeText(p.pictureBytes)}, originals ${sizeText(p.originalBytes)}")
                     }
+                    val tiles by CloudLibrary.tilePictures().collectAsState()
+                    if (tiles.fetched > 0) PageNote("Fetched while you scrolled: ${"%,d".format(tiles.fetched)} (the last took ${"%.1f".format(tiles.lastTookMs / 1000.0)} s)")
+                    tiles.problem?.let {
+                        val ago = android.text.format.DateUtils.getRelativeTimeSpanString(tiles.problemMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+                        PageNote("The last picture that couldn't be fetched, $ago: $it", problem = true)
+                    }
+                    PageRow("Share the log", null) { ai.storyteller.lightcraft.engine.AppLog.share(context) }
                     if (library.lastMs > 0) {
                         PageNote("Last checked: ${android.text.format.DateUtils.getRelativeTimeSpanString(library.lastMs, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)}")
                     }

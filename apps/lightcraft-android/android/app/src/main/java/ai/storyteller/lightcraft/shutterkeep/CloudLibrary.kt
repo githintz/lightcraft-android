@@ -845,9 +845,11 @@ object CloudLibrary {
      */
     private fun refreshPreview(context: Context, sync: DriveSync, item: MediaItem): PreviewInfo? {
         val entry = sync.manifest.get(item.id) ?: return null
-        val (_, reader) = sync.fleet.reader(entry)
-        val info = MediaInspector.inspect(reader, item.name)
-        var jpeg = info.thumbnail()?.let { MediaInspector.readJpeg(reader, it) }
+        // the headers and the one small picture wanted: a few hundred KB of a 50 MB file
+        val (_, reader) = sync.fleet.reader(entry, pieces = true)
+        val found = MediaInspector.gridPicture(reader, item.name)
+        val info = found.info
+        var jpeg = found.jpeg
         if (jpeg == null && item.kind == MediaKind.PHOTO && item.size <= WHOLE_MAX) {
             jpeg = ByteArray(item.size.toInt()).also { reader.read(0, it, 0, it.size) }
         }
@@ -908,6 +910,12 @@ object CloudLibrary {
     @Volatile private var app: Context? = null
     private val pictureAsks = TileAsks<Long>(tiles, ASK_PARALLEL) { fetchPicture(app!!, it) }
     private val smallAsks = TileAsks<Long>(tiles, ASK_PARALLEL) { fetchSmall(app!!, it) }
+
+    /** How fetching pictures for the tiles on screen goes, since LightCraft started (for the Shutterkeep page). */
+    data class TilePictures(val fetched: Int = 0, val lastTookMs: Long = 0, val problem: String? = null, val problemMs: Long = 0)
+
+    private val tilePictures = MutableStateFlow(TilePictures())
+    fun tilePictures(): StateFlow<TilePictures> = tilePictures.asStateFlow()
 
     /** Counts pictures that arrived for photos beside the one asked for: grid cells without a picture look again. */
     private val arrived = MutableStateFlow(0)
@@ -1020,10 +1028,17 @@ object CloudLibrary {
             throw e
         } catch (e: Exception) {
             Log.i(TAG, "no picture of ${r.name} now: $e")
+            tilePictures.update { it.copy(problem = "${r.name}: ${e.message ?: e.javaClass.simpleName}", problemMs = System.currentTimeMillis()) }
             return false
         }
-        Log.i(TAG, "${r.name}: picture read from its file in ${System.currentTimeMillis() - started} ms")
-        if (!got) noPicture += r.entry
+        val took = System.currentTimeMillis() - started
+        Log.i(TAG, "${r.name}: picture read from its file in $took ms (found: $got)")
+        if (got) {
+            tilePictures.update { it.copy(fetched = it.fetched + 1, lastTookMs = took) }
+        } else {
+            noPicture += r.entry
+            tilePictures.update { it.copy(problem = "${r.name} holds no picture LightCraft can show", problemMs = System.currentTimeMillis()) }
+        }
         // only what OpenDrive's allowance pays for counts towards the day's number
         if (!sync.fleet.freeToRead(e)) rationedRead(context, 1)
         return got
@@ -1086,7 +1101,7 @@ object CloudLibrary {
         if (largeMark(app, r.entry).isFile) return@withContext false
         val sync = library(app, fresh = false)
         val entry = sync.manifest.get(r.entry) ?: return@withContext false
-        val (_, reader) = sync.fleet.reader(entry)
+        val (_, reader) = sync.fleet.reader(entry, pieces = true)
         val info = MediaInspector.inspect(reader, r.name)
         val big = info.largest()?.takeIf { it.length >= LARGE_MIN } ?: return@withContext false
         val jpeg = MediaInspector.readJpeg(reader, big) ?: return@withContext false

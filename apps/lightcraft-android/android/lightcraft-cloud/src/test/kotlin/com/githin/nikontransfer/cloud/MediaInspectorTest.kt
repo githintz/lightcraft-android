@@ -78,6 +78,87 @@ class MediaInspectorTest {
         }
     }
 
+    /** A 50 MB NEF, its previews spread out as a camera does: a small one early, bigger ones megabytes in. */
+    private fun bigNef(): Pair<ByteArray, ByteArray> {
+        val small = jpeg(90_000, 2)
+        val w = Writer(50 shl 20, true)
+        w.header(0, 8)
+        w.ifd(8, listOf(e(0x0112, 3, 1, 1), e(0x014A, 4, 2, 90), e(0x8769, 4, 1, 400)))
+        w.u32(90, 100); w.u32(94, 200)
+        w.ifd(100, listOf(e(0x0201, 4, 1, 5 shl 20), e(0x0202, 4, 1, 6_000_000)))
+        w.ifd(200, listOf(e(0x0201, 4, 1, 2 shl 20), e(0x0202, 4, 1, 700_000)))
+        w.ifd(400, listOf(e(0x9003, 2, 20, 500), e(0x927C, 7, 300_000, 600)))
+        w.bytes(500, "2026:12:06 10:20:30\u0000".toByteArray())
+        w.bytes(600, "Nikon\u0000\u0002\u0010\u0000\u0000".toByteArray(Charsets.ISO_8859_1))
+        w.header(610, 8)
+        w.ifd(618, listOf(e(0x0011, 13, 1, 100)))
+        w.ifd(710, listOf(e(0x0201, 4, 1, 100_000), e(0x0202, 4, 1, small.size)))
+        w.bytes(100_610, small)
+        w.bytes(2 shl 20, jpeg(700_000, 3))
+        w.bytes(5 shl 20, jpeg(6_000_000, 4))
+        return w.b to small
+    }
+
+    private class Counting(private val file: ByteArray) : Provider {
+        override val info get() = ProviderInfo("test", "test", null)
+        override fun quota() = Quota(null, 0)
+        override fun put(name: ObjectName, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef = error("only read")
+        override fun get(remote: RemoteRef, maxLen: Long): ByteArray = error("never the whole file")
+        override fun delete(remote: RemoteRef) = error("only read")
+        override fun list(prefix: String): List<Listed> = emptyList()
+        var requests = 0
+        var bytes = 0L
+        override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
+            requests++
+            bytes += length
+            return file.copyOfRange(offset.toInt(), offset.toInt() + length)
+        }
+    }
+
+    @Test
+    fun `a RAW file's grid picture takes a small part of the megabytes a full look does`() {
+        val (file, small) = bigNef()
+        val full = Counting(file)
+        val whole = PlainReader(full, RemoteRef("/x"), file.size.toLong())
+        assertContentEquals(small, MediaInspector.readJpeg(whole, MediaInspector.inspect(whole, "x.NEF").thumbnail()!!))
+        val lean = Counting(file)
+        val g = MediaInspector.gridPicture(PieceReader(lean, RemoteRef("/x"), file.size.toLong()), "x.NEF")
+        println("grid picture: ${full.requests} requests, ${full.bytes} bytes before; ${lean.requests} requests, ${lean.bytes} bytes now")
+        assertContentEquals(small, g.jpeg)
+        assertEquals(Instant.parse("2026-12-06T10:20:30Z").toEpochMilli(), g.info.taken)
+        assertEquals(listOf(90_000, 700_000, 6_000_000), g.info.previews.map { it.length })
+        assertEquals(1, lean.requests)
+        assertEquals(PieceReader.HEAD.toLong(), lean.bytes)
+        assertTrue(full.bytes >= 3 shl 20)
+    }
+
+    @Test
+    fun `a grid picture that isn't a picture after all gives way to the next one`() {
+        val (file, _) = bigNef()
+        file[100_610] = 0 // the small one damaged
+        val g = MediaInspector.gridPicture(ByteArraySource(file), "x.NEF")
+        assertEquals(700_000, g.jpeg?.size)
+        assertEquals(listOf(700_000, 6_000_000), g.info.previews.map { it.length })
+        assertEquals(null, MediaInspector.gridPicture(ByteArraySource(ByteArray(5000)), "x.NEF").jpeg)
+    }
+
+    @Test
+    fun `a file read in pieces is the file, wherever and however much is read`() {
+        val file = ByteArray(9_000_001) { (it * 31 + it / 7).toByte() }
+        val r = PieceReader(Counting(file), RemoteRef("/x"), file.size.toLong())
+        val rnd = java.util.Random(5)
+        repeat(300) {
+            val len = if (it % 50 == 0) 3_000_000 + rnd.nextInt(100) else rnd.nextInt(300_000)
+            val at = rnd.nextInt(file.size - len + 1)
+            val got = ByteArray(len + 2)
+            r.read(at.toLong(), got, 1, len)
+            assertContentEquals(file.copyOfRange(at, at + len), got.copyOfRange(1, len + 1))
+        }
+        val end = ByteArray(1)
+        r.read(file.size - 1L, end, 0, 1)
+        assertEquals(file.last(), end[0])
+    }
+
     @Test
     fun `a DNG's lossless raw data is not taken for a preview`() {
         val raw = jpeg(5_000, 4, sof = 0xC3)

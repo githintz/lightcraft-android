@@ -245,6 +245,24 @@ class WebDavTest {
     }
 
     @Test
+    fun `a refused download says what the server said`() {
+        fun answering(status: Int, text: String) = object : Http {
+            override fun send(
+                method: String, url: String, headers: List<Pair<String, String>>, body: ByteSource?, bodyRange: LongRange?,
+                maxResponse: Long, onSent: (Long) -> Unit,
+            ) = HttpResponse(status, emptyMap(), text.toByteArray())
+        }
+        fun read(status: Int, text: String) = runCatching {
+            WebDavProvider(WebDavConfig("https://h/x/", "me", "pw"), "OpenDrive", answering(status, text), sleep = {}).getRange(RemoteRef("/a.NEF"), 0, 10)
+        }.exceptionOrNull()!!
+        val page = "<html><head><title>x</title></head><body><h1>Daily bandwidth</h1>\n exceeded</body></html>"
+        assertTrue("HTTP 509: Daily bandwidth exceeded" in read(509, page).message!!)
+        val denied = read(403, page)
+        assertTrue(denied is CloudException.Denied && "HTTP 403: Daily bandwidth exceeded" in denied.message!!, denied.message)
+        assertTrue(read(509, "").message!!.endsWith("HTTP 509"))
+    }
+
+    @Test
     fun `full-URL hrefs and spaces in the folder name are understood`() {
         dav.close()
         FakeDav("/dav/Light Craft/").use { d ->

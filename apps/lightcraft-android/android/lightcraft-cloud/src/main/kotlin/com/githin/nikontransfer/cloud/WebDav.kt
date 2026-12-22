@@ -231,7 +231,7 @@ class WebDavProvider(
             }
             if (r.status == 401 || r.status == 403) {
                 throw CloudException.Denied(
-                    "\"$label\" refused the user name or password ($what, HTTP ${r.status}). " +
+                    "\"$label\" refused the user name or password ($what, HTTP ${r.status}${said(r)}). " +
                         "Check them in Shutterkeep (Settings › Storage, the account, Change password)",
                 )
             }
@@ -244,8 +244,16 @@ class WebDavProvider(
         sleep(maxOf(1000L shl minOf(attempt, 6), server).coerceAtMost(60_000))
     }
 
+    /** What the server said of its refusal ("daily bandwidth exceeded"), in a few words. */
+    private fun said(r: HttpResponse): String {
+        if (r.body.size > 16 * 1024) return ""
+        val t = r.text.replace(Regex("<(style|script|head)\\b.*?</\\1>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), " ")
+            .replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+        return if (t.isEmpty()) "" else ": ${t.take(120)}"
+    }
+
     private fun error(what: String, r: HttpResponse): CloudException {
-        val detail = "$what on \"$label\": HTTP ${r.status}"
+        val detail = "$what on \"$label\": HTTP ${r.status}${said(r)}"
         return when (r.status) {
             404, 410 -> CloudException.NotFound(detail)
             413 -> CloudException.TooLarge(0, config.maxFileSize ?: 0)

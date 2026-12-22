@@ -136,9 +136,65 @@ class PlainReader(
     }
 }
 
-/** A reader of the copy stored under [key] on this account: a plain copy as it is, a blob decrypted. */
-fun Provider.openStored(dataKey: Key, key: String, size: Long): StoredReader =
-    if (PlainKey.isPlain(key)) PlainReader(this, PlainKey.remote(key), size, PlainKey.isChecked(key))
+/**
+ * A plain copy read in small pieces, for a look into a file (its headers, the small picture it
+ * embeds): only the [PIECE]s a read touches are fetched, those of one read in one request, and
+ * the first request brings the file's first [HEAD] bytes, where the headers are. [PlainReader]'s
+ * whole megabytes suit playing and copying, but cost several of them for one grid picture.
+ */
+class PieceReader(private val provider: Provider, private val remote: RemoteRef, override val size: Long, private val checked: Boolean = true) : StoredReader {
+    private val pieces = LinkedHashMap<Long, ByteArray>(16, 0.75f, true)
+
+    @Synchronized
+    override fun read(position: Long, dst: ByteArray, off: Int, len: Int) {
+        require(position >= 0 && len >= 0 && position + len <= size) { "read past the end" }
+        if (len == 0) return
+        if (len > KEPT * PIECE / 2) { // a big part (a large preview): straight through
+            fetch(position, len).copyInto(dst, off)
+            return
+        }
+        val first = position / PIECE
+        val last = (position + len - 1) / PIECE
+        val missing = (first..last).filter { it !in pieces }
+        if (missing.isNotEmpty()) {
+            val from = missing.first()
+            val end = minOf(size, maxOf((missing.last() + 1) * PIECE, if (from == 0L) HEAD.toLong() else 0L))
+            val got = fetch(from * PIECE, (end - from * PIECE).toInt())
+            for (i in 0..(got.size - 1) / PIECE) pieces[from + i] = got.copyOfRange(i * PIECE, minOf(got.size, (i + 1) * PIECE))
+        }
+        for (i in first..last) {
+            val b = pieces.getValue(i)
+            val start = maxOf(position, i * PIECE)
+            val stop = minOf(position + len, i * PIECE + b.size)
+            System.arraycopy(b, (start - i * PIECE).toInt(), dst, off + (start - position).toInt(), (stop - start).toInt())
+        }
+        while (pieces.size > KEPT) pieces.remove(pieces.keys.first())
+    }
+
+    private fun fetch(offset: Long, length: Int): ByteArray {
+        val got = provider.getRange(remote, offset, length, Long.MAX_VALUE)
+        if (got.size != length) throw CloudException.Corrupt("plain copy: shorter than the library says (${provider.info.label})")
+        return got
+    }
+
+    override fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit) =
+        PlainReader(provider, remote, size, checked).copyTo(out, content, onProgress)
+
+    companion object {
+        const val PIECE = 64 * 1024
+        const val HEAD = 256 * 1024
+        /** Pieces kept (4 MB). */
+        private const val KEPT = 64
+    }
+}
+
+/**
+ * A reader of the copy stored under [key] on this account: a plain copy as it is, a blob
+ * decrypted. [pieces]: for a look at a small part of it ([PieceReader]; a blob is read by its
+ * 4 MiB segments either way).
+ */
+fun Provider.openStored(dataKey: Key, key: String, size: Long, pieces: Boolean = false): StoredReader =
+    if (PlainKey.isPlain(key)) PlainKey.remote(key).let { if (pieces) PieceReader(this, it, size, PlainKey.isChecked(key)) else PlainReader(this, it, size, PlainKey.isChecked(key)) }
     else BlobReader.open(dataKey, this, RemoteRef(key), size)
 
 /** Delete the copy stored under [key] (plain or blob); one already gone is fine. */

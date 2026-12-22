@@ -815,7 +815,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: lightcraft.engine.await().getOrNull() ?: return null
         return run {
             val render = {
-                runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }.getOrNull()
+                runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }
+                    .onFailure { android.util.Log.w("LightCraft", "no tile drawn for ${photo.id}: $it") }.getOrNull()
                     ?.also { TileStore.write(app, photo, it) }
             }
             withContext(e.thumbnails) {
