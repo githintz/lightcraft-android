@@ -1,6 +1,6 @@
 # Every push: the unit tests (the app's and the shared storage library's), a check that the
 # shared library is an unchanged copy, the debug APK (arm64 phones and the x86_64 emulator) and a
-# release build (the R8 step the release workflow runs), a dev-N pre-release with the debug APK,
+# release build (the R8 step the release workflow runs), a dev-N pre-release with the phone APK,
 # and an emulator smoke test with the instrumented tests. Releases are still release.yml's.
 name: Android CI
 
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: "Publish the debug APK as a GitHub pre-release (dev-N)"
+        description: "Publish the phone APK as a GitHub pre-release (dev-N)"
         type: boolean
         default: true
 
@@ -87,6 +87,9 @@ jobs:
       - name: Build release APK (64-bit ARM)
         run: ./gradlew --stacktrace :app:assembleRelease "-Plightcraft.abis=arm64-v8a"
 
+      - name: Build the phone APK (not debuggable, 64-bit ARM)
+        run: ./gradlew --stacktrace :app:assemblePhone "-Plightcraft.abis=arm64-v8a"
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v7
@@ -112,7 +115,7 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           apk="lightcraft-android-${VERSION}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$apk"
+          cp app/build/outputs/apk/phone/app-phone.apk "$apk"
           cat > notes.md <<NOTES
           LightCraft for Android development build ${VERSION} from commit ${GITHUB_SHA::7} (branch ${GITHUB_REF_NAME}). Not a release.
 

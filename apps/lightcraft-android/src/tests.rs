@@ -839,3 +839,21 @@ fn only_the_photos_changed_since_a_revision_are_listed() {
     assert!(s.catalog_revision() > before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Listing the library remembers settings hashes: every photo still has its own settings' hash, the
+/// one it has when asked for alone.
+#[test]
+fn listed_photos_have_their_own_settings_hash() {
+    let develop = |ev: f64| {
+        let mut d = lightcraft_engine::develop::DevelopSettings::default();
+        d.crop.geometry.angle = ev;
+        Arc::new(d)
+    };
+    let mut hashes = SettingsHashes::default();
+    // more kinds than are remembered, met again and again, in changing order
+    for i in 0..200usize {
+        let d = develop(((i * 7) % 11) as f64);
+        assert_eq!(hashes.of(&d), d.hash64(), "photo {i}");
+        assert!(hashes.recent.len() <= SettingsHashes::KEPT);
+    }
+}

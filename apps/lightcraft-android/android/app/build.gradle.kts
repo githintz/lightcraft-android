@@ -184,6 +184,17 @@ android {
             // reproducible builds: no record of the checkout in the APK
             vcsInfo { include = false }
         }
+        // The dev-N builds for phones: the debug build's id and key, so it installs over one, but not
+        // debuggable (Android runs a debuggable app's Kotlin and Compose code much slower). Not
+        // shrunk: it is the code the emulator tests ran.
+        create("phone") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
     }
     // reproducible builds: no dependency metadata signing block (F-Droid's check rejects it)
     dependenciesInfo {
@@ -244,7 +255,8 @@ androidComponents {
 
 // reproducible builds: no baseline profile in the APK (its bytes vary from one build to the next)
 tasks.configureEach {
-    if (name.contains("ArtProfile")) enabled = false
+    // (the phone build isn't one of those: its libraries' profiles make its first starts quicker)
+    if (name.contains("ArtProfile") && !name.contains("Phone")) enabled = false
 }
 
 dependencies {

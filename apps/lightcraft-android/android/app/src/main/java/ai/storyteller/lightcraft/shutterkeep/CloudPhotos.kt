@@ -35,17 +35,18 @@ data class CloudRecord(
  * read. Written whole through a temporary file, so a crash leaves the old list or the new one.
  */
 class CloudRecords(private val file: File) {
-    private var byEntry: Map<String, CloudRecord>? = null
-    private var byPhoto: Map<Long, CloudRecord> = emptyMap()
-
-    @Synchronized
-    fun all(): Map<String, CloudRecord> = byEntry ?: read().also(::keep)
-
-    @Synchronized
-    fun forPhoto(photo: Long): CloudRecord? {
-        all()
-        return byPhoto[photo]?.takeIf { !it.removed }
+    private class Kept(val byEntry: Map<String, CloudRecord>) {
+        val byPhoto: Map<Long, CloudRecord> = byEntry.values.associateBy { it.photo }
     }
+
+    // read without waiting: every grid tile asks for its record, also while a refresh writes them all
+    @Volatile private var kept: Kept? = null
+
+    private fun kept(): Kept = kept ?: synchronized(this) { kept ?: Kept(read()).also { kept = it } }
+
+    fun all(): Map<String, CloudRecord> = kept().byEntry
+
+    fun forPhoto(photo: Long): CloudRecord? = kept().byPhoto[photo]?.takeIf { !it.removed }
 
     /** Add or replace [records] (by entry). */
     @Synchronized
@@ -63,12 +64,7 @@ class CloudRecords(private val file: File) {
     @Synchronized
     fun clear() {
         file.delete()
-        keep(emptyMap())
-    }
-
-    private fun keep(m: Map<String, CloudRecord>) {
-        byEntry = m
-        byPhoto = m.values.associateBy { it.photo }
+        kept = Kept(emptyMap())
     }
 
     private fun read(): Map<String, CloudRecord> {
@@ -110,8 +106,24 @@ class CloudRecords(private val file: File) {
             file.delete()
             if (!tmp.renameTo(file)) throw java.io.IOException("can't write $file")
         }
-        keep(m)
+        kept = Kept(m)
     }
+}
+
+private val HEX = "0123456789abcdef".toCharArray()
+
+/**
+ * The name entry [entry]'s pictures are kept under: the first 16 bytes of its SHA-256, in hex. A
+ * refresh asks for every photo of the library several times over: `"%02x".format` made that slow.
+ */
+fun previewKey(entry: String): String {
+    val d = java.security.MessageDigest.getInstance("SHA-256").digest(entry.toByteArray())
+    val out = CharArray(32)
+    for (i in 0 until 16) {
+        out[2 * i] = HEX[(d[i].toInt() shr 4) and 15]
+        out[2 * i + 1] = HEX[d[i].toInt() and 15]
+    }
+    return String(out)
 }
 
 /** What a refresh changes in LightCraft's library. */

@@ -41,7 +41,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -193,7 +192,7 @@ object CloudLibrary {
 
     private fun previewDir(context: Context) = File(Shutterkeep.dir(context), "previews")
 
-    private fun key(entry: String) = MessageDigest.getInstance("SHA-256").digest(entry.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+    private fun key(entry: String) = previewKey(entry)
 
     /** The grid's picture of a library photo, when it was fetched. */
     fun previewFile(context: Context, entry: String) = File(previewDir(context), key(entry) + ".jpg")
@@ -883,8 +882,9 @@ object CloudLibrary {
                 val sync = open?.second ?: library(app, fresh = false)
                 val e = sync.manifest.get(r.entry) ?: return@withPermit false
                 val item = MediaItem(r.entry, r.name, MediaKind.of(r.name), MediaSource.DRIVE, e.size, r.content, "", "", null, false, 1)
+                var read = false // from the file itself, not a pack
                 val got = try {
-                    packed(app, sync, item) || refreshPreview(app, sync, item) != null
+                    packed(app, sync, item) || run { read = true; refreshPreview(app, sync, item) != null }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -892,7 +892,8 @@ object CloudLibrary {
                     return@withPermit false
                 }
                 if (!got) noPicture += r.entry
-                rationedRead(app, 1)
+                // only what OpenDrive's allowance pays for counts towards the day's number
+                if (read && !sync.fleet.freeToRead(e)) rationedRead(app, 1)
                 got
             }
         } finally {
@@ -1020,6 +1021,8 @@ object CloudLibrary {
                 if (!ready.renameTo(target)) throw java.io.IOException("can't write ${target.name}")
             }
             engine.command { cloudOriginalArrived(photo.toULong()) }
+            // its grid picture was drawn from the preview: drawn again from the original
+            ai.storyteller.lightcraft.ui.TileStore.forget(app, photo.toULong())
             records(app).put(listOf(r.copy(local = true)))
             largeMark(app, r.entry).delete()
             counts(app)

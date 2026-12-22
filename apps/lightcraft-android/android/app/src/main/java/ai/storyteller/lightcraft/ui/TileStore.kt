@@ -19,7 +19,7 @@ object TileStore {
     /** At most this much on the phone (grid pictures are about 30 KB each). */
     const val LIMIT_BYTES = 2L shl 30
 
-    private fun dir(context: Context) = File(context.applicationContext.noBackupFilesDir, "tiles")
+    private fun dir(context: Context) = File(context.applicationContext.noBackupFilesDir, "grid-tiles")
 
     private fun file(context: Context, p: PhotoInfo) = File(dir(context), "${p.id}_${p.settingsHash.toString(16)}.jpg")
 
@@ -38,8 +38,16 @@ object TileStore {
         }
     }
 
+    /** Photo [id] is drawn from something else now (its original arrived): its pictures here are made again. */
+    fun forget(context: Context, id: ULong) {
+        val mine = "${id}_"
+        dir(context).list { _, name -> name.startsWith(mine) }?.forEach { File(dir(context), it).delete() }
+    }
+
     /** The oldest pictures go while the folder holds more than [LIMIT_BYTES]. */
     fun trim(context: Context) {
+        // dev-47 kept pictures drawn from a preview after the original had come: made again
+        File(context.applicationContext.noBackupFilesDir, "tiles").deleteRecursively()
         val files = dir(context).listFiles() ?: return
         var total = files.sumOf { it.length() }
         if (total <= LIMIT_BYTES) return

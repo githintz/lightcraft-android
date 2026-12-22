@@ -69,6 +69,8 @@ class LibraryPhotosTest {
         EditSync.states(context).clear()
         EditSync.outDir(context).deleteRecursively()
         Shutterkeep.providers = folders
+        // pictures are fetched whatever the emulator says of its network (none yet counts as metered)
+        LibrarySettings.set(context, LibrarySettings.Values(mobileData = true))
     }
 
     @After
@@ -78,6 +80,7 @@ class LibraryPhotosTest {
         EditSync.states(context).clear()
         EditSync.outDir(context).deleteRecursively()
         Shutterkeep.providers = DriveSync.defaultProvider()
+        LibrarySettings.set(context, LibrarySettings.Values())
         root.deleteRecursively()
         managerDir.deleteRecursively()
     }
@@ -116,7 +119,7 @@ class LibraryPhotosTest {
         assertEquals(listOf("DSC_0001.JPG"), records.map { it.name })
         val r = records.single()
         assertEquals(sent.entryId, r.entry)
-        assertTrue("a preview for the grid", CloudLibrary.previewFile(context, r.entry).isFile)
+        assertTrue("a preview for the grid (${CloudLibrary.status(context).value}, bulk allowed: ${LibrarySettings.bulkAllowed(context)})", CloudLibrary.previewFile(context, r.entry).isFile)
         assertTrue(CloudLibrary.cloudOnly(context, r.photo))
         val listed = engine.command { photo(r.photo.toULong()) }
         assertNotNull(listed)

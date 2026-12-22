@@ -674,7 +674,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             // the library photos' records (which preview is whose) read before the first tiles ask
-            if (Shutterkeep.linked(getApplication())) runCatching { CloudLibrary.records(getApplication()) }
+            if (Shutterkeep.linked(getApplication())) runCatching { CloudLibrary.records(getApplication()).all() }
             runCatching { TileStore.trim(getApplication()) }
         }
         viewModelScope.launch {

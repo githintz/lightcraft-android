@@ -95,4 +95,26 @@ class CloudPhotosTest {
         b.remove(listOf("drive.2"))
         assertEquals(setOf("drive.1"), CloudRecords(file).all().keys)
     }
+
+    @Test
+    fun `a picture's name is the start of its entry's SHA-256`() {
+        for (entry in listOf("", "drive.1", "original.é", "drive.0123456789abcdef")) {
+            val hex = java.security.MessageDigest.getInstance("SHA-256").digest(entry.toByteArray()).joinToString("") { "%02x".format(it) }
+            assertEquals(hex.take(32), previewKey(entry))
+        }
+    }
+
+    @Test
+    fun `records are read while others are written`() {
+        val store = CloudRecords(temp.newFile("busy.json").also { it.delete() })
+        store.put((0L until 20_000).map { CloudRecord("drive.$it", it, "c$it", "n$it") })
+        val writer = kotlin.concurrent.thread {
+            synchronized(store) { Thread.sleep(1_500) } // as a write of the whole file holds it
+        }
+        Thread.sleep(200)
+        val t = System.nanoTime()
+        assertEquals("drive.7", store.forPhoto(7)!!.entry)
+        assertTrue("a tile waited for the write", (System.nanoTime() - t) / 1_000_000 < 500)
+        writer.join()
+    }
 }

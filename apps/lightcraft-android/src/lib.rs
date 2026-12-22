@@ -607,7 +607,8 @@ impl MobileSession {
     pub fn photos(&self) -> Vec<PhotoInfo> {
         let mut s = self.lock();
         let (_, ids) = s.visible_shared();
-        ids.iter().filter_map(|id| s.catalog.photo(*id)).map(|p| photo_info(p)).collect()
+        let mut hashes = SettingsHashes::default();
+        ids.iter().filter_map(|id| s.catalog.photo(*id)).map(|p| photo_info_hashed(p, hashes.of(&p.develop))).collect()
     }
 
     pub fn photo(&self, id: u64) -> Option<PhotoInfo> {
@@ -696,7 +697,7 @@ impl MobileSession {
         let count = |source: LibrarySource, edited: Option<bool>| {
             let mut f = source.to_filter(&catalog::Filter::default(), cat);
             f.edited = edited;
-            u32::try_from(cat.query(&f, &sort).len()).unwrap_or(u32::MAX)
+            u32::try_from(cat.count(&f)).unwrap_or(u32::MAX)
         };
         let albums = cat
             .albums()
@@ -1664,7 +1665,35 @@ fn section_id(s: Section) -> String {
     enum_id(s)
 }
 
+/// The settings hashes of a whole library's photos. Working one out writes the settings as JSON,
+/// which took most of the time of listing a large library; nearly all its photos have one of a few
+/// settings (as imported), so the last few are remembered and compared, which is ~80 times quicker.
+#[derive(Default)]
+struct SettingsHashes {
+    recent: Vec<(Arc<lightcraft_engine::develop::DevelopSettings>, u64)>,
+}
+
+impl SettingsHashes {
+    const KEPT: usize = 4;
+
+    fn of(&mut self, d: &Arc<lightcraft_engine::develop::DevelopSettings>) -> u64 {
+        if let Some(i) = self.recent.iter().position(|(k, _)| Arc::ptr_eq(k, d) || **k == **d) {
+            // the ones met most stay in front
+            self.recent[..=i].rotate_right(1);
+            return self.recent[0].1;
+        }
+        let hash = d.hash64();
+        self.recent.truncate(Self::KEPT - 1);
+        self.recent.insert(0, (d.clone(), hash));
+        hash
+    }
+}
+
 fn photo_info(p: &Photo) -> PhotoInfo {
+    photo_info_hashed(p, p.develop.hash64())
+}
+
+fn photo_info_hashed(p: &Photo, settings_hash: u64) -> PhotoInfo {
     PhotoInfo {
         id: p.id.0,
         file_name: p.file_name.clone(),
@@ -1680,7 +1709,7 @@ fn photo_info(p: &Photo) -> PhotoInfo {
             Flag::Reject => PhotoFlag::Reject,
         },
         edited: p.is_edited(),
-        settings_hash: p.develop.hash64(),
+        settings_hash,
         title: p.meta.title.clone(),
         camera: p.meta.camera.clone(),
         lens: p.meta.lens.clone(),

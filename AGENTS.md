@@ -120,7 +120,7 @@ builds are named `0.0.6-beta+dev.N`. Dev builds are signed with the committed `a
 so they install over each other. **The last build sent to the owner is CI dev-40** (dev-42: the variant chip fix; dev-43: the variants list) (CI numbers releases itself; see the change log).
 
 CI: `.github/workflows/android.yml` (shared-library check, Rust build via cargo-ndk, unit tests,
-debug and release builds, `dev-N` pre-release, emulator smoke and instrumented tests) and upstream's
+debug and release builds, `dev-N` pre-release with the `phone` build, emulator smoke and instrumented tests) and upstream's
 `release.yml` (tagged releases, two APKs, F-Droid reproducible). **GitHub Actions is blocked on the
 owner's account as of 2026-12-17** (payment / spending limit); builds are made locally meanwhile.
 
@@ -176,6 +176,29 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-22 — Performance review: faster dev builds, library list, tiles (Claude, CI dev-48)
+- What and why: the owner asked for a performance review of the three apps. Measured on an
+  85,000-photo library on a computer (`tests/large_library_timing.rs`): (1) the `dev-N` releases were
+  the **debug** APK, which Android runs much slower: CI now publishes the new `phone` build type (same
+  app id `.debug` and debug key, so it installs over the earlier ones; not debuggable, not shrunk by
+  R8, its libraries' ART profiles kept; arm64 only). The emulator tests still run the debug APK.
+  (2) `photos()` spent ~90 % of its time writing each photo's settings as JSON for `settings_hash`;
+  `SettingsHashes` remembers the last few settings: 1.06 s → 0.18–0.20 s. (3) `library_overview`
+  counts instead of listing and sorting: 0.73–0.82 s → 0.12–0.15 s. Both run on every
+  `refreshPhotos()`. (4) `previewKey` (the preview files' names) without `"%02x".format`: ~1 s → 0.03 s
+  for 85,000. (5) `CloudRecords` is read without a lock, so tiles don't wait while a refresh writes it;
+  the start-up warm-up really reads it now.
+- Bugs of dev-47 fixed: a grid picture drawn from the preview stayed after the original arrived
+  (`TileStore.forget` on `install`; the folder is now `grid-tiles`, the old `tiles` is deleted);
+  pictures read from Google Drive packs counted towards the day's OpenDrive number.
+- dev-47's first emulator run failed ("a preview for the grid") and passed when run again. Cause not
+  proven: the test fetched pictures only if the emulator's network counted as unmetered (no network
+  yet counts as metered). The test now allows any network and says the state if it fails again.
+- Files: `.github/workflows/android.yml`, `android/app/build.gradle.kts`, `src/lib.rs`, `src/tests.rs`,
+  `shutterkeep/CloudPhotos.kt`, `CloudLibrary.kt`, `ui/TileStore.kt`, `ui/AppViewModel.kt`, tests.
+- Tests run / results: Rust crate tests (30) and Android unit tests pass.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zt.
 
 ### 2026-12-22 — Opening as fast as Lightroom: quick start, albums kept, pictures kept (Claude, CI dev-47)
 - What and why: the owner's screen recording showed Lightroom's grid in 2 s and LightCraft's
