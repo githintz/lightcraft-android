@@ -782,7 +782,7 @@ object CloudLibrary {
     }
 
     private fun keepSmall(dir: File, target: File, jpeg: ByteArray): Boolean = runCatching {
-        val tmp = File.createTempFile("s", ".tmp", dir)
+        val tmp = File.createTempFile("small", ".tmp", dir)
         tmp.writeBytes(jpeg)
         tmp.renameTo(target).also { if (!it) tmp.delete() }
     }.getOrDefault(false)
@@ -792,7 +792,7 @@ object CloudLibrary {
         val dir = previewDir(context).apply { mkdirs() }
         val target = previewFile(context, entry)
         // (its own temporary file: a tile and the background may fetch the same picture)
-        val tmp = File.createTempFile("p", ".tmp", dir)
+        val tmp = File.createTempFile("picture", ".tmp", dir)
         tmp.writeBytes(jpeg)
         if (!tmp.renameTo(target)) {
             tmp.delete()

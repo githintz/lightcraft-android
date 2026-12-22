@@ -118,7 +118,10 @@ if [ -n "$TEST_APK" ]; then
   adb install -r "$TEST_APK"
   adb shell am instrument -w $PKG.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/instrumented.txt" 2>&1
   cat "$OUT/instrumented.txt"
-  grep -q "^OK (" "$OUT/instrumented.txt" || { echo "FAIL: instrumented tests"; FAIL=1; }
+  grep -q "^OK (" "$OUT/instrumented.txt" || {
+    echo "FAIL: instrumented tests"; FAIL=1
+    adb logcat -d | grep -E " Shutterkeep[A-Za-z]* *:|TestRunner" | tail -80 # what the app logged meanwhile
+  }
   grep -q "OK (0 tests)" "$OUT/instrumented.txt" && { echo "FAIL: no instrumented test ran"; FAIL=1; }
 fi
 

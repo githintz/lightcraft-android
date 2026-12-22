@@ -178,7 +178,7 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
-### 2026-12-22 — Tiles on screen get their pictures at once, as in Shutterkeep (Claude, CI dev-49)
+### 2026-12-22 — Tiles on screen get their pictures at once, as in Shutterkeep (Claude, CI dev-50)
 - What and why: the owner's video on 4G: grey tiles stayed grey for the 24 s filmed after LightCraft
   opened, while Shutterkeep filled the same ones. A tile's picture waited for, in turn: the engine
   opening, the link being checked on every account, the newest index being read (all inside
@@ -198,6 +198,9 @@ Newest first. **Every agent appends an entry here for each change, in the same c
   `TileAsksTest`, 4), `ui/AppViewModel.kt`, `ui/LibraryScreen.kt`, `LibraryPhotosTest` (emulator: tiles
   get pictures while the accounts don't answer a listing), `lightcraft-cloud` synced from
   storage-distributor 9136fa5.
+- **Don't use dev-49**: no picture could be saved (`File.createTempFile("p", …)`: a prefix needs 3
+  letters or more). The emulator tests caught it; fixed in dev-50, and `smoke.sh` now prints the
+  app's own log lines when an instrumented test fails.
 - Tests run / results: `:app:testDebugUnitTest` passes; the emulator tests run in CI.
 - Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zu.
 
