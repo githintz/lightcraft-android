@@ -243,9 +243,11 @@ class MediaInspectorTest {
                     return file.copyOfRange(offset.toInt(), offset.toInt() + length)
                 }
             }
-            val g = MediaInspector.gridPicture(PieceReader(counted, RemoteRef("/x"), file.size.toLong()), "DSC_8370.JPG")
+            val g = MediaInspector.gridPicture(PieceReader(counted, RemoteRef("/x"), file.size.toLong(), head = PieceReader.headOf("DSC_8370.JPG")), "DSC_8370.JPG")
             assertContentEquals(vga, g.jpeg)
-            assertTrue(read < 600_000 && requests <= 2, "$read bytes in $requests requests")
+            // the start of the file, then the picture and nothing more
+            assertEquals(2 to PieceReader.JPEG_HEAD.toLong() + vga.size, requests to read)
+            assertTrue(info.hasThumbnail())
         }
     }
 

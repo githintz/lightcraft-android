@@ -178,6 +178,13 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Shared library: less of a JPEG read for its grid picture (Claude, no build)
+- What and why: copied from Shutterkeep (fd671c6): `PieceReader` asks for 128 KB of a JPEG first, not 320, and
+  for only the preview's own bytes; `MediaInfo.hasThumbnail`. No app change.
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: shared-library and app unit tests / compile pass.
+- Not yet checked: nothing new to check by hand.
+
 ### 2026-12-23 — Shared library: quicker give-up on a silent server; log by service (Claude, no build)
 - What and why: copied from Shutterkeep (0686564): a request for part of a file gives up after 60 s without an
   answer (was 120), and `PictureLog` sums up background requests by service. No app change.

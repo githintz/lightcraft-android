@@ -23,6 +23,9 @@ data class MediaInfo(
     /** The smallest preview of at least [minBytes] (a thumbnail big enough for a grid tile), else the largest. */
     fun thumbnail(minBytes: Int = 24 * 1024): EmbeddedJpeg? = previews.firstOrNull { it.length >= minBytes } ?: previews.lastOrNull()
 
+    /** Whether a preview of at least [minBytes] is known: without one a photo's picture takes the whole file. */
+    fun hasThumbnail(minBytes: Int = 24 * 1024): Boolean = previews.any { it.length >= minBytes }
+
     fun largest(): EmbeddedJpeg? = previews.lastOrNull()
 }
 

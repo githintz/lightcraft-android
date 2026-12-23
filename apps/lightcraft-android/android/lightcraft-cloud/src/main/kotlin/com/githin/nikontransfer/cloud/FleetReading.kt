@@ -24,7 +24,7 @@ fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList(), pieces: Boole
     for ((accountId, key) in order) {
         val a = account(accountId) ?: continue
         try {
-            val r = a.provider.openStored(dataKey, key, entry.size, pieces)
+            val r = a.provider.openStored(dataKey, key, entry.size, pieces, PieceReader.headOf(entry.name))
             a.note(true)
             return accountId to r
         } catch (e: CloudException) {

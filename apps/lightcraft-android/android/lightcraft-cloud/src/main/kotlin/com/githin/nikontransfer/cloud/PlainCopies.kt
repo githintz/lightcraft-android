@@ -139,10 +139,10 @@ class PlainReader(
 /**
  * A plain copy read in small pieces, for a look into a file (its headers, the small picture it
  * embeds): only the [PIECE]s a read touches are fetched, those of one read in one request, and
- * the first request brings the file's first [HEAD] bytes, where the headers are. [PlainReader]'s
+ * the first request brings the file's first [head] bytes, where the headers are. [PlainReader]'s
  * whole megabytes suit playing and copying, but cost several of them for one grid picture.
  */
-class PieceReader(private val provider: Provider, private val remote: RemoteRef, override val size: Long, private val checked: Boolean = true) : StoredReader {
+class PieceReader(private val provider: Provider, private val remote: RemoteRef, override val size: Long, private val checked: Boolean = true, private val head: Int = HEAD) : StoredReader {
     private val pieces = LinkedHashMap<Long, ByteArray>(16, 0.75f, true)
 
     @Synchronized
@@ -156,9 +156,14 @@ class PieceReader(private val provider: Provider, private val remote: RemoteRef,
         val first = position / PIECE
         val last = (position + len - 1) / PIECE
         val missing = (first..last).filter { it !in pieces }
+        // a picture somewhere in the file: just its bytes, not the whole pieces around it
+        if (len >= PIECE / 2 && first != 0L && missing.size.toLong() == last - first + 1) {
+            fetch(position, len).copyInto(dst, off)
+            return
+        }
         if (missing.isNotEmpty()) {
             val from = missing.first()
-            val end = minOf(size, maxOf((missing.last() + 1) * PIECE, if (from == 0L) HEAD.toLong() else 0L))
+            val end = minOf(size, maxOf((missing.last() + 1) * PIECE, if (from == 0L) head.toLong() else 0L))
             val got = fetch(from * PIECE, (end - from * PIECE).toInt())
             for (i in 0..(got.size - 1) / PIECE) pieces[from + i] = got.copyOfRange(i * PIECE, minOf(got.size, (i + 1) * PIECE))
         }
@@ -184,6 +189,11 @@ class PieceReader(private val provider: Provider, private val remote: RemoteRef,
         const val PIECE = 64 * 1024
         /** The first request: a Z 8's or Z 6's headers and its 640 px preview are within it (they end at about 250 and 270 KB). */
         const val HEAD = 320 * 1024
+        /** The same for a JPEG: its EXIF block (64 KB at most) and the list of its larger previews, which come after the photo. */
+        const val JPEG_HEAD = 128 * 1024
+
+        /** How much of the file [name] to read first. */
+        fun headOf(name: String): Int = if (name.endsWith(".jpg", ignoreCase = true) || name.endsWith(".jpeg", ignoreCase = true)) JPEG_HEAD else HEAD
         /** Pieces kept (4 MB). */
         private const val KEPT = 64
     }
@@ -192,10 +202,10 @@ class PieceReader(private val provider: Provider, private val remote: RemoteRef,
 /**
  * A reader of the copy stored under [key] on this account: a plain copy as it is, a blob
  * decrypted. [pieces]: for a look at a small part of it ([PieceReader]; a blob is read by its
- * 4 MiB segments either way).
+ * 4 MiB segments either way), [head] bytes of it first.
  */
-fun Provider.openStored(dataKey: Key, key: String, size: Long, pieces: Boolean = false): StoredReader =
-    if (PlainKey.isPlain(key)) PlainKey.remote(key).let { if (pieces) PieceReader(this, it, size, PlainKey.isChecked(key)) else PlainReader(this, it, size, PlainKey.isChecked(key)) }
+fun Provider.openStored(dataKey: Key, key: String, size: Long, pieces: Boolean = false, head: Int = PieceReader.HEAD): StoredReader =
+    if (PlainKey.isPlain(key)) PlainKey.remote(key).let { if (pieces) PieceReader(this, it, size, PlainKey.isChecked(key), head) else PlainReader(this, it, size, PlainKey.isChecked(key)) }
     else BlobReader.open(dataKey, this, RemoteRef(key), size)
 
 /** Delete the copy stored under [key] (plain or blob); one already gone is fine. */
