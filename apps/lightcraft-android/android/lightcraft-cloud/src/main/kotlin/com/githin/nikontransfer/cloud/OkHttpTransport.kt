@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
  * password must not follow one to another host).
  */
 class OkHttpTransport(private val client: OkHttpClient = DEFAULT) : Http {
+    /** [client] (same connections), giving up sooner on a silent server. */
+    private val parts = client.newBuilder().readTimeout(minOf(client.readTimeoutMillis.takeIf { it > 0 } ?: PARTS_TIMEOUT_MS, PARTS_TIMEOUT_MS).toLong(), TimeUnit.MILLISECONDS).build()
+
     override fun send(
         method: String,
         url: String,
@@ -35,7 +38,9 @@ class OkHttpTransport(private val client: OkHttpClient = DEFAULT) : Http {
             throw CloudException.InvalidName("bad request: ${e.message}")
         }
         try {
-            client.newCall(request).execute().use { r ->
+            // part of a file asked for: a server that sends nothing for a minute won't (seen with
+            // OpenDrive); asking again is quicker than waiting on
+            (if (method == "GET" && request.header("Range") != null) parts else client).newCall(request).execute().use { r ->
                 val length = r.body?.contentLength() ?: -1L
                 if (method != "HEAD" && length > maxResponse) throw CloudException.TooLarge(length, maxResponse)
                 val bytes = if (method == "HEAD") ByteArray(0) else r.body?.byteStream()?.use { readCapped(it, maxResponse) } ?: ByteArray(0)
@@ -83,6 +88,8 @@ class OkHttpTransport(private val client: OkHttpClient = DEFAULT) : Http {
     }
 
     companion object {
+        private const val PARTS_TIMEOUT_MS = 60_000
+
         val DEFAULT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)

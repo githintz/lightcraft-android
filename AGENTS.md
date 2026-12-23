@@ -178,6 +178,13 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Shared library: quicker give-up on a silent server; log by service (Claude, no build)
+- What and why: copied from Shutterkeep (0686564): a request for part of a file gives up after 60 s without an
+  answer (was 120), and `PictureLog` sums up background requests by service. No app change.
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: see the commit; the library's own tests pass in Shutterkeep.
+- Not yet checked: nothing new to check by hand.
+
 ### 2026-12-23 — Merge jobs no longer stuck behind Wi-Fi; High Efficiency NEFs merged (Claude, CI dev-55)
 - What and why: the owner's album had 9 sets found and no preview. (1) `MergeWorker.schedule` appended to the
   unique work: a job made with "Use mobile data" off waited for Wi-Fi and every later one waited behind it, even

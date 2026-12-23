@@ -22,9 +22,10 @@ class PictureLog(private val maxBytes: Long = 1L shl 20, private val now: () -> 
 
     // requests not made for a tile (a refresh, pictures fetched in the background): counted, not listed
     private var others = 0
-    private var otherBytes = 0L
-    private var otherMs = 0L
     private var othersSince = 0L
+
+    private class Sum { var requests = 0; var bytes = 0L; var sent = 0L; var ms = 0L }
+    private val otherBy = java.util.TreeMap<String, Sum>()
 
     fun note(text: String) = line(text)
 
@@ -48,18 +49,19 @@ class PictureLog(private val maxBytes: Long = 1L shl 20, private val now: () -> 
             val started = System.nanoTime()
             fun ms() = (System.nanoTime() - started) / 1_000_000
             val range = headers.firstOrNull { it.first.equals("Range", ignoreCase = true) }?.second?.removePrefix("bytes=")
+            val sent = if (body == null) 0L else bodyRange?.let { it.last - it.first + 1 } ?: body.size
             val r = try {
                 inner.send(method, url, headers, body, bodyRange, maxResponse, onSent)
             } catch (e: Exception) {
-                seen("$method ${service(url)}${range?.let { " bytes $it" }.orEmpty()}: failed after ${ms()} ms: ${e.message ?: e.javaClass.simpleName}", 0, ms(), bad = true)
+                seen("$method ${service(url)}${range?.let { " bytes $it" }.orEmpty()}: failed after ${ms()} ms: ${e.message ?: e.javaClass.simpleName}", service(url), 0, 0, ms(), bad = true)
                 throw e
             }
-            seen("$method ${service(url)}${range?.let { " bytes $it" }.orEmpty()}: HTTP ${r.status}, ${r.body.size / 1024} KB in ${ms()} ms", r.body.size.toLong(), ms(), bad = r.status >= 400)
+            seen("$method ${service(url)}${range?.let { " bytes $it" }.orEmpty()}: HTTP ${r.status}, ${r.body.size / 1024} KB in ${ms()} ms${r.header("Retry-After")?.takeIf { r.status >= 400 }?.let { ", asks to wait $it" }.orEmpty()}", service(url), r.body.size.toLong(), sent, ms(), bad = r.status >= 400)
             return r
         }
     }
 
-    private fun seen(what: String, bytes: Long, ms: Long, bad: Boolean) {
+    private fun seen(what: String, service: String, bytes: Long, sent: Long, ms: Long, bad: Boolean) {
         val t = tag.get()
         if (t != null) return line("$t: $what")
         if (bad) line("(background) $what")
@@ -67,8 +69,7 @@ class PictureLog(private val maxBytes: Long = 1L shl 20, private val now: () -> 
             val at = System.nanoTime() / 1_000_000
             if (others == 0) othersSince = at - ms
             others++
-            otherBytes += bytes
-            otherMs += ms
+            otherBy.getOrPut(service) { Sum() }.let { it.requests++; it.bytes += bytes; it.sent += sent; it.ms += ms }
             if (at - othersSince < OTHERS_EVERY_MS) null else othersLine()
         }
         if (total != null) line(total)
@@ -77,11 +78,12 @@ class PictureLog(private val maxBytes: Long = 1L shl 20, private val now: () -> 
     private fun othersLine(): String? {
         if (others == 0) return null
         val over = System.nanoTime() / 1_000_000 - othersSince
-        return "(background) $others requests, ${otherBytes / 1024} KB in ${over / 1000} s, ${otherMs / others} ms each".also {
-            others = 0
-            otherBytes = 0
-            otherMs = 0
+        val by = otherBy.entries.joinToString("; ") { (service, o) ->
+            "$service ${o.requests} requests, ${o.bytes / 1024} KB${if (o.sent > 0) ", ${o.sent / 1024} KB sent" else ""}, ${o.ms / o.requests} ms each"
         }
+        others = 0
+        otherBy.clear()
+        return "(background) in ${over / 1000} s: $by"
     }
 
     private fun line(text: String) {
