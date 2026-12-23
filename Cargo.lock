@@ -2431,6 +2431,7 @@ dependencies = [
  "lightcraft-raster",
  "lightcraft-raw",
  "lightcraft-scenes",
+ "lightcraft-tiff",
  "rayon",
  "serde",
  "thiserror 2.0.21",

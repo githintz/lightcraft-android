@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import ai.storyteller.lightcraft.core.MobileSession
+import ai.storyteller.lightcraft.engine.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,6 +19,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.FileSource
 import com.githin.nikontransfer.cloud.MergeBook
@@ -28,7 +30,19 @@ import com.githin.nikontransfer.cloud.MergeWork
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.UploadResult
 import com.githin.nikontransfer.cloud.nextStep
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.time.LocalDate
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -41,11 +55,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.time.LocalDate
-import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 /**
  * Makes the HDR sets and panoramas Shutterkeep found (`docs/STORAGE.md` › HDR sets and
@@ -59,10 +68,24 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     override suspend fun getForegroundInfo(): ForegroundInfo =
         ForegroundInfo(NOTIFICATION, CloudLibrary.notification(applicationContext, "Merging photos", 0, 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result {
+        val soon = !inputData.getBoolean(CHARGING, false)
+        if (soon) going = true
+        try {
+            // the run waiting for the charger and the usual one never make the same set twice
+            return runs.withLock { work() }
+        } finally {
+            if (soon) going = false
+        }
+    }
+
+    private suspend fun work(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext
         if (!Shutterkeep.linked(app) || Shutterkeep.state(app).value.readOnly) return@withContext Result.success()
-        if (!LibrarySettings.bulkAllowed(app)) return@withContext Result.success()
+        if (!LibrarySettings.bulkAllowed(app)) {
+            log("nothing made: on mobile data, and \"Use mobile data\" is off")
+            return@withContext Result.success()
+        }
         cleanCache(app)
         val charging = charging(app)
         try {
@@ -73,9 +96,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     if (!sync.writable) return@withLibrary null
                     val b = book(sync)
                     val state = b.state()
+                    if (done == 0) log("${state.sets.size} sets in the library: " + state.sets.values.groupingBy { it.work?.tag ?: "found" }.eachCount().entries.joinToString { "${it.value} ${it.key}" })
                     val steps = state.sets.mapNotNull { (key, found) ->
                         // a merge this phone started and never finished (LightCraft was closed) is started again
-                        val s = if (found.work == MergeWork.MERGING && found.workDevice == b.device && now() - found.workAt > STUCK_MS) found.copy(work = MergeWork.FAILED) else found
+                        val s = when {
+                            found.work == MergeWork.MERGING && found.workDevice == b.device && now() - found.workAt > STUCK_MS -> found.copy(work = MergeWork.FAILED)
+                            triedBeforeCameraJpegs(found) -> found.copy(work = MergeWork.FOUND)
+                            else -> found
+                        }
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
                         val step = s.nextStep(settings, charging)
                         if (step == null && !charging && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
@@ -102,6 +130,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             Result.success()
         } catch (e: CloudException) {
             Log.w(TAG, "merges stopped", e)
+            log("stopped: ${e.message}")
             if (runAttemptCount < 5) Result.retry() else Result.failure()
         } catch (e: IllegalStateException) {
             Log.w(TAG, "merges stopped", e)
@@ -113,6 +142,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     private suspend fun preview(app: Context, key: String, set: MergeSet) {
         val used = set.used
         notify(app, "Looking at ${used.size} photos for ${what(set)}")
+        val began = now()
         val files = try {
             originals(app, key, used)
         } catch (e: CloudException.NotFound) {
@@ -131,15 +161,18 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         png.delete()
         val result = outcome.getOrElse { e ->
             Log.i(TAG, "no preview of $key: $e")
+            log("no preview of ${what(set)} of ${used.size}: ${e.message?.take(200)}")
             write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = plain(e.message), previewOf = used) }
             return
         }
         val (info, jpeg, ids) = result
         val tooNarrow = set.kind == MergeKind.PANORAMA && panoramaTooNarrow(info, ids.size)
         if (jpeg == null || tooNarrow) {
+            log("${what(set)} of ${used.size} photos: ${if (tooNarrow) "they don't overlap into a wider picture" else "no preview came out"}")
             write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = if (tooNarrow) "The photos don't overlap into a wider picture" else "No preview", previewOf = used) }
             return
         }
+        log("preview of ${what(set)} of ${used.size} photos made in ${(now() - began) / 1000} s")
         write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info), error = null) }
     }
 
@@ -215,7 +248,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         return native < 0.7 * 1.4
     }
 
-    private fun note(set: MergeSet, info: JsonObject): String? = runCatching {
+    private fun note(set: MergeSet, info: JsonObject): String? =
+        listOfNotNull(
+            facts(set, info),
+            // High Efficiency NEFs can't be decoded: the full-size JPEGs in them were merged
+            "from the camera's JPEGs".takeIf { (info["cameraJpegs"]?.jsonPrimitive?.longOrNull ?: 0L) > 0 },
+        ).joinToString(" · ").ifEmpty { null }
+
+    private fun facts(set: MergeSet, info: JsonObject): String? = runCatching {
         if (set.kind == MergeKind.PANORAMA) {
             val fov = info["fov"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
             "about ${fov.roundToInt()}° wide"
@@ -246,7 +286,22 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private const val WORK = "shutterkeep-merges"
         private const val WORK_CHARGING = "shutterkeep-merges-charging"
         private const val NOTIFICATION = 5107
+        private const val CHARGING = "charging"
         private const val MAX_PER_RUN = 12
+        /** Photos of a set downloaded at once. */
+        private const val DOWNLOADS = 3
+
+        private val runs = Mutex()
+        /** The usual run (not the one waiting for the charger) is working now. */
+        @Volatile private var going = false
+
+        private fun log(text: String) = AppLog.pictures.note("merges: $text")
+
+        /**
+         * Given up by a version that couldn't merge High Efficiency NEFs: tried once more. Its notes
+         * hold the path of the photo it couldn't read; [plain] leaves only the name since.
+         */
+        internal fun triedBeforeCameraJpegs(s: MergeSet) = s.work == MergeWork.NO_MATCH && s.note?.contains("/originals/") == true
         private const val STUCK_MS = 2 * 60 * 60 * 1000L
         private const val PREVIEW_EDGE = 1024
         private const val PICTURE_EDGE = 4096
@@ -260,7 +315,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         private fun now() = System.currentTimeMillis()
 
-        private fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.take(160)?.ifBlank { null } ?: "The merge didn't work"
+        internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/originals/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"
 
         private fun cacheDir(context: Context) = File(context.cacheDir, "merges")
 
@@ -272,9 +327,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             val names = CloudLibrary.withLibrary(context) { sync ->
                 photos.map { id -> sync.manifest.get(id)?.takeIf { !it.trashed }?.name ?: throw CloudException.NotFound("$id is gone") }
             }
-            return photos.zip(names).mapIndexed { i, (id, name) ->
-                val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
-                File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) CloudLibrary.downloadEntry(context, id, f) }
+            val turns = Semaphore(DOWNLOADS)
+            return coroutineScope {
+                photos.zip(names).mapIndexed { i, (id, name) ->
+                    val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+                    async {
+                        File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) turns.withPermit { CloudLibrary.downloadEntry(context, id, f) } }
+                    }
+                }.awaitAll()
             }
         }
 
@@ -324,19 +384,25 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 .setRequiresCharging(charging)
                 .build()
 
-        /** Look at the library's merge records soon (after a refresh, or when Shutterkeep asks). */
+        /**
+         * Look at the library's merge records soon (after a refresh, when Shutterkeep asks, or when
+         * "Use mobile data" changes). A run that hasn't begun is replaced, never queued behind: one
+         * made with mobile data off waits for Wi-Fi, and all those after it waited with it.
+         */
         fun schedule(context: Context) {
             if (!Shutterkeep.linked(context)) return
             val request = OneTimeWorkRequestBuilder<MergeWorker>()
                 .setConstraints(constraints(context, charging = false))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK, if (going) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE, request)
         }
 
         private fun scheduleCharging(context: Context) {
-            val request = OneTimeWorkRequestBuilder<MergeWorker>().setConstraints(constraints(context, charging = true)).build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK_CHARGING, ExistingWorkPolicy.KEEP, request)
+            val request = OneTimeWorkRequestBuilder<MergeWorker>().setConstraints(constraints(context, charging = true))
+                .setInputData(workDataOf(CHARGING to true)).build()
+            // (replaced for the same reason)
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_CHARGING, ExistingWorkPolicy.REPLACE, request)
         }
 
         fun cancel(context: Context) {

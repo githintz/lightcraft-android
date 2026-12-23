@@ -166,15 +166,29 @@ pub fn load_frame(bytes: &[u8], max_edge: Option<usize>, orient: bool) -> Result
 pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colour: &RawColour) -> Result<Frame> {
     let metadata = lightcraft_meta::extract(bytes);
     let exposure = exif_exposure(&metadata);
-    if lightcraft_raw::probe(bytes).is_some() {
-        let raw = lightcraft_raw::decode(bytes).map_err(|e| MergeError::Decode(e.to_string()))?;
-        return raw_frame(raw, bytes, metadata, exposure, max_edge, orient, colour);
-    }
     let opts = match max_edge {
         Some(m) => lightcraft_codecs::DecodeOptions::fit(m as u32, m as u32),
         None => lightcraft_codecs::DecodeOptions::default(),
     };
-    let d = lightcraft_codecs::decode(bytes, opts).map_err(|e| MergeError::Decode(e.to_string()))?;
+    let mut raw_orientation = None;
+    let d = if lightcraft_raw::probe(bytes).is_some() {
+        match lightcraft_raw::decode(bytes) {
+            Ok(raw) => return raw_frame(raw, bytes, metadata, exposure, max_edge, orient, colour),
+            // a raw nobody can decode (Nikon's High Efficiency NEF): the camera's own JPEG in it, with the raw's
+            // exposure and orientation, as a photo shot in JPEG would merge
+            Err(e @ lightcraft_raw::RawError::Unsupported(_)) => {
+                raw_orientation = metadata.orientation;
+                camera_jpeg(bytes, opts).ok_or_else(|| MergeError::Decode(e.to_string()))?
+            }
+            Err(e) => return Err(MergeError::Decode(e.to_string())),
+        }
+    } else {
+        lightcraft_codecs::decode(bytes, opts).map_err(|e| MergeError::Decode(e.to_string()))?
+    };
+    let orientation = match raw_orientation {
+        Some(o) if d.orientation <= 1 => o,
+        _ => Orientation::from_exif(d.orientation),
+    };
     let mut image = d.image;
     if let Some(m) = max_edge
         && image.width.max(image.height) > m
@@ -188,7 +202,7 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
         exposure,
         raw: false,
         color: FrameColor::Linear { to_xyz_d50: d.space.to_xyz_d50 },
-        orientation: Orientation::from_exif(d.orientation),
+        orientation,
         metadata,
         baseline_exposure: 0.0,
         lens: Vec::new(),
@@ -198,6 +212,25 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
         f.orient();
     }
     Ok(f)
+}
+
+/// The shortest long edge a raw's embedded JPEG may have to be merged in the raw's place: a thumbnail isn't the photo.
+const MIN_CAMERA_JPEG: u32 = 1600;
+
+/// The largest JPEG the camera put in a raw file, decoded in the colour space the raw names for it.
+fn camera_jpeg(bytes: &[u8], opts: lightcraft_codecs::DecodeOptions) -> Option<lightcraft_codecs::Decoded> {
+    let jpeg = lightcraft_raw::embedded_preview(bytes)?;
+    let d = match lightcraft_raw::embedded_preview_color_space(bytes).filter(|_| jpeg.starts_with(&[0xff, 0xd8])) {
+        Some(space) => {
+            let space = match space {
+                lightcraft_raw::PreviewColorSpace::Srgb => lightcraft_codecs::NamedSpace::Srgb,
+                lightcraft_raw::PreviewColorSpace::AdobeRgb => lightcraft_codecs::NamedSpace::AdobeRgb,
+            };
+            lightcraft_codecs::decode_jpeg_with_fallback(&jpeg, opts, space).ok()?
+        }
+        None => lightcraft_codecs::decode(&jpeg, opts).ok()?,
+    };
+    (d.source_width.max(d.source_height) >= MIN_CAMERA_JPEG).then_some(d)
 }
 
 /// A decoded raw (from `bytes`, which `colour` may read) as a frame: developed to camera RGB, with its colour tags,

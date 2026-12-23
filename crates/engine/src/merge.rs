@@ -106,7 +106,14 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl MergeJob {
-    fn load(&self, orient: bool, progress: &ProgressFn, span: (f32, f32)) -> std::result::Result<Vec<Frame>, String> {
+    /// `camera_jpegs` counts the raws merged from the JPEG inside them, because they can't be decoded.
+    fn load(
+        &self,
+        orient: bool,
+        progress: &ProgressFn,
+        span: (f32, f32),
+        camera_jpegs: &std::sync::atomic::AtomicUsize,
+    ) -> std::result::Result<Vec<Frame>, String> {
         use rayon::prelude::*;
         let done = std::sync::atomic::AtomicUsize::new(0);
         let n = self.sources.len();
@@ -115,6 +122,9 @@ impl MergeJob {
             // a raw without colour matrices of its own starts from the colour it has when opened alone (#965)
             let f = lightcraft_merge::load_frame_with(&bytes, self.preview, orient, &crate::camera_preview::starting_colour_tags)
                 .map_err(|e| format!("{path}: {e}"));
+            if f.as_ref().is_ok_and(|f| !f.raw) && lightcraft_raw::probe(&bytes).is_some() {
+                camera_jpegs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             progress(span.0 + (span.1 - span.0) * k as f32 / n as f32, "Reading photos");
             f
@@ -135,9 +145,10 @@ impl MergeJob {
         let sub = |a: f32, b: f32| move |f: f32, s: &str| progress(a + (b - a) * f, s);
         // the reference frame's lens corrections (HDR); panoramas carry none
         let mut lens = Vec::new();
+        let camera_jpegs = std::sync::atomic::AtomicUsize::new(0);
         let (image, color, orientation, metadata, baseline, samples, crop, mut info, ghost) = match &self.kind {
             MergeKind::Hdr { hdr } => {
-                let frames = self.load(false, progress, (0.0, 0.3))?;
+                let frames = self.load(false, progress, (0.0, 0.3), &camera_jpegs)?;
                 let p = sub(0.3, 0.9);
                 let mut r = lightcraft_merge::merge_hdr(frames, hdr, &p).map_err(err)?;
                 lens = std::mem::take(&mut r.lens);
@@ -150,7 +161,7 @@ impl MergeJob {
                 (r.radiance, r.color, r.orientation, r.metadata, r.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, ghost)
             }
             MergeKind::Panorama { pano } => {
-                let frames = self.load(true, progress, (0.0, 0.25))?;
+                let frames = self.load(true, progress, (0.0, 0.25), &camera_jpegs)?;
                 let p = sub(0.25, 0.9);
                 let fit = fit_in_memory(pano, pixels(&frames), crate::memory::total_ram());
                 let r = lightcraft_merge::stitch(frames, &fit, &p).map_err(err)?;
@@ -168,7 +179,7 @@ impl MergeJob {
                 )
             }
             MergeKind::HdrPanorama { hdr, pano, bracket } => {
-                let frames = self.load(false, progress, (0.0, 0.2))?;
+                let frames = self.load(false, progress, (0.0, 0.2), &camera_jpegs)?;
                 let b =
                     if *bracket >= 2 { *bracket } else { detect_bracket(&frames).ok_or("could not detect the bracket size from EXIF; set it")? };
                 if !frames.len().is_multiple_of(b) || frames.len() / b < 2 {
@@ -227,6 +238,7 @@ impl MergeJob {
         let dng = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
         info["width"] = json!(image.width);
         info["height"] = json!(image.height);
+        info["cameraJpegs"] = json!(camera_jpegs.into_inner());
         let preview = match self.preview {
             Some(edge) => Some(render_preview(&dng, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?),
             None => None,

@@ -5,6 +5,7 @@ import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.LibrarySettings
 import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
+import ai.storyteller.lightcraft.shutterkeep.MergeWorker
 import ai.storyteller.lightcraft.shutterkeep.LinkDialog
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
@@ -486,6 +487,8 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                     ) {
                         LibrarySettings.set(context, settings.copy(mobileData = it))
                         LibraryWorker.schedule(context)
+                        // sets waiting for Wi-Fi to be merged go now (or wait for it from now on)
+                        MergeWorker.schedule(context)
                         if (it) onRefresh()
                     }
                     PageSwitch(

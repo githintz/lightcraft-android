@@ -474,6 +474,8 @@ object CloudLibrary {
             if (!force && last != null && !CloudPlanner.needsPlan(sync.manifest.changedSince(last.second))) {
                 takeEdits(app, engine!!, sync, busy, onChange)
                 refreshAlbums(app, sync, engine, busy, onChange)
+                // (sets found since aren't photos: they don't bring the list up again)
+                if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
                 return@withContext
             }
             step(app, "Listing the library's photos", 0, 0)
@@ -488,6 +490,7 @@ object CloudLibrary {
                 // photos new to LightCraft, and ones it has listed but without a picture yet
                 val wanted = items.filter { item -> known[item.id].let { it == null || (!it.removed && !it.local) } && !previewFile(app, item.id).isFile }
                 if (wanted.isNotEmpty()) pictures(app, sync, thumbs, wanted) {}
+                if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
                 return@withContext
             }
             if (tidyLeftovers(app, engine, libraryDir, items)) onChange()

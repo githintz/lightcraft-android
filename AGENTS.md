@@ -178,6 +178,23 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Merge jobs no longer stuck behind Wi-Fi; High Efficiency NEFs merged (Claude, CI dev-55)
+- What and why: the owner's album had 9 sets found and no preview. (1) `MergeWorker.schedule` appended to the
+  unique work: a job made with "Use mobile data" off waited for Wi-Fi and every later one waited behind it, even
+  with the switch on since. A job that hasn't begun is now replaced; the switch schedules one; the charging job
+  likewise. (2) A refresh that found no new photos (and the background refresh) returned before looking at merge
+  records. (3) `load_frame_with` failed on Nikon High Efficiency NEFs (JPEG XS, can't be decoded; reproduced with
+  Z 8 samples), so their sets were written NO_MATCH: a raw that is `Unsupported` is now merged from the camera's
+  largest JPEG in it (at least 1600 px), with the raw's exposure and orientation; the merge's info has
+  `cameraJpegs`, the set's note "from the camera's JPEGs". Sets given up before are tried once more
+  (`triedBeforeCameraJpegs`: old notes hold the file's path, new ones only its name). (4) A set's photos are
+  downloaded 3 at a time; runs never overlap (`runs`); "merges:" lines in the shared log.
+- Files: `shutterkeep/MergeWorker.kt`, `CloudLibrary.kt`, `ui/DrawerPages.kt`, `crates/merge/src/frame.rs`,
+  `crates/engine/src/merge.rs`; tests `MergeWorkerTest.kt` (2), `crates/merge/tests/it/camera_jpeg.rs` (2).
+- Tests run / results: lightcraft-merge and app unit tests pass; an HDR of a real Z 8 High Efficiency photo at
+  three simulated exposures merges with the right exposures (-2, 0, +2 EV).
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zz; a full-size merge's memory on the phone.
+
 ### 2026-12-23 — Shared library: camera JPEGs' larger previews; storage rules kept (Claude, no build)
 - What and why: copy of the shared library at 08977b9 (Shutterkeep dev-118). `MediaInspector` finds the 640 and
   1920 px previews Nikon and DJI JPEGs keep after the photo (MPF). `DriveSync.editPlacementRules` reads the
