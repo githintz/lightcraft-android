@@ -178,6 +178,13 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Shared library: OpenDrive's own thumbnails (Claude, no build)
+- What and why: copied from Shutterkeep (d01b2de): `OpenDriveThumbs`, `Provider.readyPicture` and
+  `Fleet.readyPicture` get the thumbnail OpenDrive makes of a file. Not used by this app yet.
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: shared-library and app unit tests pass.
+- Not yet checked: nothing new to check by hand.
+
 ### 2026-12-23 — Shared library: less of a JPEG read for its grid picture (Claude, no build)
 - What and why: copied from Shutterkeep (fd671c6): `PieceReader` asks for 128 KB of a JPEG first, not 320, and
   for only the preview's own bytes; `MediaInfo.hasThumbnail`. No app change.

@@ -86,6 +86,13 @@ interface Provider {
      * move the files one by one ([movePlain]).
      */
     fun movePlainFolder(from: List<String>, to: List<String>): Boolean = false
+
+    /**
+     * The thumbnail the service itself keeps of the plain file [remote] (OpenDrive: up to 256 px),
+     * JPEG or WebP; null when it has none. [CloudException.Unsupported] when the service makes them
+     * but refuses to give them to this account.
+     */
+    fun readyPicture(remote: RemoteRef): ByteArray? = null
 }
 
 /**

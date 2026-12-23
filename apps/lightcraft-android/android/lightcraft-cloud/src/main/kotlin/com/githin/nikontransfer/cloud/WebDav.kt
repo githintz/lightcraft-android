@@ -60,6 +60,8 @@ class WebDavProvider(
     private val label: String,
     private val http: Http = OkHttpTransport(),
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    /** OpenDrive's API address, for tests: by itself it's used for OpenDrive's own WebDAV address only. */
+    thumbsApi: String? = null,
 ) : Provider {
     private val base: URI
     private val basePath: String
@@ -99,6 +101,15 @@ class WebDavProvider(
     private fun pathOf(key: String): String = if (key.startsWith("/")) plainPath(key) else ObjectName.parse(key).value
 
     override val plainFiles: Boolean get() = true
+
+    private val thumbs: OpenDriveThumbs? =
+        (thumbsApi ?: OpenDriveThumbs.API.takeIf { base.scheme == "https" && base.host.equals(OpenDriveThumbs.DAV_HOST, ignoreCase = true) && plainBase == "/" })
+            ?.takeIf { config.user.isNotEmpty() }?.let { OpenDriveThumbs(config.user, config.password, http, sleep, it) }
+
+    override fun readyPicture(remote: RemoteRef): ByteArray? {
+        if (!remote.key.startsWith("/")) return null
+        return thumbs?.picture(PlainPath.check(remote.key.removePrefix("/").split('/')))
+    }
 
     /** The app folder's name, which a plain folder listing never enters. */
     private val appFolder: String = decode(basePath.trimEnd('/').substringAfterLast('/')) ?: ""

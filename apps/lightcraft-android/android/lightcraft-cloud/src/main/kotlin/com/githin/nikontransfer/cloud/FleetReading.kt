@@ -35,6 +35,15 @@ fun Fleet.reader(entry: Entry, prefer: List<String> = emptyList(), pieces: Boole
     throw last
 }
 
+/** A thumbnail of [entry] made by a service that holds a plain copy of it ([Provider.readyPicture]); null when none has one. */
+fun Fleet.readyPicture(entry: Entry): ByteArray? {
+    for ((accountId, key) in readOrder(entry)) {
+        if (!PlainKey.isPlain(key)) continue
+        account(accountId)?.provider?.readyPicture(PlainKey.remote(key))?.let { return it }
+    }
+    return null
+}
+
 /**
  * Write [entry]'s content to [dest] (through a temporary file next to it), checked against its
  * content id; a copy that fails part-way or doesn't match is dropped for the next account's.

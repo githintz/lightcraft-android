@@ -161,4 +161,9 @@ class MeteredProvider(
         meter.check(account, label, length.toLong())
         return inner.getRange(remote, offset, length, maxLen).also { meter.add(account, it.size.toLong()) }
     }
+
+    override fun readyPicture(remote: RemoteRef): ByteArray? {
+        meter.check(account, label, 0)
+        return inner.readyPicture(remote)?.also { meter.add(account, it.size.toLong()) }
+    }
 }
