@@ -1,14 +1,18 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.MergeDecision
 import com.githin.nikontransfer.cloud.MergeKind
 import com.githin.nikontransfer.cloud.MergeSet
+import com.githin.nikontransfer.cloud.MergeStep
 import com.githin.nikontransfer.cloud.MergeWork
+import com.githin.nikontransfer.cloud.nextStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MergeWorkerTest {
+    @get:org.junit.Rule val tmp = org.junit.rules.TemporaryFolder()
     private val path = "/data/user/0/io.github.artcraftandroid.lightcraft/cache/merges/s0011223344556677/originals/00-DSC_4410.NEF"
 
     private fun set(work: MergeWork, note: String?) = MergeSet(MergeKind.HDR, "album", listOf("a", "b", "c"), work = work, workAt = 1, note = note)
@@ -30,5 +34,44 @@ class MergeWorkerTest {
         assertFalse(MergeWorker.triedBeforeCameraJpegs(set(MergeWork.NO_MATCH, null)))
         assertFalse(MergeWorker.triedBeforeCameraJpegs(set(MergeWork.PREVIEWED, path)))
         assertEquals("The merge didn't work", MergeWorker.plain(null))
+    }
+
+    @Test
+    fun `a merge cut off when LightCraft was closed is made again, one on another device isn't`() {
+        val begun = set(MergeWork.MERGING, null).copy(workDevice = "me", decision = MergeDecision.MERGE, decisionAt = 1, workAt = 5)
+        assertTrue(MergeWorker.cutOff(begun, "me"))
+        assertFalse(MergeWorker.cutOff(begun, "other"))
+        assertFalse(MergeWorker.cutOff(begun.copy(work = MergeWork.DONE), "me"))
+        // as the worker takes it: next in turn, without another "Merge" from the user
+        assertEquals(MergeStep.MERGE, begun.copy(work = MergeWork.PREVIEWED).nextStep(null, charging = true))
+        assertEquals(null, begun.copy(work = MergeWork.PREVIEWED).nextStep(null, charging = false))
+    }
+
+    @Test
+    fun `only merges LightCraft was closed during are counted`() {
+        val dir = tmp.newFolder("set")
+        Tries(dir).apply { begin(); ended() }
+        assertEquals(0, Tries(dir).count)
+        Tries(dir).begin()
+        assertEquals(1, Tries(dir).count)
+        Tries(dir).begin()
+        assertEquals(2, Tries(dir).count)
+        Tries(dir).clear()
+        assertEquals(0, Tries(dir).count)
+    }
+
+    @Test
+    fun `a merged file is kept until it's saved, for the same photos only`() {
+        val dir = tmp.newFolder("set2")
+        val dng = java.io.File(dir, "00-_DSC0690-HDR.dng").apply { writeText("dng") }
+        val made = Made.keep(dir, listOf("a", "b"), null, dng, byteArrayOf(1, 2), "−2 to +2 EV", 2300)
+        assertEquals("_DSC0690-HDR.dng", made.dng.name)
+        assertEquals("_DSC0690-HDR.jpg", made.jpeg.name)
+        val again = Made.read(dir, listOf("a", "b"), null)!!
+        assertEquals("dng", again.dng.readText())
+        assertEquals("−2 to +2 EV", again.note)
+        assertEquals(2300L, again.memory)
+        assertEquals(null, Made.read(dir, listOf("a"), null))
+        assertEquals(null, Made.read(dir, listOf("a", "b"), "flat"))
     }
 }

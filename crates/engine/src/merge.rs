@@ -71,6 +71,8 @@ pub struct MergeFinish {
     pub stack: bool,
     /// Preview only: tint deghosted areas red.
     pub show_overlay: bool,
+    /// The full merge from the photos at this long edge at most, for a device without the memory for all their pixels.
+    pub max_edge: Option<usize>,
 }
 
 /// Reads a source photo's bytes (by catalog path).
@@ -113,14 +115,18 @@ impl MergeJob {
         progress: &ProgressFn,
         span: (f32, f32),
         camera_jpegs: &std::sync::atomic::AtomicUsize,
+        smaller: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<Vec<Frame>, String> {
         use rayon::prelude::*;
         let done = std::sync::atomic::AtomicUsize::new(0);
         let n = self.sources.len();
+        // on a phone: smaller photos when the full ones don't fit in its memory together
+        let held = std::sync::atomic::AtomicUsize::new(self.preview.or(self.finish.max_edge).unwrap_or(0));
         let one = |(_, path): &(PhotoId, String)| {
+            let edge = Some(held.load(std::sync::atomic::Ordering::Relaxed)).filter(|e| *e > 0);
             let bytes = (self.read)(path)?;
             // a raw without colour matrices of its own starts from the colour it has when opened alone (#965)
-            let f = lightcraft_merge::load_frame_with(&bytes, self.preview, orient, &crate::camera_preview::starting_colour_tags)
+            let f = lightcraft_merge::load_frame_with(&bytes, edge, orient, &crate::camera_preview::starting_colour_tags)
                 .map_err(|e| format!("{path}: {e}"));
             if f.as_ref().is_ok_and(|f| !f.raw) && lightcraft_raw::probe(&bytes).is_some() {
                 camera_jpegs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -131,7 +137,25 @@ impl MergeJob {
         };
         // Full-size photos are decoded one at a time (the demosaic is parallel inside): decoding several 60 MP raws at
         // once multiplied the decoders' scratch memory, and a 7-frame bracket ran out of memory.
-        if self.preview.is_some() { self.sources.par_iter().map(one).collect() } else { self.sources.iter().map(one).collect() }
+        if self.preview.is_some() {
+            return self.sources.par_iter().map(one).collect();
+        }
+        let mut frames: Vec<Frame> = Vec::with_capacity(n);
+        for (i, source) in self.sources.iter().enumerate() {
+            let f = one(source)?;
+            if i == 0
+                && let Some(room) = crate::memory::room_now()
+                && let Some(edge) = edge_in_memory(n, f.width(), f.height(), room as f64)
+            {
+                held.store(edge, std::sync::atomic::Ordering::Relaxed);
+                smaller.store(true, std::sync::atomic::Ordering::Relaxed);
+                drop(f);
+                frames.push(one(source)?);
+            } else {
+                frames.push(f);
+            }
+        }
+        Ok(frames)
     }
 
     /// Run the merge. `progress(fraction, stage)` returns false to cancel.
@@ -146,9 +170,11 @@ impl MergeJob {
         // the reference frame's lens corrections (HDR); panoramas carry none
         let mut lens = Vec::new();
         let camera_jpegs = std::sync::atomic::AtomicUsize::new(0);
+        // read at less than their size, for the memory of the device
+        let smaller = std::sync::atomic::AtomicBool::new(self.preview.is_none() && self.finish.max_edge.is_some());
         let (image, color, orientation, metadata, baseline, samples, crop, mut info, ghost) = match &self.kind {
             MergeKind::Hdr { hdr } => {
-                let frames = self.load(false, progress, (0.0, 0.3), &camera_jpegs)?;
+                let frames = self.load(false, progress, (0.0, 0.3), &camera_jpegs, &smaller)?;
                 let p = sub(0.3, 0.9);
                 let mut r = lightcraft_merge::merge_hdr(frames, hdr, &p).map_err(err)?;
                 lens = std::mem::take(&mut r.lens);
@@ -161,7 +187,7 @@ impl MergeJob {
                 (r.radiance, r.color, r.orientation, r.metadata, r.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, ghost)
             }
             MergeKind::Panorama { pano } => {
-                let frames = self.load(true, progress, (0.0, 0.25), &camera_jpegs)?;
+                let frames = self.load(true, progress, (0.0, 0.25), &camera_jpegs, &smaller)?;
                 let p = sub(0.25, 0.9);
                 let fit = fit_in_memory(pano, pixels(&frames), crate::memory::total_ram());
                 let r = lightcraft_merge::stitch(frames, &fit, &p).map_err(err)?;
@@ -179,7 +205,7 @@ impl MergeJob {
                 )
             }
             MergeKind::HdrPanorama { hdr, pano, bracket } => {
-                let frames = self.load(false, progress, (0.0, 0.2), &camera_jpegs)?;
+                let frames = self.load(false, progress, (0.0, 0.2), &camera_jpegs, &smaller)?;
                 let b =
                     if *bracket >= 2 { *bracket } else { detect_bracket(&frames).ok_or("could not detect the bracket size from EXIF; set it")? };
                 if !frames.len().is_multiple_of(b) || frames.len() / b < 2 {
@@ -238,6 +264,8 @@ impl MergeJob {
         let dng = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
         info["width"] = json!(image.width);
         info["height"] = json!(image.height);
+        info["maxMemoryMb"] = json!(crate::memory::peak_mb());
+        info["smaller"] = json!(smaller.into_inner());
         info["cameraJpegs"] = json!(camera_jpegs.into_inner());
         let preview = match self.preview {
             Some(edge) => Some(render_preview(&dng, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?),
@@ -289,6 +317,29 @@ fn merge_memory(ram: Option<usize>) -> f64 {
     // a computer whose memory we can't read (Windows) is taken to have 8 GB
     let ram = ram.unwrap_or(8 << 30) as f64;
     (ram * 0.75 - crate::memory::budget() as f64).max(0.0)
+}
+
+/// Memory a merge needs beside its photos' pixels (bytes): the files, the features, the app's own use.
+const MERGE_EXTRA_BYTES: f64 = 300e6;
+/// Reading a photo at a smaller size takes this much for each of its own pixels while it is made smaller (bytes).
+const SHRINK_BYTES: f64 = 28.0;
+/// A merge on a phone never goes below this part of the photos' long edge.
+const MIN_SCALE: f64 = 1.0 / 3.0;
+
+/// The long edge to read `n` photos of `w` × `h` at so that merging them stays within `room` bytes; `None` when they
+/// fit as they are. A merge holds every photo and one more picture of their size (a photo being moved into place, then
+/// the result), 12 bytes a pixel each: three 45 MP photos measured 2.3 GB, `(3 + 1) × 12 × 45.4e6` + the rest.
+pub(crate) fn edge_in_memory(n: usize, w: usize, h: usize, room: f64) -> Option<usize> {
+    let px = (w * h) as f64;
+    let photos = n as f64;
+    let room = room - MERGE_EXTRA_BYTES;
+    if (photos + 1.0) * 12.0 * px <= room {
+        return None;
+    }
+    let merging = room / ((photos + 1.0) * 12.0 * px);
+    let reading = (room - SHRINK_BYTES * px) / ((photos - 1.0).max(1.0) * 12.0 * px);
+    let scale = merging.min(reading).max(0.0).sqrt().clamp(MIN_SCALE, 1.0);
+    Some((w.max(h) as f64 * scale) as usize)
 }
 
 /// `pano` with its size held to what fits in memory beside its photos (`frame_px` pixels, 12
@@ -411,6 +462,7 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
         auto_settings: p.get("autoSettings").and_then(Value::as_bool).unwrap_or(true),
         stack: p.get("stack").and_then(Value::as_bool).unwrap_or(false),
         show_overlay: p.get("showOverlay").and_then(Value::as_bool).unwrap_or(false),
+        max_edge: p.get("maxEdge").and_then(Value::as_u64).filter(|v| *v >= 1024).map(|v| v as usize),
     };
     Ok((kind, finish))
 }

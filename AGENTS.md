@@ -178,6 +178,25 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — Full-size merges cut off are made again, with less memory (Claude, CI dev-58)
+- What and why: on the owner's phone a merge stayed "Merging full size" with nothing running. A merge begun and never
+  finished was to be retried after 2 h by treating it as FAILED, but `nextStep` leaves a FAILED set alone until the
+  user answers again, so it never was. Now `MergeWorker.cutOff`: at the next run (only one runs at a time) it is made
+  again. Stopped by Android (charger or connection gone): the set goes back to waiting. A lost connection no longer
+  makes a set FAILED. `Made`: a finished merge is kept in the cache until saved. `Tries`: merges during which the app
+  was closed; after two, photos at 5000 px (engine parameter `maxEdge`); after three, FAILED with a reason.
+- Memory: `merge_hdr` works out saturation a row at a time and frees the photos before the overlay and the DNG: three
+  45 MP photos 3.0 → 2.3 GB at most (the weights are unchanged). On Android photos that don't fit in 3/4 of the free memory
+  together are read smaller (`memory::room_now`, `edge_in_memory`; `LIGHTCRAFT_MERGE_MB` tries it on a computer). The
+  merge's info has `smaller` and `maxMemoryMb`. `examples/merge_bench.rs` measures it.
+- File names: `_DSC0690-HDR.dng`, not `00-_DSC0690-HDR.dng` (the cache numbers its files).
+- Log: "merges: full size: …" lines (began, downloaded, merged, saved, stopped, failed), and at start how the app last
+  ended (`ApplicationExitInfo`).
+- Files: `shutterkeep/MergeWorker.kt`, `engine/AppLog.kt`, `crates/merge/src/hdr.rs`, `crates/engine/src/merge.rs`,
+  `memory.rs`, `examples/merge_bench.rs`; tests `MergeWorkerTest.kt` (+3), `crates/engine/src/tests/merge.rs` (+2).
+- Tests run / results: lightcraft-merge, the engine's merge tests and the app's unit tests pass.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zzf; whether memory was why the app was closed.
+
 ### 2026-12-23 — Edits saved as files for Shutterkeep's client albums (Claude, CI dev-57)
 - What and why: Shutterkeep hands photos to clients as copies; an edit kept only as settings has no file to
   copy. New `shutterkeep/ClientEditsWorker.kt`: reads the client album records (`lcclient.*`, shared library

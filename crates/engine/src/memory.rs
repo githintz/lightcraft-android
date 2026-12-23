@@ -58,6 +58,27 @@ pub(crate) fn total_ram() -> Option<usize> {
     }
 }
 
+/// Memory a big job may use now on a phone (bytes), where Android closes an app that takes too much: a good part of
+/// what the system says is available. `None` elsewhere (a computer pages instead). `LIGHTCRAFT_MERGE_MB` sets it.
+pub(crate) fn room_now() -> Option<usize> {
+    if let Some(mb) = std::env::var("LIGHTCRAFT_MERGE_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return Some(mb << 20);
+    }
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb: usize = s.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb.saturating_mul(1024) / 4 * 3)
+}
+
+/// The most memory this process has held so far (MB, Linux and Android).
+pub(crate) fn peak_mb() -> Option<usize> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: usize = s.lines().find(|l| l.starts_with("VmHWM:"))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb / 1024)
+}
+
 static BUDGET: AtomicUsize = AtomicUsize::new(0);
 
 /// The current budget (bytes).

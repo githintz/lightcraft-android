@@ -227,6 +227,27 @@ fn panorama_size_is_held_to_memory() {
     assert_eq!(fit_in_memory(&full, 1e6, None), fit_in_memory(&full, 1e6, gb(8)), "memory unknown: taken as 8 GB");
 }
 
+/// On a phone, a long bracket is merged from smaller photos instead of the app being closed for its memory.
+#[test]
+fn photos_are_held_to_a_phones_memory() {
+    use crate::merge::edge_in_memory;
+    let (w, h) = (8256, 5504); // Nikon Z 8
+    assert_eq!(edge_in_memory(3, w, h, 4e9), None, "3 shots fit in 4 GB as they are");
+    let five = edge_in_memory(5, w, h, 3e9).unwrap();
+    let nine = edge_in_memory(9, w, h, 3e9).unwrap();
+    assert!(nine < five && five < w, "{nine} {five}");
+    assert!(10.0 * 12.0 * (nine * nine * h / w) as f64 <= 3e9, "{nine}");
+    assert_eq!(edge_in_memory(9, w, h, 1e9), Some(w / 3), "never below a third of the size");
+}
+
+#[test]
+fn a_merge_can_be_asked_for_smaller() {
+    let (_, f) = crate::merge::parse("merge.hdr", &json!({"maxEdge": 5000})).unwrap();
+    assert_eq!(f.max_edge, Some(5000));
+    let (_, f) = crate::merge::parse("merge.hdr", &json!({})).unwrap();
+    assert_eq!(f.max_edge, None);
+}
+
 /// A photo named twice is merged once (issue #1947): `[a, a, a]` is one photo, too few to merge, and `[a, b, a, b]`
 /// merges two frames rather than holding four in memory.
 #[test]

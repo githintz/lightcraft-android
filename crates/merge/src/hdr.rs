@@ -227,13 +227,16 @@ pub fn merge_hdr(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progress)
 
     let darkest = order[0];
     let clips: Vec<f32> = frames.iter().map(|f| f.clip).collect();
-    // how close each pixel of each frame is to saturation: its brightest channel within 1 px (see `saturation`)
-    let sat: Vec<Vec<f32>> = frames.par_iter().map(|f| saturation(&f.image)).collect();
     let mut out = Rgb32f::new(w, h);
     let fr = &frames;
     let vd = &valid;
     let gs = ghost_small.as_ref();
-    out.data.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    out.data.par_chunks_mut(w.max(1)).enumerate().for_each_init(|| vec![Vec::new(); n], |sat, (y, row)| {
+        // how close each pixel of each frame is to saturation: its brightest channel within 1 px. A row at a time: whole
+        // planes of it took 180 MB a photo at 45 MP
+        for (s, f) in sat.iter_mut().zip(fr) {
+            saturation_row(&f.image, y, s);
+        }
         for x in 0..w {
             let i_px = y * w + x;
             let mut acc = [0f64; 3];
@@ -246,7 +249,7 @@ pub fn merge_hdr(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progress)
                     continue;
                 }
                 let v = fr[i].image.data[i_px];
-                let m = sat[i][i_px];
+                let m = sat[i][x];
                 let mut wt = k[i] * (1.0 - smoothstep(0.80 * clips[i], 0.96 * clips[i], m));
                 if i == darkest {
                     wt += 1e-6;
@@ -279,6 +282,11 @@ pub fn merge_hdr(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progress)
             }
         }
     });
+    // the photos' pixels are done with: their memory goes before the overlay and the DNG need theirs
+    for f in &mut frames {
+        f.image = Rgb32f::new(0, 0);
+    }
+    drop(valid);
     check(progress, 0.92, "Merging")?;
 
     let ghost = match &ghost_small {
@@ -506,28 +514,21 @@ fn dilate(p: &Plane, r: usize) -> Plane {
     out
 }
 
-/// A frame's saturation per pixel: the brightest channel within 1 px (3 × 3). A demosaiced pixel next to clipped
+/// A frame's saturation along row `y`: the brightest channel within 1 px (3 × 3). A demosaiced pixel next to clipped
 /// photosites is interpolated from them and reads low in the channel that clipped (green, in camera RGB), so it loses
 /// its weight with them. On real ARW brackets the brightest frame's green was 3–5 % low within 2 px of clipped pixels
 /// (and linear to 1 % elsewhere), and as that frame carries the most weight, bright windows got magenta fringes.
-fn saturation(img: &Rgb32f) -> Vec<f32> {
+fn saturation_row(img: &Rgb32f, y: usize, out: &mut Vec<f32>) {
     let (w, h) = (img.width, img.height);
-    let m: Vec<f32> = img.data.iter().map(|p| maxc(*p)).collect();
-    if w == 0 || h == 0 {
-        return m;
+    out.clear();
+    if w == 0 || y >= h {
+        return;
     }
-    let mut rows = vec![0f32; w * h];
-    rows.par_chunks_mut(w).zip(m.par_chunks(w)).for_each(|(out, src)| {
-        for (x, o) in out.iter_mut().enumerate() {
-            *o = src[x.saturating_sub(1)..=(x + 1).min(w - 1)].iter().copied().fold(0.0, f32::max);
+    let mut column = vec![0f32; w];
+    for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+        for (c, p) in column.iter_mut().zip(&img.data[yy * w..(yy + 1) * w]) {
+            *c = c.max(maxc(*p));
         }
-    });
-    let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
-        for (x, v) in row.iter_mut().enumerate() {
-            *v = (a..=b).map(|yy| rows[yy * w + x]).fold(0.0, f32::max);
-        }
-    });
-    out
+    }
+    out.extend((0..w).map(|x| column[x.saturating_sub(1)..=(x + 1).min(w - 1)].iter().copied().fold(0.0, f32::max)));
 }

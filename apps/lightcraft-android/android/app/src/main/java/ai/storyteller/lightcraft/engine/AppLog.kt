@@ -24,6 +24,33 @@ object AppLog {
     fun start(context: Context) {
         file = File(context.noBackupFilesDir, "logs/pictures.txt")
         pictures.note("---- LightCraft ${version(context)} started, ${network(context)}")
+        runCatching { ends(context) }
+    }
+
+    /** How LightCraft last ended, from Android: closed for its memory, a crash, swiped away… */
+    private fun ends(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        val prefs = context.getSharedPreferences("app-log", Context.MODE_PRIVATE)
+        val seen = prefs.getLong("ends", 0)
+        val all = context.getSystemService(android.app.ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 8)
+        for (e in all.filter { it.timestamp > seen }.sortedBy { it.timestamp }) {
+            val at = java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(e.timestamp))
+            pictures.note("ended $at: ${why(e.reason, e.status)}, holding ${e.rss / 1024} MB${e.description?.let { " ($it)" } ?: ""}")
+        }
+        all.maxOfOrNull { it.timestamp }?.let { prefs.edit().putLong("ends", maxOf(seen, it)).apply() }
+    }
+
+    internal fun why(reason: Int, status: Int): String = when (reason) {
+        android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "Android needed the memory"
+        android.app.ApplicationExitInfo.REASON_CRASH -> "a crash"
+        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "a crash in the engine"
+        android.app.ApplicationExitInfo.REASON_ANR -> "it didn't respond"
+        android.app.ApplicationExitInfo.REASON_SIGNALED -> "killed by signal $status"
+        android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "Android found it used too much"
+        android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "closed by the user or an update"
+        android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "the user was switched off"
+        android.app.ApplicationExitInfo.REASON_FREEZER -> "frozen in the background"
+        else -> "reason $reason, status $status"
     }
 
     /** "mobile data, roaming", say. */
