@@ -197,6 +197,72 @@ class MediaInspectorTest {
         assertEquals(Instant.parse("2025-01-02T03:04:05Z").toEpochMilli(), info.taken)
     }
 
+    /** A camera's JPEG: EXIF with a small thumbnail, an MPF block, the photo, then the larger previews after it. */
+    private fun cameraJpeg(thumb: ByteArray, photo: Int, after: List<Pair<Int, ByteArray>>, little: Boolean): ByteArray {
+        val tiff = Writer(200 + thumb.size, true)
+        tiff.header(0, 8)
+        tiff.ifd(8, listOf(e(0x0112, 3, 1, 6)), next = 120)
+        tiff.ifd(120, listOf(e(0x0201, 4, 1, 200), e(0x0202, 4, 1, thumb.size)))
+        tiff.bytes(200, thumb)
+        fun segment(marker: Int, body: ByteArray) =
+            byteArrayOf(0xFF.toByte(), marker.toByte(), ((body.size + 2) shr 8).toByte(), (body.size + 2).toByte()) + body
+        val start = byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + segment(0xE1, "Exif\u0000\u0000".toByteArray(Charsets.ISO_8859_1) + tiff.b)
+        val base = start.size + 8 // the MPF header: after the marker, its length and "MPF\0"
+        val mpf = Writer(60 + 16 * (after.size + 1), little)
+        val end = base + mpf.b.size + photo
+        mpf.header(0, 8)
+        mpf.ifd(8, listOf(e(0xB001, 4, 1, after.size + 1), e(0xB002, 7, 16 * (after.size + 1), 50)))
+        fun u32(at: Int, v: Int) = mpf.bytes(at, ByteArray(4) { i -> (v ushr (8 * if (little) i else 3 - i)).toByte() })
+        u32(50, 0x030000); u32(54, end)
+        var at = end
+        after.forEachIndexed { i, (type, data) ->
+            u32(66 + 16 * i, type); u32(70 + 16 * i, data.size); u32(74 + 16 * i, at - base)
+            at += data.size
+        }
+        return start + segment(0xE2, "MPF\u0000".toByteArray(Charsets.ISO_8859_1) + mpf.b) + segment(0xDB, ByteArray(photo - 4) { 3 }.take(60).toByteArray()) +
+            ByteArray(photo - 64) { 5 } + after.fold(ByteArray(0)) { a, b -> a + b.second }
+    }
+
+    @Test
+    fun `a camera JPEG's larger previews are found, and its grid picture takes little of the file`() {
+        for (little in listOf(true, false)) {
+            val thumb = jpeg(6_000, 1)
+            val vga = jpeg(60_000, 2)
+            val hd = jpeg(400_000, 3)
+            val gain = jpeg(30_000, 4)
+            val file = cameraJpeg(thumb, 5_000_000, listOf(0 to gain, 0x010002 to hd, 0x010001 to vga), little)
+            val info = MediaInspector.inspect(ByteArraySource(file), "DSC_8370.JPG")
+            assertEquals(listOf(thumb.size, vga.size, hd.size), info.previews.map { it.length })
+            assertEquals(6, info.orientation)
+            assertTrue(info.multi)
+            var read = 0L
+            var requests = 0
+            val counted = object : Provider by FolderProvider(java.nio.file.Files.createTempDirectory("mpf").toFile(), "x") {
+                override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
+                    read += length; requests++
+                    return file.copyOfRange(offset.toInt(), offset.toInt() + length)
+                }
+            }
+            val g = MediaInspector.gridPicture(PieceReader(counted, RemoteRef("/x"), file.size.toLong()), "DSC_8370.JPG")
+            assertContentEquals(vga, g.jpeg)
+            assertTrue(read < 600_000 && requests <= 2, "$read bytes in $requests requests")
+        }
+    }
+
+    @Test
+    fun `an MPF block that points outside the file or lists nothing gives only the EXIF thumbnail`() {
+        val thumb = jpeg(6_000, 1)
+        val whole = cameraJpeg(thumb, 100_000, listOf(0x010001 to jpeg(60_000, 2)), true)
+        val cut = whole.copyOf(whole.size - 30_000)
+        assertEquals(listOf(thumb.size), MediaInspector.inspect(ByteArraySource(cut), "x.JPG").previews.map { it.length })
+        val rnd = java.util.Random(7)
+        repeat(3_000) {
+            val bad = whole.copyOf()
+            repeat(6) { bad[rnd.nextInt(6_500)] = rnd.nextInt().toByte() }
+            MediaInspector.gridPicture(ByteArraySource(bad), "x.JPG")
+        }
+    }
+
     private fun box(type: String, vararg parts: ByteArray): ByteArray {
         val body = parts.fold(ByteArray(0)) { a, b -> a + b }
         val size = body.size + 8

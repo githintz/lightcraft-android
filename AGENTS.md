@@ -178,6 +178,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Shared library: camera JPEGs' larger previews; storage rules kept (Claude, no build)
+- What and why: copy of the shared library at 08977b9 (Shutterkeep dev-118). `MediaInspector` finds the 640 and
+  1920 px previews Nikon and DJI JPEGs keep after the photo (MPF). `DriveSync.editPlacementRules` reads the
+  library's storage rules before changing one (manager only: not used here). No change in this app's own code.
+- Files: `lightcraft-cloud/`.
+- Tests run / results: the shared library's and this app's unit tests pass.
+- Not yet checked: nothing here.
+
 ### 2026-12-22 — Shared library: which photos get a packed grid picture (Claude, no build)
 - What and why: copy of the shared library at c9d0852 (Shutterkeep dev-117): `ThumbPacks.worthPacking` and
   `ThumbPacks.around` as a function of its own (`Reader.around` uses it). Nothing changes in this app.

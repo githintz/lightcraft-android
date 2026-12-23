@@ -112,6 +112,26 @@ class Fleet(
     }
 
     /**
+     * Folders the library reads in place without [PlacementRules.sources] naming them (the rules
+     * were written over): found from the files taken in there ([DriveSync.adoptPlain] gives each
+     * an id made from its account and place, so a backup copy elsewhere isn't mistaken for one).
+     * One per top folder and account: the deepest folder that holds all of its files.
+     */
+    fun lostSources(): List<PlainSource> {
+        val tops = LinkedHashMap<Pair<String, String>, List<String>>()
+        val named = rules.sources.map { it.account to "/" + it.path.joinToString("/") + "/" }
+        for (e in manifest.entries()) for ((a, k) in e.replicas) {
+            if (!PlainKey.isPlain(k) || PlainKey.isChecked(k)) continue
+            val ref = PlainKey.remote(k).key
+            if (!ref.startsWith("/") || named.any { (at, path) -> at == a && ref.startsWith(path) }) continue
+            val folder = ref.substring(1).split('/').dropLast(1)
+            if (folder.isEmpty() || e.id != DriveSync.derivedId("plain", a, ref)) continue
+            tops.merge(a to folder.first(), folder) { x, y -> x.zip(y).takeWhile { (p, q) -> p == q }.map { it.first } }
+        }
+        return tops.map { (at, path) -> PlainSource(at.first, path) }
+    }
+
+    /**
      * Whether reading from [account] uses up a daily download allowance: a rule gives one
      * ([AccountRule.dailyDownload]), or its service is known to have one (OpenDrive).
      */

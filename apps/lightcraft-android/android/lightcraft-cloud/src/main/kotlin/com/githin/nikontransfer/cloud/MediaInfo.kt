@@ -17,6 +17,8 @@ data class MediaInfo(
     val taken: Long? = null,
     /** EXIF orientation, 1–8 (1: as stored). */
     val orientation: Int = 1,
+    /** A JPEG looked at for the larger previews cameras keep after the photo ([MediaInspector], MPF) too. */
+    val multi: Boolean = false,
 ) {
     /** The smallest preview of at least [minBytes] (a thumbnail big enough for a grid tile), else the largest. */
     fun thumbnail(minBytes: Int = 24 * 1024): EmbeddedJpeg? = previews.firstOrNull { it.length >= minBytes } ?: previews.lastOrNull()
@@ -27,7 +29,8 @@ data class MediaInfo(
 /**
  * Reads [MediaInfo] from photos and videos without decoding them: TIFF-based RAW files (NEF, DNG,
  * CR2, ARW, ORF, PEF…; their IFDs, sub-IFDs, EXIF and Nikon's maker-note preview), JPEG (its EXIF
- * thumbnail), Fujifilm RAF, and ISO-BMFF files (MOV, MP4, Nikon N-RAW `.NEV`, Canon CR3: Nikon's
+ * thumbnail, and the 640 and 1920 px previews Nikon, DJI and others keep after the photo, listed in
+ * its MPF block: CIPA DC-007), Fujifilm RAF, and ISO-BMFF files (MOV, MP4, Nikon N-RAW `.NEV`, Canon CR3: Nikon's
  * `NCTH`/`NCVW` atoms, Canon's `THMB`/`PRVW`, the movie header's date).
  *
  * The file is hostile input: every offset and length is checked against its size, walks are
@@ -39,6 +42,7 @@ object MediaInspector {
     private const val MAX_IFDS = 64
     private const val MAX_ENTRIES = 1024
     private const val MAX_BOXES = 4096
+    private const val MAX_SEGMENTS = 64
 
     fun inspect(src: ByteSource, name: String): MediaInfo = inspect(src, name, check = true)
 
@@ -167,6 +171,37 @@ object MediaInspector {
             return true
         }
 
+        /**
+         * The large thumbnails an MPF block lists (640 px "VGA", 1920 px "full HD"): their places
+         * count from its header here ([base]), after the block itself ([blockEnd]). Other pictures
+         * it may list (a gain map, a panorama's other shots) aren't this photo's preview.
+         */
+        fun multiPicture(blockEnd: Long): List<EmbeddedJpeg> {
+            val h = read(src, base, 8) ?: return emptyList()
+            little = when {
+                h[0] == 'I'.code.toByte() && h[1] == 'I'.code.toByte() -> true
+                h[0] == 'M'.code.toByte() && h[1] == 'M'.code.toByte() -> false
+                else -> return emptyList()
+            }
+            val at = base + (u32(base + 4) ?: return emptyList())
+            val n = u16(at)?.takeIf { it <= MAX_ENTRIES } ?: return emptyList()
+            for (i in 0 until n) {
+                val e = at + 2 + 12L * i
+                if (u16(e) != 0xB002) continue
+                val count = ((u32(e + 4) ?: return emptyList()) / 16).coerceAtMost(16)
+                val list = base + (u32(e + 8) ?: return emptyList())
+                return (0 until count).mapNotNull { k ->
+                    val p = list + 16 * k
+                    val type = (u32(p) ?: return@mapNotNull null) and 0xFFFFFF
+                    val size = u32(p + 4) ?: return@mapNotNull null
+                    val from = u32(p + 8) ?: return@mapNotNull null
+                    if (type != 0x010001L && type != 0x010002L) null
+                    else jpegAt(src, base + from, size, check = false)?.takeIf { it.offset >= blockEnd }
+                }
+            }
+            return emptyList()
+        }
+
         fun result() = Triple(previews, exifTime(taken) ?: exifTime(modified), orientation)
 
         private class Tag(val tag: Int, val type: Int, val count: Long, val valueAt: Long)
@@ -264,13 +299,22 @@ object MediaInspector {
 
     private fun inspectJpeg(src: ByteSource): MediaInfo {
         var pos = 2L
-        repeat(32) {
-            val m = read(src, pos, 4) ?: return MediaInfo()
-            if ((m[0].toInt() and 0xff) != 0xFF) return MediaInfo()
+        var exif = MediaInfo(multi = true)
+        var exifSeen = false
+        val larger = ArrayList<EmbeddedJpeg>()
+        fun found() = exif.copy(previews = exif.previews + larger).sorted()
+        // the application blocks come first: the photo itself starts at the first other marker
+        for (i in 0 until MAX_SEGMENTS) {
+            val m = read(src, pos, 4) ?: return found()
+            if ((m[0].toInt() and 0xff) != 0xFF) return found()
             val marker = m[1].toInt() and 0xff
             val len = ((m[2].toInt() and 0xff) shl 8) or (m[3].toInt() and 0xff)
-            if (marker == 0xDA || marker == 0xD9 || len < 2) return MediaInfo()
-            if (marker == 0xE1 && len > 14) {
+            if ((marker !in 0xE0..0xEF && marker != 0xFE) || len < 2) return found()
+            if (marker == 0xE2 && len > 14 && larger.isEmpty()) {
+                val sig = read(src, pos + 4, 4)
+                if (sig != null && String(sig, Charsets.ISO_8859_1) == "MPF\u0000") larger += Tiff(src, pos + 8, check = false).multiPicture(pos + 2 + len)
+            }
+            if (marker == 0xE1 && len > 14 && !exifSeen) {
                 val sig = read(src, pos + 4, 6)
                 if (sig != null && String(sig, Charsets.ISO_8859_1) == "Exif\u0000\u0000") {
                     val t = Tiff(src, pos + 10)
@@ -278,13 +322,14 @@ object MediaInspector {
                         val (previews, taken, orientation) = t.result()
                         // only what lies inside the EXIF block counts as its thumbnail
                         val end = pos + 2 + len
-                        return MediaInfo(previews.filter { it.offset + it.length <= end }, taken, orientation.takeIf { it in 1..8 } ?: 1).sorted()
+                        exif = MediaInfo(previews.filter { it.offset + it.length <= end }, taken, orientation.takeIf { it in 1..8 } ?: 1, multi = true)
+                        exifSeen = true
                     }
                 }
             }
             pos += 2 + len
         }
-        return MediaInfo()
+        return found()
     }
 
     // ---- Fujifilm RAF: a JPEG at a fixed place in the header ----

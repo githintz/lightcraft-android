@@ -35,6 +35,36 @@ class AdoptPlainTest {
     private fun pathOf(s: DriveSync, id: String) = s.manifest.path(id).joinToString("/")
 
     @Test
+    fun `folders read in place that the rules lost are put back, backup copies elsewhere aren't taken for one`() {
+        val dir = library()
+        val s = open(dir, "dev-adopttest0000lost")
+        val (account, other) = s.fleet.accounts.map { it.id }
+        val root = plainRoot(dir, account)
+        write(root, "Photos/2019/2019-06-14/DSC_0001.JPG", bytes(1000, 1))
+        write(root, "Photos/2020/2020-01-02/DSC_0002.JPG", bytes(1000, 2))
+        write(root, "Astro/2021-01-01 Orion/Lights/a.NEF", bytes(1000, 3))
+        write(root, "Astro/2022-01-01 M31/Lights/b.NEF", bytes(1000, 4))
+        s.addSource(PlainSource(account, listOf("Photos")))
+        s.addSource(PlainSource(account, listOf("Astro")))
+        assertEquals(emptyList(), s.recoverSources())
+        // a backup copy of one on the other account
+        val photo = s.manifest.entries().first { it.name == "DSC_0001.JPG" }
+        s.fleet.copyReplica(photo, account, other)
+        s.save()
+
+        s.setPlacementRules(PlacementRules(accounts = mapOf(account to AccountRule(role = AccountRole.BACKUP))))
+        assertFalse(s.fleet.inPlace(photo))
+        val sources = setOf(PlainSource(account, listOf("Photos")), PlainSource(account, listOf("Astro")))
+        assertEquals(sources, s.recoverSources().toSet())
+        assertEquals(sources, s.placementRules().sources.toSet())
+        assertEquals(AccountRole.BACKUP, s.placementRules().rule(account).role)
+        assertTrue(s.fleet.inPlace(s.manifest.get(photo.id)!!, account))
+        assertFalse(s.fleet.inPlace(s.manifest.get(photo.id)!!, other))
+        s.save()
+        assertEquals(sources, open(dir, "dev-adopttest0000los2").placementRules().sources.toSet())
+    }
+
+    @Test
     fun `a folder of photos becomes the library's, where it is, and reads back`() {
         val dir = library()
         val s = open(dir, "dev-adopttest000001")

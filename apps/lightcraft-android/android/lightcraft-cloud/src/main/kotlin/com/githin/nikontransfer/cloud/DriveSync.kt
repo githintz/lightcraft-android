@@ -203,6 +203,8 @@ class DriveSync private constructor(
     @StorageManagerApi
     fun setPlacementRules(rules: PlacementRules) {
         checkWritable()
+        // the whole set is written: rules made without having read the library's would wipe them
+        if (unreadRules() != null) throw CloudException.Transient("the library's storage rules haven't been read yet")
         for ((_, r) in rules.accounts) {
             r.share?.let { if (it !in 0.0..1.0) throw CloudException.InvalidName("a share is from 0 to 100 %") }
             r.maxFileSize?.let { if (it <= 0) throw CloudException.InvalidName("the largest file must be more than 0") }
@@ -210,6 +212,39 @@ class DriveSync private constructor(
         fleet.rules = rules
         rulesChange = rules
         changed()
+    }
+
+    /** The library's `cloud.placement` entry when it holds rules this copy hasn't read (nor changed itself), else null. */
+    private fun unreadRules(): Entry? =
+        if (rulesChange != null) null else manifest.get(PlacementRules.ID)?.takeIf { !it.trashed && it.content != null && it.content != rulesContent }
+
+    /**
+     * Change the placement rules with [change], given the ones in force: the library's are read
+     * first when this copy hasn't yet (before its first [pull], say), so a change of one setting
+     * never writes defaults over the others. Throws when they can't be read (offline), changing nothing.
+     */
+    @StorageManagerApi
+    fun editPlacementRules(change: (PlacementRules) -> PlacementRules) = synchronized(edits) {
+        unreadRules()?.let { e ->
+            fleet.rules = PlacementRules.fromJson(fleet.restore(e))
+            rulesContent = e.content
+        }
+        val next = change(fleet.rules)
+        if (next != fleet.rules) setPlacementRules(next)
+    }
+
+    /**
+     * Put back folders read in place that the rules no longer name though the library still holds
+     * their files ([Fleet.lostSources]). The folders put back.
+     */
+    @StorageManagerApi
+    fun recoverSources(): List<PlainSource> {
+        var back = emptyList<PlainSource>()
+        editPlacementRules { r ->
+            back = fleet.lostSources()
+            r.copy(sources = r.sources + back)
+        }
+        return back
     }
 
     /** The account settings changed here and not saved yet (what this device knows best). */
@@ -1014,7 +1049,7 @@ class DriveSync private constructor(
         // remembered as soon as the folder is known to be there, so a first read that stops or
         // fails part-way is carried on by the next one (what it read is kept)
         account.provider.listPlain(source.path)
-        if (source !in fleet.rules.sources) setPlacementRules(fleet.rules.withSource(source, keep = true))
+        editPlacementRules { if (source in it.sources) it else it.withSource(source, keep = true) }
         return adoptPlain(source.account, source.path, onProgress, stop)
     }
 
