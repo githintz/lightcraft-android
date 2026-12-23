@@ -178,6 +178,15 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — A dropped HDR preview is made again (Claude, CI dev-56)
+- What and why: copied from Shutterkeep (cf4eed2). After "Not this one", `MergeWorker` drops the set's preview;
+  when that answer was taken back (or lost), the set counted as previewed without a preview and was never
+  looked at again: Shutterkeep said "Found 2 sets" for ever. `MergeSet.needsPreview` / `nextStep` now ask for a
+  new one. A set found again (`found`) no longer undoes a preview or a merge (`MergeState.of`).
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: shared-library (2 new) and app unit tests pass.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zzd, step 4.
+
 ### 2026-12-23 — Shared library: OpenDrive's own thumbnails (Claude, no build)
 - What and why: copied from Shutterkeep (d01b2de): `OpenDriveThumbs`, `Provider.readyPicture` and
   `Fleet.readyPicture` get the thumbnail OpenDrive makes of a file. Not used by this app yet.

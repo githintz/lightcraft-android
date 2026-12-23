@@ -355,6 +355,10 @@ data class MergeSet(
     /** The photos to merge: those found, less those left out. */
     val used: List<String> get() = photos.filter { it !in leaveOut }
 
+    /** No preview of [used] yet: none made, dropped since, or made of other photos. */
+    val needsPreview: Boolean get() = work == null || work == MergeWork.FOUND ||
+        work == MergeWork.PREVIEWED && (preview == null || previewOf.isNotEmpty() && previewOf != used)
+
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
         bracket == other.bracket && decision == other.decision && decisionAt == other.decisionAt && leaveOut == other.leaveOut &&
         shape == other.shape && work == other.work && workAt == other.workAt && progress == other.progress && error == other.error &&
@@ -388,7 +392,7 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
 
     /** Sets to ask about: previewed, no decision yet. */
     fun asking(album: String): List<Pair<String, MergeSet>> =
-        setsOf(album).filter { (_, s) -> s.decision == null && s.work == MergeWork.PREVIEWED && s.preview != null }
+        setsOf(album).filter { (_, s) -> s.decision == null && s.work == MergeWork.PREVIEWED && !s.needsPreview }
 
     companion object {
         val EMPTY = MergeState(emptyMap(), emptyMap())
@@ -405,7 +409,9 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
                 val all = rs.map { it.set!! }
                 val base = all.maxBy { it.foundAt }
                 val decided = all.filter { it.decisionAt > 0 }.maxWithOrNull(compareBy<MergeSet>({ it.decisionAt }, { it.workDevice }))
-                val worked = all.filter { it.workAt > 0 }.maxWithOrNull(compareBy<MergeSet>({ it.workAt }, { it.workDevice }))
+                // "found" is no work: a device that finds the set again never undoes a preview or a merge
+                val worked = all.filter { it.workAt > 0 }
+                    .maxWithOrNull(compareBy<MergeSet>({ it.work != null && it.work != MergeWork.FOUND }, { it.workAt }, { it.workDevice }))
                 var s = base
                 if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape)
                 if (worked != null) s = s.copy(
@@ -425,9 +431,8 @@ fun MergeSet.nextStep(settings: MergeAlbum?, charging: Boolean): MergeStep? = wh
     decision == MergeDecision.SKIP -> if (preview != null && work != MergeWork.DONE) MergeStep.FORGET_PREVIEW else null
     decision == MergeDecision.MERGE && work != MergeWork.DONE && work != MergeWork.MERGING &&
         (work != MergeWork.FAILED || decisionAt > workAt) -> if (settings?.whileCharging == false || charging) MergeStep.MERGE else null
-    // a preview to make: found, or the user left a photo out since
-    decision == null && settings?.on == true && (work == null || work == MergeWork.FOUND || (work == MergeWork.PREVIEWED && previewOf.isNotEmpty() && previewOf != used)) ->
-        MergeStep.PREVIEW
+    // a preview to make: found, the user left a photo out since, or it was dropped with a "Not this one" taken back
+    decision == null && settings?.on == true && needsPreview -> MergeStep.PREVIEW
     else -> null
 }
 

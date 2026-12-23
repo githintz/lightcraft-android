@@ -120,6 +120,25 @@ class MergeSetsTest {
     }
 
     @Test
+    fun `a set found again keeps its preview`() {
+        val found = MergeSet(MergeKind.HDR, "alb", listOf("a", "b"), foundAt = 1, work = MergeWork.FOUND, workAt = 1)
+        val state = MergeState.of(listOf(
+            MergeRecord("k", "phone", "Phone", set = found.copy(foundAt = 20, workAt = 20)),
+            MergeRecord("k", "lc", "LightCraft", set = found.copy(work = MergeWork.PREVIEWED, workAt = 5, preview = byteArrayOf(1), previewOf = listOf("a", "b"))),
+        ))
+        assertEquals(MergeWork.PREVIEWED, state.sets["k"]?.work)
+        assertEquals(listOf("k"), state.asking("alb").map { it.first })
+    }
+
+    @Test
+    fun `a preview dropped after Not this one is made again when that is taken back`() {
+        val on = MergeAlbum("alb", true, true, modified = 1, device = "x")
+        val dropped = MergeSet(MergeKind.HDR, "alb", listOf("a", "b"), decision = MergeDecision.SKIP, decisionAt = 3, work = MergeWork.PREVIEWED, workAt = 4)
+        assertNull(dropped.nextStep(on, charging = true))
+        assertEquals(MergeStep.PREVIEW, dropped.copy(decision = null, decisionAt = 5).nextStep(on, charging = true))
+    }
+
+    @Test
     fun `record ids name their key`() {
         val id = DriveSync.mergeRecordId("s0123", "device-1")
         assertTrue(id.startsWith(DriveSync.MERGE_PREFIX))
