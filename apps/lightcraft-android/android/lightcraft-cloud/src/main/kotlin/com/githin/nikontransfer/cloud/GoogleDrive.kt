@@ -2,6 +2,7 @@ package com.githin.nikontransfer.cloud
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -419,13 +420,16 @@ class GoogleDriveProvider(
         if (r.status != 200 && r.status != 404) throw driveError("trash", r)
     }
 
-    /** A new file [name] in [parent] holding [data], typed [mime] so Drive can preview it; its id. */
-    fun plainUpload(parent: String, name: String, mime: String, data: ByteSource, onProgress: (Long) -> Unit = {}): String {
+    /** A new file [name] in [parent] holding [data], typed [mime] so Drive can preview it; its id. [more]: other fields of it. */
+    fun plainUpload(
+        parent: String, name: String, mime: String, data: ByteSource, more: Map<String, JsonElement> = emptyMap(), onProgress: (Long) -> Unit = {},
+    ): String {
         if (data.size > MAX_FILE_SIZE) throw CloudException.TooLarge(data.size, MAX_FILE_SIZE)
         val meta = buildJsonObject {
             put("name", JsonPrimitive(name))
             put("parents", JsonArray(listOf(JsonPrimitive(checkId(parent)))))
             put("mimeType", JsonPrimitive(mime))
+            more.forEach { (k, v) -> put(k, v) }
         }.toString()
         val id = (if (data.size <= MULTIPART_MAX) uploadMultipart(meta, data, mime) else null) ?: uploadResumable(meta, data, mime, onProgress)
         onProgress(data.size)
@@ -447,7 +451,7 @@ class GoogleDriveProvider(
             parent = plainFolders[key] ?: plainFolder(p, seg).also { plainFolders[key] = it }
         }
         val id = try {
-            plainUpload(parent, path.last(), PlainDrive.mimeType(path.last()), data, onProgress)
+            plainUpload(parent, path.last(), PlainDrive.mimeType(path.last()), data, onProgress = onProgress)
         } catch (e: CloudException.NotFound) {
             plainFolders.clear() // a folder was removed meanwhile; the next try makes it again
             throw CloudException.Transient("a folder for ${path.last()} was removed on Google Drive")
@@ -488,6 +492,167 @@ class GoogleDriveProvider(
         }
         if (r.status != 200) throw driveError("move", r)
         return from
+    }
+
+    // ---- client albums: ordinary folders of copies, shared by a link (or with some people)
+
+    @StorageManagerApi
+    override fun clientSharing(): ClientSharing = GoogleSharing()
+
+    /** A change to file or folder [id]; false when it is gone. (HttpURLConnection can't send PATCH; Google's APIs take the override.) */
+    private fun patch(what: String, path: String, change: JsonObject): Boolean {
+        val r = call(
+            what, "POST", "$api/drive/v3/files/$path",
+            listOf("Content-Type" to "application/json; charset=UTF-8", "X-HTTP-Method-Override" to "PATCH"),
+            ByteArraySource(change.toString().toByteArray()),
+        )
+        if (r.status == 404) return false
+        if (r.status != 200) throw driveError(what, r)
+        return true
+    }
+
+    @StorageManagerApi
+    private inner class GoogleSharing : ClientSharing {
+        override fun clientFolder(name: String, tag: String, known: String?): String {
+            if (known != null) {
+                val r = call("client folder", "GET", "$api/drive/v3/files/${checkId(known)}?fields=id,trashed")
+                if (r.status == 200) {
+                    if (json("client folder", r)["trashed"]?.jsonPrimitive?.content != "true") return known
+                } else if (r.status != 404) {
+                    throw driveError("client folder", r)
+                }
+            }
+            val found = firstMatch(
+                "appProperties has { key='$CLIENT' and value=${quote(tag)} } and mimeType = ${quote(FOLDER_MIME)} and trashed = false",
+            )
+            if (found != null) return found
+            val meta = buildJsonObject {
+                put("name", JsonPrimitive(name))
+                put("mimeType", JsonPrimitive(FOLDER_MIME))
+                put("parents", JsonArray(listOf(JsonPrimitive(plainFolder("root", CLIENT_FOLDERS)))))
+                put("appProperties", JsonObject(mapOf(CLIENT to JsonPrimitive(tag))))
+            }.toString()
+            val r = call("client folder", "POST", "$api/drive/v3/files?fields=id", listOf("Content-Type" to "application/json; charset=UTF-8"), ByteArraySource(meta.toByteArray()))
+            return fileId("client folder", r)
+        }
+
+        override fun renameClientFolder(id: String, name: String) {
+            if (!patch("rename", "${checkId(id)}?fields=id", JsonObject(mapOf("name" to JsonPrimitive(name))))) throw CloudException.NotFound("the client folder")
+        }
+
+        override fun clientCopies(id: String): List<SharedCopy> {
+            val out = ArrayList<SharedCopy>()
+            pages("${quote(checkId(id))} in parents and trashed = false", "files(id,name,size,appProperties)") { f ->
+                val file = runCatching { checkId(f["id"]!!.jsonPrimitive.content) }.getOrNull() ?: return@pages
+                out += SharedCopy(
+                    file, f["name"]?.jsonPrimitive?.content.orEmpty(), f["size"]?.jsonPrimitive?.content?.trim()?.toLongOrNull() ?: 0,
+                    (f["appProperties"] as? JsonObject)?.get(COPY)?.jsonPrimitive?.content,
+                )
+            }
+            return out
+        }
+
+        override fun putClientCopy(id: String, name: String, mime: String, tag: String, download: Boolean, data: ByteSource, onProgress: (Long) -> Unit): String {
+            val more = buildMap {
+                put("appProperties", JsonObject(mapOf(COPY to JsonPrimitive(tag))))
+                if (!download) put(NO_DOWNLOAD, JsonPrimitive(true))
+            }
+            return plainUpload(id, name, mime, data, more, onProgress)
+        }
+
+        override fun setClientDownload(file: String, download: Boolean) {
+            patch("downloads", "${checkId(file)}?fields=id", JsonObject(mapOf(NO_DOWNLOAD to JsonPrimitive(!download))))
+        }
+
+        override fun shareClientFolder(id: String, people: List<String>, end: Long?): String {
+            val folder = checkId(id)
+            val wanted = people.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+            val had = permissions(folder)
+            // first those who may no longer open it
+            for (p in had) if (p.type == "anyone" && wanted.isNotEmpty() || p.type != "anyone" && p.email !in wanted) removePermission(folder, p.id)
+            if (wanted.isEmpty()) {
+                if (had.none { it.type == "anyone" }) {
+                    addPermission(folder, mapOf("type" to "anyone", "role" to "reader"), "Google wouldn't share the folder")
+                }
+            } else {
+                for (who in wanted) {
+                    val p = had.firstOrNull { it.email == who }?.id
+                        ?: addPermission(folder, mapOf("type" to "user", "role" to "reader", "emailAddress" to who), "Google couldn't share it with $who. It needs a Google account")
+                    // Google can end a person's access itself (not a link's); the phone ends it in any case
+                    if (end != null) runCatching {
+                        patch("end date", "$folder/permissions/$p?fields=id", JsonObject(mapOf("role" to JsonPrimitive("reader"), "expirationTime" to JsonPrimitive(java.time.Instant.ofEpochMilli(end).toString()))))
+                    } else runCatching {
+                        patch("end date", "$folder/permissions/$p?fields=id&removeExpiration=true", JsonObject(mapOf("role" to JsonPrimitive("reader"))))
+                    }
+                }
+            }
+            val o = json("link", call("link", "GET", "$api/drive/v3/files/$folder?fields=webViewLink"))
+            return o["webViewLink"]?.jsonPrimitive?.content?.takeIf { it.startsWith("https://") } ?: "https://drive.google.com/drive/folders/$folder"
+        }
+
+        override fun unshareClientFolder(id: String) {
+            val folder = checkId(id)
+            for (p in permissions(folder)) removePermission(folder, p.id)
+        }
+
+        override fun deleteClientCopy(file: String) = delete(RemoteRef(file))
+
+        override fun dropClientFolder(id: String) = plainTrash(id)
+
+        /** Who can open [folder] besides its owner; empty when it is gone. */
+        private fun permissions(folder: String): List<Permission> {
+            val out = ArrayList<Permission>()
+            var page: String? = null
+            repeat(100) {
+                val params = mutableListOf("fields" to "nextPageToken,permissions(id,type,role,emailAddress)", "pageSize" to "100")
+                page?.let { params += "pageToken" to it }
+                val r = call("sharing", "GET", "$api/drive/v3/files/$folder/permissions?" + form(*params.toTypedArray()))
+                if (r.status == 404) return out
+                val o = json("sharing", r)
+                for (p in o["permissions"]?.jsonArray.orEmpty()) {
+                    val po = p.jsonObject
+                    if (po["role"]?.jsonPrimitive?.content == "owner") continue
+                    out += Permission(checkId(po["id"]!!.jsonPrimitive.content), po["type"]?.jsonPrimitive?.content.orEmpty(), po["emailAddress"]?.jsonPrimitive?.content?.lowercase())
+                }
+                page = o["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() } ?: return out
+            }
+            return out
+        }
+
+        private fun addPermission(folder: String, who: Map<String, String>, refused: String): String {
+            // the user sends the link; Google sends nobody an email
+            val query = if (who["type"] == "user") "fields=id&sendNotificationEmail=false" else "fields=id"
+            val r = try {
+                call(
+                    "share", "POST", "$api/drive/v3/files/$folder/permissions?$query",
+                    listOf("Content-Type" to "application/json; charset=UTF-8"), ByteArraySource(JsonObject(who.mapValues { JsonPrimitive(it.value) }).toString().toByteArray()),
+                )
+            } catch (e: CloudException.Denied) {
+                throw CloudException.Denied(refused)
+            }
+            if (r.status == 400) throw CloudException.Denied(refused)
+            return fileId("share", r)
+        }
+
+        private fun removePermission(folder: String, id: String) {
+            val r = call("stop sharing", "DELETE", "$api/drive/v3/files/$folder/permissions/$id")
+            if (r.status !in setOf(200, 204, 404)) throw driveError("stop sharing", r)
+        }
+    }
+
+    private class Permission(val id: String, val type: String, val email: String?)
+
+    /** Every file [q] matches, page by page. */
+    private fun pages(q: String, fields: String, each: (JsonObject) -> Unit) {
+        var page: String? = null
+        repeat(MAX_LISTED / 100) {
+            val params = mutableListOf("q" to q, "fields" to "nextPageToken,$fields", "orderBy" to "createdTime", "pageSize" to "1000", "spaces" to "drive")
+            page?.let { params += "pageToken" to it }
+            val o = json("list", call("list", "GET", "$api/drive/v3/files?" + form(*params.toTypedArray())))
+            o["files"]?.jsonArray.orEmpty().forEach { each(it.jsonObject) }
+            page = o["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() && it.length <= 4096 } ?: return
+        }
+        throw CloudException.Transient("too many listing pages from Google Drive")
     }
 
     override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
@@ -553,6 +718,12 @@ class GoogleDriveProvider(
 
     companion object {
         const val SCOPE = "https://www.googleapis.com/auth/drive.file"
+        /** The folder in My Drive that holds the client albums' folders. */
+        const val CLIENT_FOLDERS = "Shutterkeep client albums"
+        private const val CLIENT = "shutterkeepClient"
+        private const val COPY = "shutterkeepCopy"
+        /** Google's name for "viewers can't download, print or copy". */
+        private const val NO_DOWNLOAD = "copyRequiresWriterPermission"
         const val MAX_FILE_SIZE = 5L * 1024 * 1024 * 1024 * 1024
         const val MULTIPART_MAX = 5 * 1024 * 1024
         const val DEFAULT_CHUNK = 8 * 1024 * 1024

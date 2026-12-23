@@ -32,6 +32,8 @@ class EditLook(
     val variant: String?,
     val main: String?,
     val variants: List<String>,
+    /** Changes when the main edit's settings do (not with stars, flags or another variant). */
+    val fingerprint: String = "",
 ) {
     /** The name of the variant shown as the photo's edit; null when it has none. */
     val mainName: String? get() = main ?: variant
@@ -48,6 +50,10 @@ class EditLook(
             val o = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
             if (o.text("format") != FORMAT || o["version"]?.jsonPrimitive?.intOrNull != VERSION) return null
             val names = (o["variants"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("name")?.takeIf(String::isNotBlank) }
+            val main = o.text("main")?.takeIf(String::isNotBlank)
+            val variant = o.text("variant")?.takeIf(String::isNotBlank)
+            val settings = if (main == null || main == variant) o["develop"]
+            else (o["variants"] as? JsonArray).orEmpty().firstOrNull { (it as? JsonObject)?.text("name") == main }?.jsonObject?.get("develop")
             EditLook(
                 photo = o.text("photo") ?: return null,
                 content = o.text("content") ?: return null,
@@ -56,9 +62,10 @@ class EditLook(
                 modified = o["modified"]?.jsonPrimitive?.longOrNull ?: return null,
                 edited = o["edited"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true,
                 thumbnail = o.text("thumbnail")?.let { runCatching { Base64.getMimeDecoder().decode(it) }.getOrNull() },
-                variant = o.text("variant")?.takeIf(String::isNotBlank),
-                main = o.text("main")?.takeIf(String::isNotBlank),
+                variant = variant,
+                main = main,
                 variants = names,
+                fingerprint = hex(sha256(((main ?: variant).orEmpty() + "\n" + settings.toString()).toByteArray(Charsets.UTF_8))).take(16),
             )
         }.getOrNull()
 

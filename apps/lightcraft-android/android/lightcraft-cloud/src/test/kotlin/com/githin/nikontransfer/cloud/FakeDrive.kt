@@ -20,7 +20,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * faults to inject. Page size is capped at [pageSize] so paging is exercised.
  */
 class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
-    class File(val id: String, val name: String, val parents: List<String>, val mime: String, var data: ByteArray, val created: Int, var trashed: Boolean = false)
+    class File(val id: String, var name: String, val parents: List<String>, val mime: String, var data: ByteArray, val created: Int, var trashed: Boolean = false) {
+        val properties = HashMap<String, String>()
+        var noDownload = false
+        /** Who can open it besides the owner: permission id to type, email address and expiry. */
+        val shared = LinkedHashMap<String, Triple<String, String?, String?>>()
+    }
 
     val files = LinkedHashMap<String, File>()
     private val ids = AtomicInteger()
@@ -43,6 +48,43 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
     /** Answer ranged downloads with the whole file (a server that ignores Range). */
     var ignoreRanges = false
     private var validToken = ""
+    /** Email addresses Google has no account for. */
+    val unknownPeople = HashSet<String>()
+    /** Permission requests that asked Google to send an email. */
+    var emailsSent = 0
+
+    private fun File.take(meta: JsonObject): File = apply {
+        (meta["appProperties"] as? JsonObject)?.forEach { (k, v) -> properties[k] = v.jsonPrimitive.content }
+        meta["copyRequiresWriterPermission"]?.let { noDownload = it.jsonPrimitive.content == "true" }
+        meta["name"]?.let { name = it.jsonPrimitive.content }
+    }
+
+    private fun permissions(ex: HttpExchange, path: String, body: ByteArray, q: Map<String, String>) {
+        val parts = path.removePrefix("/drive/v3/files/").split('/')
+        val f = files[parts[0]] ?: return reply(ex, 404, "{}")
+        val id = parts.getOrNull(2)
+        when {
+            ex.requestMethod == "GET" -> reply(ex, 200, buildJsonObject {
+                put("permissions", JsonArray(listOf(buildJsonObject { put("id", JsonPrimitive("owner1")); put("type", JsonPrimitive("user")); put("role", JsonPrimitive("owner")); put("emailAddress", JsonPrimitive("me@example.com")) }) + f.shared.map { (k, p) ->
+                    buildJsonObject { put("id", JsonPrimitive(k)); put("type", JsonPrimitive(p.first)); put("role", JsonPrimitive("reader")); p.second?.let { put("emailAddress", JsonPrimitive(it)) } }
+                }))
+            }.toString())
+            ex.requestMethod == "DELETE" -> { f.shared.remove(id); reply(ex, 204, "") }
+            else -> {
+                val meta = Json.parseToJsonElement(body.toString(Charsets.UTF_8)).jsonObject
+                if (id != null) {
+                    f.shared[id] = f.shared.getValue(id).copy(third = meta["expirationTime"]?.jsonPrimitive?.content)
+                    return reply(ex, 200, """{"id":"$id"}""")
+                }
+                val email = meta["emailAddress"]?.jsonPrimitive?.content
+                if (email in unknownPeople) return reply(ex, 400, """{"error":{"code":400,"message":"invalidSharingRequest"}}""")
+                if (email != null && q["sendNotificationEmail"] != "false") emailsSent++
+                val made = if (email == null) "anyoneWithLink" else "p${ids.incrementAndGet()}"
+                f.shared[made] = Triple(meta.string("type"), email, null)
+                reply(ex, 200, """{"id":"$made"}""")
+            }
+        }
+    }
 
     init {
         server.createContext("/") { ex ->
@@ -101,10 +143,15 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
         }
         val q = query(ex)
         when {
+            path.startsWith("/drive/v3/files/") && "/permissions" in path -> permissions(ex, path, body, q)
+            path.startsWith("/drive/v3/files/") && ex.requestMethod == "GET" && q["fields"]?.let { "trashed" in it || "webViewLink" in it } == true -> {
+                val f = files[path.removePrefix("/drive/v3/files/")] ?: return reply(ex, 404, "{}")
+                reply(ex, 200, """{"id":"${f.id}","trashed":${f.trashed},"webViewLink":"https://drive.google.com/drive/folders/${f.id}?usp=x"}""")
+            }
             path == "/drive/v3/about" && q["fields"]?.startsWith("user") == true -> reply(ex, 200, """{"user":{"emailAddress":"me@example.com"}}""")
             path == "/drive/v3/files" && ex.requestMethod == "POST" -> {
                 val meta = Json.parseToJsonElement(body.toString(Charsets.UTF_8)).jsonObject
-                val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), ByteArray(0))
+                val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), ByteArray(0)).take(meta)
                 reply(ex, 200, """{"id":"${f.id}"}""")
             }
             path == "/drive/v3/about" -> reply(ex, 200, buildJsonObject {
@@ -137,6 +184,7 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
                 val f = files[path.removePrefix("/drive/v3/files/")] ?: return reply(ex, 404, "{}")
                 val meta = Json.parseToJsonElement(body.toString(Charsets.UTF_8)).jsonObject
                 meta["trashed"]?.jsonPrimitive?.content?.let { f.trashed = it == "true" }
+                f.take(meta)
                 reply(ex, 200, """{"id":"${f.id}"}""")
             }
             path.startsWith("/drive/v3/files/") && ex.requestMethod == "DELETE" -> {
@@ -150,7 +198,7 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
                 val meta = Json.parseToJsonElement(parts[0].substringAfter("\r\n\r\n").removeSuffix("\r\n")).jsonObject
                 val data = parts[1].substringAfter("\r\n\r\n").removeSuffix("\r\n").toByteArray(Charsets.ISO_8859_1)
                 uploads++
-                val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), data)
+                val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), data).take(meta)
                 reply(ex, 200, """{"id":"${f.id}"}""")
             }
             path == "/upload/drive/v3/files" && q["uploadType"] == "resumable" -> {
@@ -166,7 +214,12 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
 
     private fun search(ex: HttpExchange, q: Map<String, String>) {
         var hits = files.values.toList().sortedBy { it.created }
-        for (clause in q["q"].orEmpty().split(" and ")) {
+        var query = q["q"].orEmpty()
+        Regex("""appProperties has \{ key='([^']*)' and value='([^']*)' \}( and )?""").find(query)?.let { m ->
+            hits = hits.filter { it.properties[m.groupValues[1]] == m.groupValues[2] }
+            query = query.removeRange(m.range)
+        }
+        for (clause in query.split(" and ")) {
             val c = clause.trim()
             val lit = Regex("""'((?:\\.|[^'])*)'""").find(c)?.groupValues?.get(1)?.replace("\\'", "'")?.replace("\\\\", "\\")
             hits = when {
@@ -188,6 +241,7 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
                     put("name", JsonPrimitive(f.name))
                     put("size", JsonPrimitive(f.data.size.toString()))
                     put("mimeType", JsonPrimitive(f.mime))
+                    if (f.properties.isNotEmpty()) put("appProperties", JsonObject(f.properties.mapValues { JsonPrimitive(it.value) }))
                     if (f.mime != FOLDER) put("md5Checksum", JsonPrimitive(java.security.MessageDigest.getInstance("MD5").digest(f.data).joinToString("") { "%02x".format(it) }))
                 }
             }))
@@ -203,7 +257,7 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
             val meta = Json.parseToJsonElement(metaText).jsonObject
             uploads++
             sessions.remove(sid)
-            val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), got.toByteArray())
+            val f = add(meta.string("name"), meta["parents"]!!.jsonArray.map { it.jsonPrimitive.content }, meta.string("mimeType"), got.toByteArray()).take(meta)
             reply(ex, 200, """{"id":"${f.id}"}""")
         }
         if (range.startsWith("bytes */")) return if (got.size().toLong() == total) done() else incomplete()

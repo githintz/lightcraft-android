@@ -1,0 +1,403 @@
+package com.githin.nikontransfer.cloud
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * Client albums (`docs/STORAGE.md` › Client albums): photos handed to somebody through an ordinary
+ * shared Google Drive folder that holds copies made for it. The library keeps what was asked for
+ * and which copies were made in `lcclient.<key>.<device>` records, one per album and device, each
+ * holding all its device knows ([ClientAlbum]); [ClientAlbum.merge] combines them part by part (the
+ * newest wins, "gone" stays gone), so every device sees the album and any phone can end its link.
+ */
+data class ClientAlbum(
+    val key: String,
+    val created: Long,
+    val settings: ClientSettings,
+    val status: ClientStatus = ClientStatus(ClientState.ACTIVE, created),
+    /** Photos asked for (or taken out again), by the library entry chosen. */
+    val photos: Map<String, ClientPhoto> = emptyMap(),
+    /** Folders made for it on Google Drive, by id (one, but for a link ended and shared again). */
+    val folders: Map<String, ClientFolder> = emptyMap(),
+    /** Copies made, by their Google Drive file id. */
+    val copies: Map<String, ClientCopy> = emptyMap(),
+    /** Edits LightCraft saved as files for it, or couldn't, by photo. */
+    val made: Map<String, ClientMade> = emptyMap(),
+    /** Photos no copy could be made of, and why, by photo. */
+    val failed: Map<String, ClientMade> = emptyMap(),
+) {
+    val active: Boolean get() = status.state == ClientState.ACTIVE
+
+    /** The folder clients see now; null before it is made and once the link ended. */
+    val folder: ClientFolder? get() = folders.values.filter { !it.gone }.maxWithOrNull(compareBy<ClientFolder>({ it.at }, { it.id }))
+
+    /** The photos in the album, in the order they were added. */
+    val wanted: List<ClientPhoto> get() = photos.values.filter { it.on }.sortedWith(compareBy({ it.order }, { it.id }))
+
+    /** The copies clients see now. */
+    val present: List<ClientCopy> get() = folder?.let { f -> copies.values.filter { !it.gone && it.folder == f.id } }.orEmpty()
+
+    /** What [p]'s copy is made from: the file chosen, or the one LightCraft saved for it; null: LightCraft has it to do. */
+    fun sourceOf(p: ClientPhoto): String? = p.source ?: made[p.id]?.takeIf { it.at >= p.at }?.entry
+
+    /** Waiting for LightCraft to save [p]'s edit as a file. */
+    fun waiting(p: ClientPhoto): Boolean = p.source == null && (made[p.id]?.at ?: -1) < p.at
+
+    /** Why [p] couldn't be added; null when nothing went wrong since it was last asked for. */
+    fun problem(p: ClientPhoto): String? = failed[p.id]?.takeIf { it.at >= p.at }?.error ?: made[p.id]?.takeIf { p.source == null && it.at >= p.at }?.error
+
+    /** What stopped the whole album the last time (its account is full, an address Google refused); null: nothing. */
+    val trouble: String? get() = failed[""]?.error
+
+    /** The copy of [p] (its RAW file's with [raw]) as it was last asked for. */
+    fun copyOf(p: ClientPhoto, raw: Boolean = false): ClientCopy? = present.firstOrNull { it.photo == p.id && it.raw == raw && it.asked >= p.at }
+
+    /** Whether everything asked of [p] is there. */
+    fun done(p: ClientPhoto): Boolean = copyOf(p) != null && (p.raw == null || copyOf(p, raw = true) != null)
+
+    /** This and [other], another device's record of the same album. */
+    fun merge(other: ClientAlbum): ClientAlbum {
+        require(key == other.key) { "different albums" }
+        return ClientAlbum(
+            key, minOf(created, other.created),
+            settings = maxOf(settings, other.settings, compareBy({ it.at }, { it.toString() })),
+            // ended wins a tie: a link is never kept open by accident
+            status = maxOf(status, other.status, compareBy({ it.at }, { it.state.ordinal })),
+            photos = join(photos, other.photos) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.toString() })) },
+            folders = join(folders, other.folders) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.shared }, { it.toString() })).copy(gone = a.gone || b.gone) },
+            copies = join(copies, other.copies) { a, b -> maxOf(a, b, compareBy({ it.asked }, { it.toString() })).copy(gone = a.gone || b.gone) },
+            made = join(made, other.made) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.entry != null }, { it.toString() })) },
+            failed = join(failed, other.failed) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.toString() })) },
+        )
+    }
+
+    private fun <V> join(a: Map<String, V>, b: Map<String, V>, pick: (V, V) -> V): Map<String, V> {
+        if (b.isEmpty() || a == b) return a
+        val out = LinkedHashMap(a)
+        for ((k, v) in b) out[k] = out[k]?.let { pick(it, v) } ?: v
+        return out
+    }
+
+    fun encode(): ByteArray = buildJsonObject {
+        put("format", FORMAT)
+        put("version", VERSION)
+        put("key", key)
+        put("created", created)
+        put("settings", settings.toJson())
+        put("state", status.state.tag)
+        put("stateAt", status.at)
+        put("photos", buildJsonArray { photos.values.forEach { add(it.toJson()) } })
+        put("folders", buildJsonArray { folders.values.forEach { add(it.toJson()) } })
+        // copies in a folder that is gone went with it: the folder says so
+        put("copies", buildJsonArray { copies.values.filter { folders[it.folder]?.gone != true }.forEach { add(it.toJson()) } })
+        if (made.isNotEmpty()) put("made", buildJsonArray { made.values.forEach { add(it.toJson()) } })
+        if (failed.isNotEmpty()) put("failed", buildJsonArray { failed.values.forEach { add(it.toJson()) } })
+    }.toString().encodeToByteArray()
+
+    companion object {
+        const val FORMAT = "shutterkeep-client"
+        const val VERSION = 1
+
+        /** The most photos an album holds (its record stays well under [DriveSync.EDIT_MAX]). */
+        const val MAX_PHOTOS = 1500
+
+        /** A record as stored; null when it isn't one this version reads. */
+        fun decode(bytes: ByteArray): ClientAlbum? = runCatching {
+            val o = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+            if (o.text("format") != FORMAT || o["version"]?.jsonPrimitive?.intOrNull != VERSION) return null
+            ClientAlbum(
+                key = o.text("key") ?: return null,
+                created = o.long("created") ?: 0,
+                settings = ClientSettings.from(o["settings"]?.jsonObject ?: return null),
+                status = ClientStatus(ClientState.of(o.text("state")) ?: return null, o.long("stateAt") ?: 0),
+                photos = o.objects("photos").mapNotNull(ClientPhoto::from).associateBy { it.id },
+                folders = o.objects("folders").mapNotNull(ClientFolder::from).associateBy { it.id },
+                copies = o.objects("copies").mapNotNull(ClientCopy::from).associateBy { it.id },
+                made = o.objects("made").mapNotNull(ClientMade::from).associateBy { it.photo },
+                failed = o.objects("failed").mapNotNull(ClientMade::from).associateBy { it.photo },
+            )
+        }.getOrNull()
+
+        /** Every device's records combined, by album. */
+        fun combine(records: Collection<ClientAlbum>): Map<String, ClientAlbum> =
+            records.groupBy { it.key }.mapValues { (_, rs) -> rs.reduce { a, b -> a.merge(b) } }
+
+        internal fun JsonObject.text(k: String): String? = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        internal fun JsonObject.bool(k: String): Boolean? = (this[k] as? JsonPrimitive)?.booleanOrNull
+        internal fun JsonObject.long(k: String): Long? = (this[k] as? JsonPrimitive)?.longOrNull
+        internal fun JsonObject.texts(k: String): List<String> = (this[k] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        private fun JsonObject.objects(k: String): List<JsonObject> = (this[k] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    }
+}
+
+enum class ClientState(val tag: String) {
+    /** Shared (or about to be). */
+    ACTIVE("active"),
+    /** The link ended: its copies are deleted; the album can be shared again. */
+    ENDED("ended"),
+    /** Taken off the list of client albums (its copies are deleted too). */
+    REMOVED("removed");
+
+    companion object {
+        fun of(tag: String?): ClientState? = entries.firstOrNull { it.tag == tag }
+    }
+}
+
+data class ClientStatus(val state: ClientState, val at: Long)
+
+/** Which version of a photo the client gets. */
+enum class ClientVersion(val tag: String) {
+    EDITED_FIRST("edited-first"),
+    ONLY_EDITED("only-edited"),
+    AS_SHOT("as-shot");
+
+    companion object {
+        fun of(tag: String?): ClientVersion = entries.firstOrNull { it.tag == tag } ?: EDITED_FIRST
+    }
+}
+
+/** How large the copies are. */
+enum class ClientSize(val tag: String) {
+    FULL("full"),
+    /** At most [EDGE] pixels on the long side. */
+    SMALL("small"),
+    /** Full size, and the RAW file beside it. */
+    RAW("raw");
+
+    companion object {
+        const val EDGE = 2048
+        fun of(tag: String?): ClientSize = entries.firstOrNull { it.tag == tag } ?: FULL
+    }
+}
+
+/** What the user chose for a client album. */
+data class ClientSettings(
+    /** What the client sees (the folder's name). */
+    val name: String,
+    /** Who it is for, seen only in Shutterkeep; null: not given. */
+    val client: String? = null,
+    val version: ClientVersion = ClientVersion.EDITED_FIRST,
+    val size: ClientSize = ClientSize.FULL,
+    val keepLocation: Boolean = false,
+    /** Google accounts that can open it; empty: anyone with the link. */
+    val people: List<String> = emptyList(),
+    val download: Boolean = true,
+    /** How long the link was asked to work, in days (for "Use my last settings" and "Share again"); null: no end, or a date picked. */
+    val days: Int? = 30,
+    /** When the link ends (ms); null: never. */
+    val end: Long? = null,
+    val remind: Boolean = true,
+    val at: Long = 0,
+) {
+    internal fun toJson() = buildJsonObject {
+        put("name", name)
+        client?.let { put("client", it) }
+        put("version", version.tag)
+        put("size", size.tag)
+        if (keepLocation) put("keepLocation", true)
+        if (people.isNotEmpty()) put("people", buildJsonArray { people.forEach { add(JsonPrimitive(it)) } })
+        put("download", download)
+        days?.let { put("days", it) }
+        end?.let { put("end", it) }
+        put("remind", remind)
+        put("at", at)
+    }
+
+    /** (never an email address in a log) */
+    override fun toString(): String = "ClientSettings(${hex(sha256(toJson().toString().toByteArray(Charsets.UTF_8))).take(12)})"
+
+    companion object {
+        internal fun from(o: JsonObject): ClientSettings = with(ClientAlbum) {
+            ClientSettings(
+                name = o.text("name") ?: "Photos",
+                client = o.text("client"),
+                version = ClientVersion.of(o.text("version")),
+                size = ClientSize.of(o.text("size")),
+                keepLocation = o.bool("keepLocation") ?: false,
+                people = o.texts("people"),
+                download = o.bool("download") ?: true,
+                days = o["days"]?.jsonPrimitive?.intOrNull,
+                end = o.long("end"),
+                remind = o.bool("remind") ?: true,
+                at = o.long("at") ?: 0,
+            )
+        }
+    }
+}
+
+/** A photo asked for: which file its copy is made from is settled when it is added. */
+data class ClientPhoto(
+    /** The library entry chosen. */
+    val id: String,
+    /** When it was (last) asked for, or taken out. */
+    val at: Long,
+    /** The entry its copy is made from (an edited version, the camera's JPEG, a RAW file); null: LightCraft saves its edit as a file first. */
+    val source: String?,
+    /** The entry of the RAW file sent beside it ([ClientSize.RAW]). */
+    val raw: String? = null,
+    val on: Boolean = true,
+    val order: Int = 0,
+    /** The entry LightCraft's edit is of, when it isn't [id] (the RAW of a RAW+JPG pair). */
+    val edit: String? = null,
+    /** The edit as it was then ([EditLook.fingerprint]); null: it had none. */
+    val look: String? = null,
+) {
+    internal fun toJson() = buildJsonObject {
+        put("id", id)
+        put("at", at)
+        source?.let { put("source", it) }
+        raw?.let { put("raw", it) }
+        if (!on) put("on", false)
+        put("order", order)
+        edit?.let { put("edit", it) }
+        look?.let { put("look", it) }
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit"), o.text("look"))
+        }
+    }
+}
+
+/** A folder made for a client album. */
+data class ClientFolder(
+    val id: String,
+    /** The library's account it is on. */
+    val account: String,
+    val at: Long,
+    /** Its address, for the client. */
+    val link: String? = null,
+    /** The settings it was last shared with ([ClientSettings.at]); 0: not shared yet. */
+    val shared: Long = 0,
+    /** Whether its copies could be downloaded then. */
+    val download: Boolean = true,
+    val gone: Boolean = false,
+) {
+    internal fun toJson() = buildJsonObject {
+        put("id", id)
+        put("account", account)
+        put("at", at)
+        link?.let { put("link", it) }
+        if (shared > 0) put("shared", shared)
+        if (!download) put("download", false)
+        if (gone) put("gone", true)
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientFolder? = with(ClientAlbum) {
+            ClientFolder(o.text("id") ?: return null, o.text("account") ?: return null, o.long("at") ?: 0, o.text("link"), o.long("shared") ?: 0, o.bool("download") ?: true, o.bool("gone") ?: false)
+        }
+    }
+}
+
+/** A copy made for a client album. */
+data class ClientCopy(
+    /** Its Google Drive file. */
+    val id: String,
+    val folder: String,
+    val photo: String,
+    /** The library entry it was made from, and that file's content (hex) then. */
+    val source: String,
+    val content: String,
+    /** The request it answers ([ClientPhoto.at]). */
+    val asked: Long,
+    val name: String,
+    val size: Long,
+    val raw: Boolean = false,
+    val gone: Boolean = false,
+) {
+    internal fun toJson() = buildJsonObject {
+        put("id", id)
+        put("folder", folder)
+        if (gone) {
+            // only that it is gone matters from here on
+            put("photo", photo)
+            put("asked", asked)
+            put("gone", true)
+            return@buildJsonObject
+        }
+        put("photo", photo)
+        put("source", source)
+        put("content", content)
+        put("asked", asked)
+        put("name", name)
+        put("size", size)
+        if (raw) put("raw", true)
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientCopy? = with(ClientAlbum) {
+            ClientCopy(
+                o.text("id") ?: return null, o.text("folder") ?: return null, o.text("photo") ?: return null, o.text("source").orEmpty(), o.text("content").orEmpty(),
+                o.long("asked") ?: 0, o.text("name").orEmpty(), o.long("size") ?: 0, o.bool("raw") ?: false, o.bool("gone") ?: false,
+            )
+        }
+    }
+}
+
+/** What came of a photo: the file LightCraft saved its edit as ([entry]), or why it didn't work ([error]). */
+data class ClientMade(val photo: String, val at: Long, val entry: String? = null, val error: String? = null) {
+    internal fun toJson() = buildJsonObject {
+        put("photo", photo)
+        put("at", at)
+        entry?.let { put("entry", it) }
+        error?.let { put("error", it) }
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientMade? = with(ClientAlbum) {
+            ClientMade(o.text("photo") ?: return null, o.long("at") ?: 0, o.text("entry"), o.text("error"))
+        }
+    }
+}
+
+/** A copy found in a client folder: [tag] is what it was stored with. */
+data class SharedCopy(val id: String, val name: String, val size: Long, val tag: String?)
+
+/**
+ * What an account can do to hand copies to a client ([Provider.sharing]; Google Drive only). It
+ * only ever touches folders and files made through it, which hold copies: never a library file.
+ */
+@StorageManagerApi
+interface ClientSharing {
+    /** The folder made for client album [tag]: [known] when it is still there, else found by its tag, else made with [name]. */
+    fun clientFolder(name: String, tag: String, known: String? = null): String
+
+    fun renameClientFolder(id: String, name: String)
+
+    /** The copies in folder [id], with the tags they were stored with. */
+    fun clientCopies(id: String): List<SharedCopy>
+
+    /** Store a copy in folder [id]; [download] false: clients can look at it only. Its file id. */
+    fun putClientCopy(id: String, name: String, mime: String, tag: String, download: Boolean, data: ByteSource, onProgress: (Long) -> Unit = {}): String
+
+    /** Whether clients can download copy [file]. */
+    fun setClientDownload(file: String, download: Boolean)
+
+    /**
+     * Let exactly [people] (Google accounts) open folder [id], or anyone with the link when empty,
+     * until [end] where the service can end it itself (people only). Nobody is sent an email. The
+     * folder's address. [CloudException.Denied] names an address Google refused.
+     */
+    fun shareClientFolder(id: String, people: List<String>, end: Long?): String
+
+    /** Nobody but the owner can open folder [id] any more (fine when it is gone). */
+    fun unshareClientFolder(id: String)
+
+    /** Delete copy [file] for good (fine when it is gone). */
+    fun deleteClientCopy(file: String)
+
+    /** Move the (emptied) folder [id] to the account's trash: anything else put in it can be restored. */
+    fun dropClientFolder(id: String)
+}

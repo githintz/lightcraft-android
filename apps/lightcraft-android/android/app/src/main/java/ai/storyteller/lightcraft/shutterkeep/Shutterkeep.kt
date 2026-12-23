@@ -240,6 +240,7 @@ object Shutterkeep {
         LibraryWorker.cancel(context)
         ImportWorker.cancel(context)
         MergeWorker.cancel(context)
+        ClientEditsWorker.cancel(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()

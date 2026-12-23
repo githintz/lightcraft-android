@@ -476,6 +476,7 @@ object CloudLibrary {
                 refreshAlbums(app, sync, engine, busy, onChange)
                 // (sets found since aren't photos: they don't bring the list up again)
                 if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
+                ClientEditsWorker.scheduleIfNew(app, sync)
                 return@withContext
             }
             step(app, "Listing the library's photos", 0, 0)
@@ -491,6 +492,7 @@ object CloudLibrary {
                 val wanted = items.filter { item -> known[item.id].let { it == null || (!it.removed && !it.local) } && !previewFile(app, item.id).isFile }
                 if (wanted.isNotEmpty()) pictures(app, sync, thumbs, wanted) {}
                 if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
+                ClientEditsWorker.scheduleIfNew(app, sync)
                 return@withContext
             }
             if (tidyLeftovers(app, engine, libraryDir, items)) onChange()
@@ -560,6 +562,7 @@ object CloudLibrary {
             refreshAlbums(app, sync, engine, busy, onChange)
             // HDR sets and panoramas Shutterkeep found or the user answered
             if (sync.mergeRecords().isNotEmpty()) MergeWorker.schedule(app)
+            ClientEditsWorker.scheduleIfNew(app, sync)
         } catch (e: Shutterkeep.Unlinked) {
             open = null
             status.update { it.copy(problem = "Shutterkeep unlinked LightCraft from the library. Its photos stay here; link again to open the ones not on this phone.") }

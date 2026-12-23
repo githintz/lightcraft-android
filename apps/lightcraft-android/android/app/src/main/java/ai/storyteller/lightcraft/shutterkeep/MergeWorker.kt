@@ -291,7 +291,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         /** Photos of a set downloaded at once. */
         private const val DOWNLOADS = 3
 
-        private val runs = Mutex()
+        /** Held by whatever develops full-size photos in the background (also [ClientEditsWorker]). */
+        internal val runs = Mutex()
         /** The usual run (not the one waiting for the charger) is working now. */
         @Volatile private var going = false
 

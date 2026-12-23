@@ -93,6 +93,10 @@ interface Provider {
      * but refuses to give them to this account.
      */
     fun readyPicture(remote: RemoteRef): ByteArray? = null
+
+    /** Handing copies to clients through this account ([ClientAlbum]); null when it can't share folders. */
+    @StorageManagerApi
+    fun clientSharing(): ClientSharing? = null
 }
 
 /**

@@ -178,6 +178,21 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-23 — Edits saved as files for Shutterkeep's client albums (Claude, CI dev-57)
+- What and why: Shutterkeep hands photos to clients as copies; an edit kept only as settings has no file to
+  copy. New `shutterkeep/ClientEditsWorker.kt`: reads the client album records (`lcclient.*`, shared library
+  `ClientAlbums.kt`), and for each photo an album waits for downloads the original into the cache, applies the
+  newest edit record (the variant shown in place of the photo), exports a full-size JPEG (quality 95) into the
+  album's `Edited` folder like "Save to Shutterkeep", and notes the file (or why not) in this device's own
+  record. In a library of its own in the cache, four photos per save, never beside a merge
+  (`MergeWorker.runs`). Started by the `CLIENT_NUDGE` broadcast and after a refresh when the records changed;
+  tells Shutterkeep with `CLIENT_EDITS_SAVED`. Runs on any network (Shutterkeep asks only on one it may use).
+- Files: `shutterkeep/ClientEditsWorker.kt` (new), `CloudLibrary.kt`, `MergeWorker.kt`, `Shutterkeep.kt`,
+  `AndroidManifest.xml`, `lightcraft-cloud/` (copy, 7a8da28); tests `ClientEditsTest.kt` (5), and
+  `editsAreSavedForAClientAlbum` in `LibraryPhotosTest` (emulator, in CI).
+- Tests run / results: shared-library and app unit tests pass; the emulator test runs in CI.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zze, steps 5 and 6.
+
 ### 2026-12-23 — A dropped HDR preview is made again (Claude, CI dev-56)
 - What and why: copied from Shutterkeep (cf4eed2). After "Not this one", `MergeWorker` drops the set's preview;
   when that answer was taken back (or lost), the set counted as previewed without a preview and was never

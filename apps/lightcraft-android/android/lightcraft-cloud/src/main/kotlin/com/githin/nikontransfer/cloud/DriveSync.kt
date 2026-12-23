@@ -927,6 +927,22 @@ class DriveSync private constructor(
         writeRecord(id, MERGE_NAME, data)
     }
 
+    // ---- client albums (`lcclient.*`, ClientAlbums.kt): one small file per album and device
+
+    /** The client album records that can be read. */
+    fun clientRecords(): List<Entry> =
+        manifest.entries().filter { it.id.startsWith(CLIENT_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+
+    /** Client album record [id], checked against its content id. */
+    fun readClientRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(CLIENT_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no client album $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("client album $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [album] as this device's record of it, replacing what it held (as [writeEditRecord]). */
+    fun writeClientRecord(album: ClientAlbum) = writeRecord(clientRecordId(album.key, fleet.device), CLIENT_NAME, album.encode())
+
     private fun writeRecord(id: String, name: String, data: ByteArray) {
         checkWritable()
         check(pulled) { "pull() first" }
@@ -1493,6 +1509,13 @@ class DriveSync private constructor(
 
         /** The key a merge record's id names. */
         fun mergeKeyOf(id: String): String? = id.removePrefix(MERGE_PREFIX).substringBeforeLast('.', "").takeIf { id.startsWith(MERGE_PREFIX) && it.isNotEmpty() }
+
+        /** Client album records: `lcclient.<album key>.<device>` ([clientRecordId], ClientAlbums.kt). */
+        const val CLIENT_PREFIX = "lcclient."
+        const val CLIENT_NAME = "shutterkeep client album"
+
+        /** The record device [device] keeps of client album [key]. */
+        fun clientRecordId(key: String, device: String): String = CLIENT_PREFIX + key + "." + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
 
         /** The edit records of the photo stored as [photoEntry] start with this. */
         fun editRecordPrefix(photoEntry: String): String = EDIT_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."

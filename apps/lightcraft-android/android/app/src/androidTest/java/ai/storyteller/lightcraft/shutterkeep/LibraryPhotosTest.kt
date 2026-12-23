@@ -11,6 +11,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.githin.nikontransfer.cloud.AccountSecret
 import com.githin.nikontransfer.cloud.AccountSettings
 import com.githin.nikontransfer.cloud.ByteArraySource
+import com.githin.nikontransfer.cloud.ClientAlbum
+import com.githin.nikontransfer.cloud.ClientPhoto
+import com.githin.nikontransfer.cloud.ClientSettings
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.FolderProvider
 import com.githin.nikontransfer.cloud.Key
@@ -302,6 +305,53 @@ class LibraryPhotosTest {
         assertEquals(5, engine.command { editOf(id) }.rating.toInt())
 
         engine.command { deletePermanently(listOf(id)) }
+        Unit
+    }
+
+    /**
+     * A client album waits for an edit that is only settings: asked, LightCraft saves it as a file
+     * in the album's Edited folder and says which one; a photo without an edit is said to have none.
+     */
+    @Test
+    fun editsAreSavedForAClientAlbum() = runBlocking {
+        val (manager, code) = library()
+        val sent = (1..2).map { n ->
+            manager.upload(PhotoFile("DSC_040$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(90, 80, 40 * n))), LocalDate.of(2026, 12, 6)), UploadOptions())
+        }
+        manager.save()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+        CloudLibrary.refresh(context, engine, force = true)
+        val r = CloudLibrary.records(context).all().getValue(sent[0].entryId)
+        val develop = JSONObject(engine.command { editOf(r.photo.toULong()) }.develop).apply { getJSONObject("light").put("exposure", 2.0) }
+        manager.pull()
+        val edit = EditRecord(r.entry, r.content, "dev-tablet", "Tablet", System.currentTimeMillis(), EditFields(develop.toString(), 0, "none", null, true), "0.20.0")
+        manager.writeEditRecord(DriveSync.editRecordId(r.entry, "dev-tablet"), edit.encode())
+        manager.writeClientRecord(
+            ClientAlbum("00112233445566778899aabbccddeeff", 1, ClientSettings("For a client", at = 1), photos = sent.mapIndexed { i, x -> x.entryId to ClientPhoto(x.entryId, 5, null, order = i) }.toMap()),
+        )
+        manager.save()
+
+        context.sendBroadcast(android.content.Intent(ClientEditsWorker.NUDGE).setPackage(context.packageName))
+        val album = withTimeout(120_000) {
+            var a: ClientAlbum
+            do {
+                delay(1_000)
+                manager.pull()
+                a = ClientAlbum.combine(manager.clientRecords().mapNotNull { ClientAlbum.decode(manager.readClientRecord(it.id)) }).values.single()
+            } while (a.wanted.any(a::waiting))
+            a
+        }
+        val file = manager.manifest.get(album.sourceOf(album.wanted[0])!!)!!
+        assertEquals("DSC_0401.jpg", file.name)
+        assertEquals("Edited", manager.manifest.get(file.parent!!)!!.name)
+        val bytes = manager.fleet.restore(file)
+        val made = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        assertEquals(600 to 400, made.width to made.height)
+        assertTrue("two stops brighter", Color.red(made.getPixel(300, 200)) > 130)
+        assertNull(album.sourceOf(album.wanted[1]))
+        assertNotNull(album.problem(album.wanted[1]))
+        engine.command { deletePermanently(CloudLibrary.records(context).all().values.map { it.photo.toULong() }) }
         Unit
     }
 }
