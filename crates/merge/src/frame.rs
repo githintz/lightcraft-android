@@ -178,13 +178,41 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
             // exposure and orientation, as a photo shot in JPEG would merge
             Err(e @ lightcraft_raw::RawError::Unsupported(_)) => {
                 raw_orientation = metadata.orientation;
-                camera_jpeg(bytes, opts).ok_or_else(|| MergeError::Decode(e.to_string()))?
+                camera_jpeg(bytes, lightcraft_raw::embedded_preview, opts).ok_or_else(|| MergeError::Decode(e.to_string()))?
             }
             Err(e) => return Err(MergeError::Decode(e.to_string())),
         }
     } else {
         lightcraft_codecs::decode(bytes, opts).map_err(|e| MergeError::Decode(e.to_string()))?
     };
+    Ok(picture_frame(d, raw_orientation, metadata, exposure, max_edge, orient))
+}
+
+/// A raw as the picture the camera put in it for its own screen, for a merge's small preview: the smallest embedded
+/// JPEG of at least [`MIN_CAMERA_JPEG`], with the raw's exposure and orientation. The raw data isn't looked at, so
+/// `bytes` may hold only the file's headers and that picture, the rest zeros. `None`: no raw, or no such picture.
+pub fn load_camera_picture(bytes: &[u8], max_edge: Option<usize>, orient: bool) -> Option<Frame> {
+    lightcraft_raw::probe(bytes)?;
+    let metadata = lightcraft_meta::extract(bytes);
+    let exposure = exif_exposure(&metadata);
+    let opts = match max_edge {
+        Some(m) => lightcraft_codecs::DecodeOptions::fit(m as u32, m as u32),
+        None => lightcraft_codecs::DecodeOptions::default(),
+    };
+    let d = camera_jpeg(bytes, |b| lightcraft_raw::embedded_preview_covering(b, MIN_CAMERA_JPEG), opts)?;
+    let orientation = metadata.orientation;
+    Some(picture_frame(d, orientation, metadata, exposure, max_edge, orient))
+}
+
+/// A decoded picture as a frame; `raw_orientation`: that of the raw it was in, for a picture that names none.
+fn picture_frame(
+    d: lightcraft_codecs::Decoded,
+    raw_orientation: Option<Orientation>,
+    metadata: Metadata,
+    exposure: Option<f64>,
+    max_edge: Option<usize>,
+    orient: bool,
+) -> Frame {
     let orientation = match raw_orientation {
         Some(o) if d.orientation <= 1 => o,
         _ => Orientation::from_exif(d.orientation),
@@ -211,15 +239,15 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
     if orient {
         f.orient();
     }
-    Ok(f)
+    f
 }
 
 /// The shortest long edge a raw's embedded JPEG may have to be merged in the raw's place: a thumbnail isn't the photo.
 const MIN_CAMERA_JPEG: u32 = 1600;
 
-/// The largest JPEG the camera put in a raw file, decoded in the colour space the raw names for it.
-fn camera_jpeg(bytes: &[u8], opts: lightcraft_codecs::DecodeOptions) -> Option<lightcraft_codecs::Decoded> {
-    let jpeg = lightcraft_raw::embedded_preview(bytes)?;
+/// The JPEG `pick` takes from a raw file, decoded in the colour space the raw names for it.
+fn camera_jpeg(bytes: &[u8], pick: impl Fn(&[u8]) -> Option<Vec<u8>>, opts: lightcraft_codecs::DecodeOptions) -> Option<lightcraft_codecs::Decoded> {
+    let jpeg = pick(bytes)?;
     let d = match lightcraft_raw::embedded_preview_color_space(bytes).filter(|_| jpeg.starts_with(&[0xff, 0xd8])) {
         Some(space) => {
             let space = match space {

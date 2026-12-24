@@ -48,4 +48,36 @@ class NefFrontTest {
         assertEquals(null, NefFront.of(ByteArraySource(ByteArray(3))))
         assertEquals(null, NefFront.of(ByteArraySource("JFIF".toByteArray())))
     }
+
+    /** The start of a JPEG of [w] x [h]: a quantisation table, then its frame. */
+    private fun jpeg(w: Int, h: Int) = byteArrayOf(-1, 0xD8.toByte(), -1, 0xDB.toByte(), 0, 4, 0, 0, -1, 0xC0.toByte(), 0, 17, 8, (h shr 8).toByte(), h.toByte(), (w shr 8).toByte(), w.toByte(), 3)
+
+    /** A NEF with a thumbnail and two pictures beside its raw data, the second [small] px wide. */
+    private fun pictures(small: Int): ByteArray {
+        val b = ByteBuffer.wrap(nef(byteArrayOf(1, 2, 3, 4)))
+        b.order(ByteOrder.LITTLE_ENDIAN)
+        // a third sub-directory, for the small picture
+        b.position(10 + 4); b.putInt(3)
+        b.position(208); b.putInt(500)
+        b.position(500); b.putShort(2)
+        for ((tag, v) in listOf(0x201 to 610_000, 0x202 to 80_000)) b.putShort(tag.toShort()).putShort(4).putInt(1).putInt(v)
+        b.position(jpegAt); b.put(jpeg(8256, 5504))
+        b.position(610_000); b.put(jpeg(small, small * 2 / 3))
+        return b.array()
+    }
+
+    @Test
+    fun `a small preview needs the headers and the smallest picture that is large enough`() {
+        val parts = NefFront.forPreview(ByteArraySource(pictures(1620)))!!
+        assertEquals(listOf(320L * 1024, 610_000L, 80_000L), listOf(parts.head, parts.jpegAt, parts.jpegLength))
+        // too small a picture: the large one
+        assertEquals(jpegAt.toLong(), NefFront.forPreview(ByteArraySource(pictures(640)))!!.jpegAt)
+    }
+
+    @Test
+    fun `a file without such a picture is needed whole`() {
+        assertEquals(null, NefFront.forPreview(ByteArraySource(nef(highEfficiency))))
+        assertEquals(null, NefFront.forPreview(ByteArraySource(pictures(1620).copyOf(1000))))
+        assertEquals(null, NefFront.forPreview(ByteArraySource(ByteArray(3))))
+    }
 }

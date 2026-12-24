@@ -161,22 +161,31 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val used = set.used
         notify(app, "Looking at ${used.size} photos for ${what(set)}")
         val began = now()
-        val files = try {
-            originals(app, key, used)
-        } catch (e: CloudException.NotFound) {
-            write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = "A photo is no longer in the library", previewOf = used) }
-            return
-        }
         val png = File(scratch(app, key), "preview.png")
-        val outcome = runCatching {
+        fun make(files: List<File>) = runCatching {
             withSession(app, key) { session ->
                 val ids = files.map { importOne(session, it) }
                 val info = Json.parseToJsonElement(session.execute(command(set), params(set, ids, preview = png).toString())).jsonObject
                 val jpeg = png.takeIf { it.isFile }?.let { toJpeg(it.readBytes(), PREVIEW_EDGE, 82) }
                 Triple(info, jpeg, ids)
             }
+        }.also { png.delete() }
+        var small: SmallPhotos? = null
+        val outcome = try {
+            small = smallPhotos(app, key, used)
+            val first = small?.let { make(it.files) }
+            // only a photo that couldn't be read is worth all of the files; photos that don't fit together stay so
+            if (first == null || first.exceptionOrNull()?.message?.contains("/$SMALL/") == true) {
+                first?.exceptionOrNull()?.let { log("the camera's small pictures don't do for ${what(set)}: ${plain(it.message)}") }
+                small = null
+                make(originals(app, key, used))
+            } else first
+        } catch (e: CloudException.NotFound) {
+            write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = "A photo is no longer in the library", previewOf = used) }
+            return
+        } finally {
+            File(File(cacheDir(app), key), SMALL).deleteRecursively()
         }
-        png.delete()
         val result = outcome.getOrElse { e ->
             Log.i(TAG, "no preview of $key: $e")
             log("no preview of ${what(set)} of ${used.size}: ${e.message?.take(200)}")
@@ -190,8 +199,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = if (tooNarrow) "The photos don't overlap into a wider picture" else "No preview", previewOf = used) }
             return
         }
-        log("preview of ${what(set)} of ${used.size} photos made in ${(now() - began) / 1000} s")
-        write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info), error = null) }
+        log("preview of ${what(set)} of ${used.size} photos made in ${(now() - began) / 1000} s" + (small?.let { ", ${"%.1f".format(java.util.Locale.ROOT, it.bytes / 1e6)} MB downloaded" } ?: ", from the whole files"))
+        write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info, small?.highEfficiency == true), error = null) }
     }
 
     /**
@@ -334,6 +343,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         }
         if (preview != null) {
             put("preview", true)
+            // the pictures the camera made, for photos of which only those were downloaded (and any other: the same picture sooner)
+            put("cameraPictures", true)
             put("previewPath", preview.absolutePath)
         }
     }
@@ -347,11 +358,11 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         return native < 0.7 * 1.4
     }
 
-    private fun note(set: MergeSet, info: JsonObject): String? =
+    private fun note(set: MergeSet, info: JsonObject, highEfficiency: Boolean = false): String? =
         listOfNotNull(
             facts(set, info),
             // High Efficiency NEFs can't be decoded: the full-size JPEGs in them were merged
-            "from the camera's JPEGs".takeIf { (info["cameraJpegs"]?.jsonPrimitive?.longOrNull ?: 0L) > 0 },
+            "from the camera's JPEGs".takeIf { highEfficiency || (info["cameraJpegs"]?.jsonPrimitive?.longOrNull ?: 0L) > 0 },
         ).joinToString(" · ").ifEmpty { null }
 
     private fun facts(set: MergeSet, info: JsonObject): String? = runCatching {
@@ -431,7 +442,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         private fun now() = System.currentTimeMillis()
 
-        internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/originals/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"
+        internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/(originals|small)/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"
 
         private fun cacheDir(context: Context) = File(context.cacheDir, "merges")
 
@@ -446,13 +457,41 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             val turns = Semaphore(DOWNLOADS)
             return coroutineScope {
                 photos.zip(names).mapIndexed { i, (id, name) ->
-                    val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+                    val safe = safeName(name)
                     async {
                         File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) turns.withPermit { CloudLibrary.downloadForMerge(context, id, f) } }
                     }
                 }.awaitAll()
             }
         }
+
+        /** Photos of a set of which only the camera's own small pictures were downloaded, [bytes] in all; [highEfficiency]: some can't be decoded, so the full size comes from the camera's JPEGs. */
+        private class SmallPhotos(val files: List<File>, val bytes: Long, val highEfficiency: Boolean)
+        private const val SMALL = "small"
+
+        /**
+         * [photos] as a small preview needs them ([CloudLibrary.downloadForPreview]); null when one of
+         * them isn't laid out for it, or when their originals are here already.
+         */
+        private suspend fun smallPhotos(context: Context, key: String, photos: List<String>): SmallPhotos? {
+            val set = File(cacheDir(context), key)
+            if ((File(set, "originals").list { _, n -> !n.endsWith(".part") }?.size ?: 0) >= photos.size) return null
+            val names = CloudLibrary.withLibrary(context) { sync ->
+                photos.map { id -> sync.manifest.get(id)?.takeIf { !it.trashed }?.name ?: throw CloudException.NotFound("$id is gone") }
+            }
+            if (names.any { !it.endsWith(".nef", ignoreCase = true) }) return null
+            val turns = Semaphore(DOWNLOADS)
+            val got = coroutineScope {
+                photos.zip(names).mapIndexed { i, (id, name) ->
+                    async { File(File(set, SMALL), "%02d-%s".format(i, safeName(name))).let { f -> turns.withPermit { CloudLibrary.downloadForPreview(context, id, f) }?.let { f to it } } }
+                }.awaitAll()
+            }
+            if (got.any { it == null }) return null
+            val all = got.filterNotNull()
+            return SmallPhotos(all.map { it.first }, all.sumOf { it.second.downloaded }, all.any { it.second.highEfficiency })
+        }
+
+        private fun safeName(name: String) = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
 
         /** A LightCraft library of its own for one set (in the cache), closed after [block]. */
         private fun <T> withSession(context: Context, key: String, block: (MobileSession) -> T): T {

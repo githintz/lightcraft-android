@@ -1342,6 +1342,37 @@ object CloudLibrary {
 
     private const val FRONT_CHUNK = 4 shl 20
 
+    /** A photo as a merge's small preview needs it: the bytes [downloaded], and whether its raw data can't be decoded ([NefFront.of]). */
+    class ForPreview(val downloaded: Long, val highEfficiency: Boolean)
+
+    /**
+     * Of library file [entry], a NEF, only its headers and the camera's 1620 px picture, in their
+     * places in [target], the rest left empty: for a merge's small preview, about 1.3 MB of 50. Null
+     * (and nothing written) when the file isn't laid out so.
+     */
+    suspend fun downloadForPreview(context: Context, entry: String, target: File): ForPreview? = withContext(Dispatchers.IO) {
+        if (!target.name.endsWith(".nef", ignoreCase = true)) return@withContext null
+        val sync = library(context.applicationContext, fresh = false)
+        val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
+        val (_, reader) = sync.fleet.reader(e, pieces = true)
+        val parts = NefFront.forPreview(reader) ?: return@withContext null
+        currentCoroutineContext().ensureActive()
+        val head = ByteArray(parts.head.toInt()).also { reader.read(0, it, 0, it.size) }
+        val picture = ByteArray(parts.jpegLength.toInt()).also { reader.read(parts.jpegAt, it, 0, it.size) }
+        val highEfficiency = NefFront.of(reader) != null
+        currentCoroutineContext().ensureActive()
+        target.parentFile?.mkdirs()
+        val part = File(target.parentFile, target.name + ".part")
+        java.io.RandomAccessFile(part, "rw").use { f ->
+            f.setLength(e.size)
+            f.write(head)
+            f.seek(parts.jpegAt)
+            f.write(picture)
+        }
+        if (!part.renameTo(target)) { part.delete(); return@withContext null }
+        ForPreview(parts.bytes, highEfficiency)
+    }
+
     /**
      * Keep [file], just made here and saved to the library as [entry], as that photo's original on
      * this phone: opening it in LightCraft doesn't download it again. Only the last few are kept

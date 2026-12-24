@@ -25,7 +25,7 @@ pub mod ransac;
 pub mod refine;
 pub mod synth;
 
-pub use frame::{Frame, FrameColor, RawColour, load_frame, load_frame_with};
+pub use frame::{Frame, FrameColor, RawColour, load_camera_picture, load_frame, load_frame_with};
 pub use hdr::{Deghost, HdrOptions, HdrResult, merge_hdr};
 pub use output::{DngSamples, write_linear_dng};
 pub use pano::{PanoOptions, PanoResult, Projection, stitch};

@@ -252,7 +252,9 @@ fn a_phone_gives_a_merge_a_quarter_of_its_memory_unless_it_was_closed_before() {
     assert_eq!(room(gb, 12 * gb, true), gb / 4 * 3);
     assert_eq!(room(8 * gb, 12 * gb, false), 6 * gb);
     let (_, f) = crate::merge::parse("merge.hdr", &json!({"careful": true})).unwrap();
-    assert!(f.careful);
+    assert!(f.careful && !f.camera_pictures);
+    let (_, f) = crate::merge::parse("merge.hdr", &json!({"cameraPictures": true})).unwrap();
+    assert!(f.camera_pictures);
 }
 
 #[test]

@@ -178,6 +178,20 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — A merge's preview downloads 1.3 MB a photo, not all of it (Claude, CI dev-62)
+- What and why: a 1024 px preview of an HDR set or panorama downloaded every original (45 to 60 MB; 7 MB of a High
+  Efficiency NEF). `NefFront.forPreview` finds a NEF's headers (320 KB) and the smallest picture of 1600 px or more the camera
+  put in it (1620 x 1080, 0.4 to 1 MB); `CloudLibrary.downloadForPreview` writes them in their places in an otherwise empty
+  file (`merges/<set>/small`, deleted after the preview). The engine's `merge.*` commands take `cameraPictures` (previews
+  only): `lightcraft_merge::load_camera_picture` uses that picture with the raw's exposure and orientation. A photo that
+  can't be read that way, and files that aren't NEFs: the whole originals as before. The originals are now downloaded when
+  the user taps Merge. The set's note still says "from the camera's JPEGs" when a photo is High Efficiency.
+- Files: `shutterkeep/NefFront.kt`, `CloudLibrary.kt`, `MergeWorker.kt`, `crates/merge/src/frame.rs`, `lib.rs`,
+  `crates/engine/src/merge.rs`; tests `NefFrontTest.kt` (+2), `crates/merge/tests/it/camera_jpeg.rs` (+1), `crates/engine/src/tests/merge.rs`.
+- Tests run / results: the app's unit tests, the engine's merge tests and the merge crate's camera picture tests pass.
+  Tried on five real NEFs (Z 6, Z 8); a preview of three real Z 8 files cut down this way: 0.8 s, before 2.4 s, and the picture is right.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zzj.
+
 ### 2026-12-24 — Merges on battery when wanted; mask handles keep their size when zoomed (Claude, CI dev-61)
 - What and why: the owner's requests. (1) Menu › Shutterkeep › "Merge only while charging" (`LibrarySettings.mergeCharging`, on by
   default). Off, or with the album's own setting off, a full-size merge also starts on battery, not below 20 %

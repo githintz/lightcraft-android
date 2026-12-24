@@ -2,7 +2,7 @@
 
 use lightcraft_codecs::encode::{ChromaSubsampling, EncodeImage, EncodeMeta, Samples, encode_jpeg};
 use lightcraft_geom::Orientation;
-use lightcraft_merge::frame::load_frame;
+use lightcraft_merge::frame::{load_camera_picture, load_frame};
 use lightcraft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
 
 /// A NEF as the Z 8 writes it in High Efficiency: a JPEG XS strip, and a `w` × `h` JPEG of the photo beside it;
@@ -54,6 +54,20 @@ fn a_high_efficiency_nef_is_merged_from_the_cameras_jpeg() {
     assert!((full.exposure.unwrap() - ev).abs() < 1e-6, "the raw's own exposure: {:?}", full.exposure);
     let small = load_frame(&bytes, Some(1024), true).unwrap();
     assert_eq!((small.width(), small.height(), small.orientation), (683, 1024, Orientation::Normal));
+}
+
+#[test]
+fn a_preview_takes_the_cameras_picture_and_leaves_the_raw_data_alone() {
+    let mut bytes = he_nef(2400, 1600);
+    // the raw data never downloaded
+    let at = bytes.windows(4).position(|w| w == [0xff, 0x10, 0xff, 0x50]).unwrap();
+    bytes[at..at + 64].fill(0);
+    let f = load_camera_picture(&bytes, Some(1024), true).unwrap();
+    assert_eq!((f.width(), f.height(), f.raw, f.orientation), (683, 1024, false, Orientation::Normal));
+    assert!((f.exposure.unwrap() - (200.0f64 / 50.0 / 64.0).log2()).abs() < 1e-6);
+    // a thumbnail isn't enough, and a plain JPEG is no raw
+    assert!(load_camera_picture(&he_nef(640, 424), Some(1024), true).is_none());
+    assert!(load_camera_picture(&[0xff, 0xd8, 0xff, 0xd9], Some(1024), true).is_none());
 }
 
 #[test]

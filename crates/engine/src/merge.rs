@@ -75,6 +75,9 @@ pub struct MergeFinish {
     pub max_edge: Option<usize>,
     /// Hold the photos to the memory that is free right now (the app was closed during this merge before).
     pub careful: bool,
+    /// Preview only: from the picture the camera put in each raw ([`lightcraft_merge::load_camera_picture`]), so the
+    /// files may hold only their headers and that picture.
+    pub camera_pictures: bool,
 }
 
 /// Reads a source photo's bytes (by catalog path).
@@ -127,14 +130,24 @@ impl MergeJob {
         let one = |(_, path): &(PhotoId, String)| {
             let edge = Some(held.load(std::sync::atomic::Ordering::Relaxed)).filter(|e| *e > 0);
             let bytes = (self.read)(path)?;
+            let step = || {
+                let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                progress(span.0 + (span.1 - span.0) * k as f32 / n as f32, "Reading photos");
+            };
+            if self.preview.is_some()
+                && self.finish.camera_pictures
+                && let Some(f) = lightcraft_merge::load_camera_picture(&bytes, edge, orient)
+            {
+                step();
+                return Ok(f);
+            }
             // a raw without colour matrices of its own starts from the colour it has when opened alone (#965)
             let f = lightcraft_merge::load_frame_with(&bytes, edge, orient, &crate::camera_preview::starting_colour_tags)
                 .map_err(|e| format!("{path}: {e}"));
             if f.as_ref().is_ok_and(|f| !f.raw) && lightcraft_raw::probe(&bytes).is_some() {
                 camera_jpegs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            progress(span.0 + (span.1 - span.0) * k as f32 / n as f32, "Reading photos");
+            step();
             f
         };
         // Full-size photos are decoded one at a time (the demosaic is parallel inside): decoding several 60 MP raws at
@@ -466,6 +479,7 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
         show_overlay: p.get("showOverlay").and_then(Value::as_bool).unwrap_or(false),
         max_edge: p.get("maxEdge").and_then(Value::as_u64).filter(|v| *v >= 1024).map(|v| v as usize),
         careful: p.get("careful").and_then(Value::as_bool).unwrap_or(false),
+        camera_pictures: p.get("cameraPictures").and_then(Value::as_bool).unwrap_or(false),
     };
     Ok((kind, finish))
 }

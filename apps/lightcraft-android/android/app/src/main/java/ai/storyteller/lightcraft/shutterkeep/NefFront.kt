@@ -13,18 +13,52 @@ internal object NefFront {
      * Null when all of it is needed (its raw data can be decoded), or when it isn't laid out so.
      */
     fun of(src: ByteSource): Long? = runCatching {
-        val t = Tiff(src)
-        val main = t.ifd(t.u32(4))
-        val ifds = listOf(main) + main.offsets(SUB_IFDS).take(MAX_SUBS).map(t::ifd)
+        val ifds = Tiff(src).ifds()
         val raw = ifds.filter { it.value(COMPRESSION) == NIKON }.maxByOrNull { it.value(WIDTH) ?: 0 } ?: return null
         val start = raw.offsets(STRIP_OFFSETS).singleOrNull()?.takeIf { it > 0 } ?: return null
         val magic = ByteArray(JPEG_XS.size).also { src.read(start, it, 0, it.size) }
         if (!magic.contentEquals(JPEG_XS)) return null
         // its large JPEG, whole, before the raw data
-        val jpeg = ifds.mapNotNull { i -> i.value(JPEG_AT)?.let { at -> i.value(JPEG_LENGTH)?.let { at to it } } }.maxByOrNull { it.second } ?: return null
+        val jpeg = jpegs(ifds).maxByOrNull { it.second } ?: return null
         if (jpeg.second < MIN_JPEG || jpeg.first + jpeg.second > start) return null
         minOf(src.size, start + INTO_RAW)
     }.getOrElse { if (it is java.io.IOException) throw it else null }
+
+    /** The parts of a NEF (from, length) that a small preview of a merge needs. */
+    class Parts(val head: Long, val jpegAt: Long, val jpegLength: Long) {
+        val bytes get() = head + jpegLength
+    }
+
+    /**
+     * What a small preview needs of [src]: its headers, with the exposure, and the smallest picture
+     * of [PICTURE_EDGE] px or more the camera put in it (1620 px, about 1 MB of a 50 MB file). Null
+     * when it isn't laid out so.
+     */
+    fun forPreview(src: ByteSource): Parts? = runCatching {
+        val head = minOf(src.size, HEAD)
+        val t = Tiff(src)
+        // the directories themselves all in the headers
+        val ifds = t.ifds().takeIf { t.furthest <= head } ?: return null
+        val (at, length) = jpegs(ifds).filter { (at, n) -> at > 0 && n in MIN_PICTURE..MAX_PICTURE && at + n <= src.size }.sortedBy { it.second }
+            .firstOrNull { (at, n) -> longEdge(src, at, n) >= PICTURE_EDGE } ?: return null
+        Parts(head, at, length)
+    }.getOrElse { if (it is java.io.IOException) throw it else null }
+
+    private fun jpegs(ifds: List<Ifd>) = ifds.mapNotNull { i -> i.value(JPEG_AT)?.let { at -> i.value(JPEG_LENGTH)?.let { at to it } } }
+
+    /** The long edge (px) the JPEG at [at] says it has; 0 when it is none. */
+    private fun longEdge(src: ByteSource, at: Long, length: Long): Int {
+        val b = ByteArray(minOf(length, JPEG_HEAD).toInt()).also { src.read(at, it, 0, it.size) }
+        fun u16(i: Int) = ((b[i].toInt() and 255) shl 8) or (b[i + 1].toInt() and 255)
+        if (u16(0) != 0xFFD8) return 0
+        var p = 2
+        while (p + 9 <= b.size && (b[p].toInt() and 255) == 0xFF) {
+            val marker = b[p + 1].toInt() and 255
+            if (marker in 0xC0..0xC2) return maxOf(u16(p + 5), u16(p + 7))
+            p += 2 + u16(p + 2)
+        }
+        return 0
+    }
 
     private class Ifd(private val t: Tiff, private val entries: Map<Int, Long>) {
         private fun type(e: Long) = t.u16(e + 2)
@@ -39,7 +73,12 @@ internal object NefFront {
 
     private class Tiff(private val src: ByteSource) {
         private val little = bytes(0, 2).let { b -> if (b[0] == 'I'.code.toByte()) true else if (b[0] == 'M'.code.toByte()) false else error("not a TIFF") }
+        /** The end of the furthest byte looked at. */
+        var furthest = 0L
+            private set
+        fun ifds(): List<Ifd> { val main = ifd(u32(4)); return listOf(main) + main.offsets(SUB_IFDS).take(MAX_SUBS).map(::ifd) }
         private fun bytes(at: Long, n: Int): ByteArray {
+            furthest = maxOf(furthest, at + n)
             require(at >= 0 && at + n <= src.size) { "outside the file" }
             return ByteArray(n).also { src.read(at, it, 0, n) }
         }
@@ -59,6 +98,13 @@ internal object NefFront {
     private const val MAX_SUBS = 8
     private const val MAX_ENTRIES = 512
     private const val MIN_JPEG = 500_000L
+    /** What [forPreview] takes of a file's beginning (a Z 8's and Z 6's headers end within 275 KB): one request ([PieceReader.HEAD]). */
+    private const val HEAD = 320L * 1024
+    /** The engine takes no smaller picture for the photo. */
+    private const val PICTURE_EDGE = 1600
+    private const val MIN_PICTURE = 50_000L
+    private const val MAX_PICTURE = 16_000_000L
+    private const val JPEG_HEAD = 4096L
     /** The engine tells the kind of file from the first bytes of its raw data. */
     private const val INTO_RAW = 4096L
     /** How High Efficiency raw data (JPEG XS) begins. */
