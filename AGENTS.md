@@ -178,6 +178,17 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — The merge engine as a program; merges shared between devices (Claude, CI dev-63)
+- What and why: for Shutterkeep's worker, which makes HDR merges on a Linux computer. New `apps/lightcraft-merge` (package
+  `lightcraft-merge-tool`, program `lightcraft-merge`): one preview or full-size merge as JSON on standard input, the answer
+  as JSON on standard output, through `MobileSession`; memory held to `LIGHTCRAFT_MERGE_MB`. In the app: `MergeWorker` says how long
+  other devices should leave a set to this phone (`workUntil`: 2 hours while merging, 6 while only the DNG is to be saved) and
+  takes over one whose time is up on another device (`freed`). `NefFront` and the partial downloads moved to the shared library (`MergeFiles`).
+- Files: `apps/lightcraft-merge/` (new), `Cargo.toml`, `Cargo.lock`, `app/.../shutterkeep/MergeWorker.kt`, `CloudLibrary.kt`,
+  `NefFront.kt` and its test (moved), `lightcraft-cloud/` (copied from Shutterkeep, 6d85eaa).
+- Tests run / results: app unit tests pass; the program merged three real Z 8 NEFs through the worker's tests (about 20 s on 4 cores, no graphics card).
+- Not yet checked (needs a phone): taking over a merge from another device.
+
 ### 2026-12-24 — A merge's preview downloads 1.3 MB a photo, not all of it (Claude, CI dev-62)
 - What and why: a 1024 px preview of an HDR set or panorama downloaded every original (45 to 60 MB; 7 MB of a High
   Efficiency NEF). `NefFront.forPreview` finds a NEF's headers (320 KB) and the smallest picture of 1600 px or more the camera

@@ -56,6 +56,9 @@ interface Provider {
     /** Whether this account can keep plain copies: files as themselves, outside the app folder ([PlainKey]). */
     val plainFiles: Boolean get() = false
 
+    /** How much may be downloaded from this service a day, when it is known to have a limit (bytes). */
+    val dailyAllowance: Long? get() = null
+
     /**
      * Store [data] as a new plain file at [path] (folder names from the account's top, then the
      * file's), folders made as needed. A file already there is never replaced: the name gets

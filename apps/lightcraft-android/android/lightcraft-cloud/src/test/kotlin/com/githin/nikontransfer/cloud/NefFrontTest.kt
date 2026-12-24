@@ -1,10 +1,9 @@
-package ai.storyteller.lightcraft.shutterkeep
+package com.githin.nikontransfer.cloud
 
-import com.githin.nikontransfer.cloud.ByteArraySource
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
 
 class NefFrontTest {
     private val jpegAt = 4096

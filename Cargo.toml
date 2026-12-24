@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/lightcraft-android", "apps/lightcraft-android/bindgen"]
+members = ["crates/*", "apps/lightcraft-android", "apps/lightcraft-android/bindgen", "apps/lightcraft-merge"]
 
 [workspace.package]
 version = "0.20.0"

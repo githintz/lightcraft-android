@@ -215,6 +215,7 @@ data class MergeRecord(
             if (s.again) put("again", true)
             s.work?.let { put("work", it.tag) }
             if (s.workAt > 0) put("workAt", s.workAt)
+            if (s.workUntil > 0 && s.work == MergeWork.MERGING) put("workUntil", s.workUntil)
             s.progress?.let { put("progress", it) }
             s.error?.let { put("error", it) }
             s.preview?.let { put("preview", Base64.getEncoder().encodeToString(it)) }
@@ -263,6 +264,7 @@ data class MergeRecord(
                         again = (o["again"] as? JsonPrimitive)?.booleanOrNull ?: false,
                         work = MergeWork.of(o.text("work")),
                         workAt = o.long("workAt") ?: 0,
+                        workUntil = o.long("workUntil") ?: 0,
                         progress = o["progress"]?.jsonPrimitive?.doubleOrNull,
                         error = o.text("error"),
                         preview = o.text("preview")?.let { runCatching { Base64.getMimeDecoder().decode(it) }.getOrNull() },
@@ -339,6 +341,8 @@ data class MergeSet(
     val again: Boolean = false,
     val work: MergeWork? = null,
     val workAt: Long = 0,
+    /** While [MergeWork.MERGING]: until when other devices leave this set to the one merging it ([freed]). */
+    val workUntil: Long = 0,
     /** 0–1 while [MergeWork.MERGING]. */
     val progress: Double? = null,
     val error: String? = null,
@@ -365,13 +369,16 @@ data class MergeSet(
 
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
         bracket == other.bracket && decision == other.decision && decisionAt == other.decisionAt && leaveOut == other.leaveOut &&
-        shape == other.shape && again == other.again && work == other.work && workAt == other.workAt && progress == other.progress && error == other.error &&
+        shape == other.shape && again == other.again && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
         (preview?.contentEquals(other.preview ?: ByteArray(0)) ?: (other.preview == null)) && previewOf == other.previewOf &&
         note == other.note && result == other.result && picture == other.picture
 
     override fun hashCode(): Int = arrayOf<Any?>(kind, album, photos, decision, decisionAt, work, workAt, result).contentHashCode()
 
     companion object {
+        /** How the name of a computer running the worker begins in [workDeviceName]. */
+        const val WORKER = "Shutterkeep worker"
+
         /** A set's key: its kind and photos. */
         fun keyOf(kind: MergeKind, photos: List<String>): String =
             "s" + hex(sha256((kind.tag + "\n" + photos.sorted().joinToString("\n")).toByteArray(Charsets.UTF_8))).take(16)
@@ -419,7 +426,7 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
                 var s = base
                 if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape, again = decided.again)
                 if (worked != null) s = s.copy(
-                    work = worked.work, workAt = worked.workAt, progress = worked.progress, error = worked.error, preview = worked.preview,
+                    work = worked.work, workAt = worked.workAt, workUntil = worked.workUntil, progress = worked.progress, error = worked.error, preview = worked.preview,
                     previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture,
                     workDevice = worked.workDevice, workDeviceName = worked.workDeviceName,
                 )
@@ -430,6 +437,19 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
             return MergeState(sets, albums)
         }
     }
+}
+
+/** How long a set is left to the device that began its full-size merge, when its record doesn't say. */
+const val MERGE_LEASE_MS = 6L * 3600 * 1000
+
+/**
+ * The set as [device] may work on it at [now]: a full-size merge that another device began and
+ * hasn't finished in its time ([MergeSet.workUntil]) waits to be made again, by whoever comes first.
+ */
+fun MergeSet.freed(device: String, now: Long): MergeSet {
+    if (work != MergeWork.MERGING || workDevice == device) return this
+    val until = if (workUntil > 0) workUntil else workAt + MERGE_LEASE_MS
+    return if (now < until) this else copy(work = MergeWork.PREVIEWED, workUntil = 0, progress = null)
 }
 
 /** What the merging app should do next with a set; null: nothing. */

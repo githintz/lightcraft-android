@@ -1,13 +1,86 @@
-package ai.storyteller.lightcraft.shutterkeep
+package com.githin.nikontransfer.cloud
 
-import com.githin.nikontransfer.cloud.ByteSource
+import java.io.File
+import java.io.RandomAccessFile
+
+/**
+ * As much of a library photo as a merge needs, for the apps that merge (LightCraft on the phone and
+ * the worker on a computer): a file of the photo's full length with only those parts filled in, the
+ * rest left empty.
+ */
+object MergeFiles {
+    /** A photo as a merge's small preview needs it: the bytes [downloaded], and whether its raw data can't be decoded ([NefFront.of]). */
+    class Small(val downloaded: Long, val highEfficiency: Boolean)
+
+    /**
+     * Of library file [entry], a NEF, only its headers and the camera's 1620 px picture, in their
+     * places in [target]: for a merge's small preview, about 1.3 MB of 50. Null (and nothing
+     * written) when the file isn't laid out so. [check] is called between downloads and may throw
+     * to stop.
+     */
+    fun small(sync: DriveSync, entry: String, target: File, check: () -> Unit = {}): Small? {
+        if (!target.name.endsWith(".nef", ignoreCase = true)) return null
+        val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
+        val (_, reader) = sync.fleet.reader(e, pieces = true)
+        val parts = NefFront.forPreview(reader) ?: return null
+        check()
+        val head = ByteArray(parts.head.toInt()).also { reader.read(0, it, 0, it.size) }
+        val picture = ByteArray(parts.jpegLength.toInt()).also { reader.read(parts.jpegAt, it, 0, it.size) }
+        val highEfficiency = NefFront.of(reader) != null
+        check()
+        return write(target, e.size) { f ->
+            f.write(head)
+            f.seek(parts.jpegAt)
+            f.write(picture)
+            Small(parts.bytes, highEfficiency)
+        }
+    }
+
+    /**
+     * Of library file [entry], when it is a High Efficiency NEF, the front a full-size merge needs
+     * ([NefFront.of]) in [target]: the bytes downloaded. Null (and nothing written) when all of the
+     * file is needed: download it whole then.
+     */
+    fun front(sync: DriveSync, entry: String, target: File, check: () -> Unit = {}): Long? {
+        if (!target.name.endsWith(".nef", ignoreCase = true)) return null
+        val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
+        val (_, reader) = sync.fleet.reader(e, pieces = true)
+        val front = NefFront.of(reader)?.takeIf { it < e.size } ?: return null
+        return write(target, e.size) { f ->
+            val chunk = ByteArray(CHUNK)
+            var at = 0L
+            while (at < front) {
+                check()
+                val n = minOf(front - at, chunk.size.toLong()).toInt()
+                reader.read(at, chunk, 0, n)
+                f.write(chunk, 0, n)
+                at += n
+            }
+            front
+        }
+    }
+
+    private fun <T> write(target: File, size: Long, fill: (RandomAccessFile) -> T): T? {
+        target.parentFile?.mkdirs()
+        val part = File(target.parentFile, target.name + ".part")
+        try {
+            part.delete()
+            val r = RandomAccessFile(part, "rw").use { f -> f.setLength(size); fill(f) }
+            return r.takeIf { part.renameTo(target) }
+        } finally {
+            part.delete()
+        }
+    }
+
+    private const val CHUNK = 4 shl 20
+}
 
 /**
  * Nikon's High Efficiency NEFs can't be decoded: a merge uses the camera's full-size JPEG inside
  * them, which comes before the raw data. So the front of the file is all it needs, about a quarter
  * of it (7 of 35 MB from a Z 8).
  */
-internal object NefFront {
+object NefFront {
     /**
      * How much of the front of [src], a NEF, a merge needs: up to where its raw data has begun.
      * Null when all of it is needed (its raw data can be decoded), or when it isn't laid out so.

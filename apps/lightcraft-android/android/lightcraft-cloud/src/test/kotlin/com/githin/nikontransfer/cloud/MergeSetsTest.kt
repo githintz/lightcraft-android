@@ -156,4 +156,23 @@ class MergeSetsTest {
         assertEquals("s0123", DriveSync.mergeKeyOf(id))
         assertEquals(MergeSet.keyOf(MergeKind.HDR, listOf("b", "a")), MergeSet.keyOf(MergeKind.HDR, listOf("a", "b")))
     }
+
+    @Test
+    fun `a merge another device gave up on is free again after its time, not before`() {
+        val set = MergeSet(MergeKind.HDR, "drive.album", listOf("drive.1", "drive.2"), decision = MergeDecision.MERGE, decisionAt = t0,
+            work = MergeWork.MERGING, workAt = t0 + 1000, workUntil = t0 + 60_000, picture = "drive.9", workDevice = "dev-a", workDeviceName = "Phone")
+        val read = assertNotNull(MergeRecord.decode(MergeRecord("s1", "dev-a", "Phone", set = set).encode())!!.set)
+        assertEquals(t0 + 60_000, read.workUntil)
+        assertNull(read.freed("dev-b", t0 + 59_000).nextStep(null, charging = true))
+        assertEquals(MergeStep.MERGE, read.freed("dev-b", t0 + 60_000).nextStep(null, charging = true))
+        assertEquals("drive.9", read.freed("dev-b", t0 + 60_000).picture, "whoever takes over knows of the picture already saved")
+        // the device merging it decides for itself
+        assertEquals(MergeWork.MERGING, read.freed("dev-a", t0 + 60_000).work)
+        // a record of an app that doesn't know about this yet
+        val old = read.copy(workUntil = 0)
+        assertNull(old.freed("dev-b", t0 + 3_600_000).nextStep(null, charging = true))
+        assertEquals(MergeStep.MERGE, old.freed("dev-b", t0 + 1000 + MERGE_LEASE_MS).nextStep(null, charging = true))
+        // only a merge going on carries a time
+        assertEquals(0, MergeRecord.decode(MergeRecord("s1", "dev-a", "Phone", set = set.copy(work = MergeWork.DONE)).encode())!!.set!!.workUntil)
+    }
 }

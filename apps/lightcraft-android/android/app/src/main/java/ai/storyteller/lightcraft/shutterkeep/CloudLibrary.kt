@@ -13,6 +13,7 @@ import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.MediaInspector
 import com.githin.nikontransfer.cloud.MediaItem
 import com.githin.nikontransfer.cloud.MediaKind
+import com.githin.nikontransfer.cloud.MergeFiles
 import com.githin.nikontransfer.cloud.MediaLibrary
 import com.githin.nikontransfer.cloud.MediaSource
 import com.githin.nikontransfer.cloud.ThumbPacks
@@ -1304,73 +1305,24 @@ object CloudLibrary {
 
     /**
      * As much of library file [entry] as a merge needs, in [target]: all of it ([downloadEntry]), or
-     * of a High Efficiency NEF its front ([NefFront]), the rest left empty. Returns the bytes downloaded.
+     * of a High Efficiency NEF its front ([MergeFiles.front]), the rest left empty. Returns the bytes downloaded.
      */
     suspend fun downloadForMerge(context: Context, entry: String, target: File): Long = withContext(Dispatchers.IO) {
         val app = context.applicationContext
-        if (target.name.endsWith(".nef", ignoreCase = true)) {
-            val part = File(target.parentFile, target.name + ".part")
-            try {
-                target.parentFile?.mkdirs()
-                val sync = library(app, fresh = false)
-                val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
-                val (_, reader) = sync.fleet.reader(e, pieces = true)
-                val front = NefFront.of(reader)
-                if (front != null && front < e.size) {
-                    java.io.RandomAccessFile(part, "rw").use { f ->
-                        f.setLength(e.size)
-                        val chunk = ByteArray(FRONT_CHUNK)
-                        var at = 0L
-                        while (at < front) {
-                            currentCoroutineContext().ensureActive()
-                            val n = minOf(front - at, chunk.size.toLong()).toInt()
-                            reader.read(at, chunk, 0, n)
-                            f.write(chunk, 0, n)
-                            at += n
-                        }
-                    }
-                    if (part.renameTo(target)) return@withContext front
-                }
-            } catch (e: CloudException) {
-                Log.i(TAG, "all of ${target.name} instead of its front: $e")
-            }
-            part.delete()
+        try {
+            val job = currentCoroutineContext()
+            MergeFiles.front(library(app, fresh = false), entry, target) { job.ensureActive() }?.let { return@withContext it }
+        } catch (e: CloudException) {
+            Log.i(TAG, "all of ${target.name} instead of its front: $e")
         }
         downloadEntry(app, entry, target)
         target.length()
     }
 
-    private const val FRONT_CHUNK = 4 shl 20
-
-    /** A photo as a merge's small preview needs it: the bytes [downloaded], and whether its raw data can't be decoded ([NefFront.of]). */
-    class ForPreview(val downloaded: Long, val highEfficiency: Boolean)
-
-    /**
-     * Of library file [entry], a NEF, only its headers and the camera's 1620 px picture, in their
-     * places in [target], the rest left empty: for a merge's small preview, about 1.3 MB of 50. Null
-     * (and nothing written) when the file isn't laid out so.
-     */
-    suspend fun downloadForPreview(context: Context, entry: String, target: File): ForPreview? = withContext(Dispatchers.IO) {
-        if (!target.name.endsWith(".nef", ignoreCase = true)) return@withContext null
-        val sync = library(context.applicationContext, fresh = false)
-        val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
-        val (_, reader) = sync.fleet.reader(e, pieces = true)
-        val parts = NefFront.forPreview(reader) ?: return@withContext null
-        currentCoroutineContext().ensureActive()
-        val head = ByteArray(parts.head.toInt()).also { reader.read(0, it, 0, it.size) }
-        val picture = ByteArray(parts.jpegLength.toInt()).also { reader.read(parts.jpegAt, it, 0, it.size) }
-        val highEfficiency = NefFront.of(reader) != null
-        currentCoroutineContext().ensureActive()
-        target.parentFile?.mkdirs()
-        val part = File(target.parentFile, target.name + ".part")
-        java.io.RandomAccessFile(part, "rw").use { f ->
-            f.setLength(e.size)
-            f.write(head)
-            f.seek(parts.jpegAt)
-            f.write(picture)
-        }
-        if (!part.renameTo(target)) { part.delete(); return@withContext null }
-        ForPreview(parts.bytes, highEfficiency)
+    /** Of library file [entry] only what a merge's small preview needs ([MergeFiles.small]), in [target]; null when it isn't laid out for that. */
+    suspend fun downloadForPreview(context: Context, entry: String, target: File): MergeFiles.Small? = withContext(Dispatchers.IO) {
+        val job = currentCoroutineContext()
+        MergeFiles.small(library(context.applicationContext, fresh = false), entry, target) { job.ensureActive() }
     }
 
     /**

@@ -29,6 +29,7 @@ import com.githin.nikontransfer.cloud.MergeStep
 import com.githin.nikontransfer.cloud.MergeWork
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.UploadResult
+import com.githin.nikontransfer.cloud.freed
 import com.githin.nikontransfer.cloud.nextStep
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -108,7 +109,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         val s = when {
                             cutOff(found, b.device) -> found.copy(work = MergeWork.PREVIEWED)
                             triedBeforeCameraJpegs(found) -> found.copy(work = MergeWork.FOUND)
-                            else -> found
+                            // (begun by another device, a computer say, that hasn't finished it in its time)
+                            else -> found.freed(b.device, now())
                         }
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
                         // merged already and only to be saved: that doesn't wait for the charger
@@ -228,7 +230,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return
         }
         log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
-        write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), progress = 0.0, error = null, picture = null, result = null) }
+        write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + MERGING_MS, progress = 0.0, error = null, picture = null, result = null) }
         saving(app, key, name) {
             val made = Made.read(File(cacheDir(app), key), used, set.shape) ?: run {
                 val files = originals(app, key, used)
@@ -252,7 +254,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 r.entryId
             }
             made.pictureSaved(picture)
-            write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), progress = 0.5, picture = picture, note = made.note) }
+            write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + SAVING_MS, progress = 0.5, picture = picture, note = made.note) }
             log("full size: $name: its picture is saved after ${(now() - began) / 1000} s")
         }
     }
@@ -425,6 +427,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         /** Long edge the photos are merged at after two such ends. */
         private const val SMALLER_EDGE = 5000
         private const val STOP_MS = 15_000L
+        /** How long other devices leave a set to this phone: while it is merged, and once only the full-size file is still to be saved. */
+        private const val MERGING_MS = 2L * 3600 * 1000
+        private const val SAVING_MS = 6L * 3600 * 1000
 
         private fun memoryFree(context: Context): Long = runCatching {
             android.app.ActivityManager.MemoryInfo().also { context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }.availMem / 1_000_000

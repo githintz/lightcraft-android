@@ -2438,6 +2438,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightcraft-merge-tool"
+version = "0.20.0"
+dependencies = [
+ "lightcraft-android",
+ "serde_json",
+]
+
+[[package]]
 name = "lightcraft-meta"
 version = "0.20.0"
 dependencies = [
