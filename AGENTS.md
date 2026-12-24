@@ -171,6 +171,28 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-24 — Masks and zoom (Claude, CI dev-65)
+- What and why: the owner approved the mockup (claude.ai/artifact/PwVUzFUgEjpDTf9RUuSMoq), step 1 of Shutterkeep's
+  `docs/LIGHTCRAFT_UI_PLAN.md`. `ui/MaskShapes.kt`: what a finger does to a gradient, apart from the screen
+  (`GradientShape`, `Grip`; points in long edges, so angles are angles). `ui/MaskShapeOverlay.kt`: drawing them, the brush's
+  rings (as `spread_fade` paints: the outer one where a tenth is left), `PlaceShapeOverlay`, `EyeButton`.
+  - Linear: a line or its dot changes only the width, the blue handle turns, the band between moves. Radial: four dots, a
+    turn handle, a feather dot, moved from anywhere inside. A tap on a dot is no undo step any more.
+  - `addMask` / `addMaskPart` of a gradient only set `ed.placing`; `placeShape` makes the mask once it is drawn. Masking is
+    already a mode then; its X, ✓ and Back leave only the drawing.
+  - The brush keeps its size on the screen: `brushStroke(points, zoom)` sends size / zoom. A value's box can be dragged.
+  - `PhotoView`: zoom and place are read only where drawn (a pinch rebuilt the editor at every step). `fixed` (Crop,
+    targeting) shows the whole photo; the curve keeps the zoom (`twoFingers`). Two-finger double-tap in Masking, Remove
+    and the curve; one-finger double-tap on gradient and selection masks. No coasting after a pinch, sharp at once.
+  - `beforeByEye`: before and after with the bars left in place; not in Crop (it draws its own frame).
+  - The chosen mask's menu: a tap on it, or press and hold any mask.
+- Files: `ui/MaskShapes.kt`, `ui/MaskShapeOverlay.kt` (new, + `MaskShapesTest`, 10), `MaskTool.kt`, `EditorScreen.kt`,
+  `CurveTool.kt`, `AppViewModel.kt`.
+- Tests run / results: app unit tests pass. The real editor (Robolectric, the engine built for the computer, scratch copy, not
+  committed) driven with one and two fingers: 26 checks pass, the screens looked at beside the mockup.
+- Not changed: Remove's brush still covers the same part of the photo at any zoom (its size is also the picked spot's).
+- Not yet checked (needs phone): Shutterkeep's ROADMAP 0zzm; sideways.
+
 ### 2026-12-24 — Merges left to the owner's own server (Claude, CI dev-64)
 - What and why: the owner can now have a merge server of their own (Shutterkeep's repo, `worker/cloud/`). While it is switched on in
   Shutterkeep, `MergeWorker` leaves sets to it until 20 minutes after they were asked for or after the server last did

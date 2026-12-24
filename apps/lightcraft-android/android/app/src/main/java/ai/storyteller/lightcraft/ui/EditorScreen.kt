@@ -1,5 +1,11 @@
 package ai.storyteller.lightcraft.ui
 
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import ai.storyteller.lightcraft.core.ImageSize
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
@@ -323,13 +329,14 @@ private fun UprightEditor(vm: AppViewModel, ed: EditorState, createPreset: () ->
         val fitHeight by animateIntAsState(fit.height, tween(350, easing = LinearOutSlowInEasing), label = "fit height")
         PhotoView(vm, ed, Modifier.offset { IntOffset(fit.left, fitTop) }.size(with(density) { DpSize(fit.width.toDp(), fitHeight.toDp()) }), sideways = false)
         if (!ed.immersive) {
-            val before = ed.showingBefore
+            // (held by the eye button, the bars stay: the button is in one of them)
+            val before = ed.showingBefore && !ed.beforeByEye
             Column(Modifier.fillMaxWidth().alpha(if (before) 0f else 1f)) {
                 // the status bar is shaded, not black, so a zoomed photo shows through it (the reference's)
                 Spacer(Modifier.fillMaxWidth().background(STATUS_SHADE).windowInsetsTopHeight(WindowInsets.statusBars))
                 if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(horizontalInsets))
                 // a mask part's value slider: its name and value 7.8 dp under the bar (the reference's)
-                ed.barPill?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
+                (if (ed.showingBefore) "Before" else ed.barPill)?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
             }
             if (before) BeforePill(Modifier.align(Alignment.TopCenter))
             Column(
@@ -392,7 +399,8 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
         val covered = with(density) { (fit.left + fitWidth - photoEnd).coerceAtLeast(0).toDp() }
         PhotoView(vm, ed, Modifier.offset { IntOffset(fit.left, fit.top) }.size(with(density) { DpSize(fitWidth.toDp(), fit.height.toDp()) }), sideways = true, coveredEnd = if (ed.immersive) 0.dp else covered)
         if (!ed.immersive) {
-            val before = ed.showingBefore
+            // (held by the eye button, the bars stay: the button is in one of them)
+            val before = ed.showingBefore && !ed.beforeByEye
             Column(Modifier.width(with(density) { photoEnd.toDp() }).alpha(if (before) 0f else 1f)) {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                 if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)))
@@ -530,7 +538,7 @@ private fun BottomArea(vm: AppViewModel, ed: EditorState, onRows: (Int) -> Unit)
                         }
                         // with a mask (or changes to discard), Masking is a mode: its Cancel and Apply where the tools were (the reference's)
                         if (ed.maskingMode) {
-                            ModeBar("Masking", onCancel = vm::cancelMasking, onApply = vm::applyMasking)
+                            ModeBar(ed.placing?.let { kindLabel(it.kind) } ?: "Masking", onCancel = vm::cancelMasking, onApply = vm::applyMasking)
                         } else {
                             ToolRow(vm, ed)
                         }
@@ -751,6 +759,9 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
             }
             if (ed.maskingMode) {
                 Spacer(Modifier.weight(1f))
+                // a finger on the photo is the mask's here, so before and after has a button
+                EyeButton(vm, ed)
+                Spacer(Modifier.width(7.7.dp))
                 if (ed.history.undo != null || ed.history.redo != null || ed.info.edited) {
                     UndoButton(vm, ed)
                     Spacer(Modifier.width(7.7.dp))
@@ -1301,18 +1312,21 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     val panAnim = remember(ed.photoId) { Animatable(Offset.Zero, Offset.VectorConverter) }
     val swipeAnim = remember(ed.photoId) { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val zoom = zoomAnim.value
-    val offset = panAnim.value
-    val swipe = swipeAnim.value
+    // (their values are read only where they are drawn: a pinch moves the photo without rebuilding the editor)
+    val zoomed by remember(ed.photoId) { derivedStateOf { zoomAnim.value > 1f } }
+    val swipeSide by remember(ed.photoId) { derivedStateOf { swipeAnim.value.compareTo(0f) } }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val gap = with(density) { 16.dp.toPx() }
     val flingSpeed = with(density) { 400.dp.toPx() }
-    // the crop tool shows the whole photo, unzoomed, and takes the gestures for its frame
     val curving = ed.tool == MainTool.EDIT && ed.section == EditSection.LIGHT && ed.sub == "curve"
     val target = ed.targeting
     val targeting = target != null && ed.tool == MainTool.EDIT &&
         ((target == "curve" && curving) || (target != "curve" && ed.section == EditSection.COLOR && ed.sub == "mix"))
-    val cropping = ed.tool == MainTool.CROP || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && ed.selectedMask != null) || curving || targeting
+    // the crop tool and targeting show the whole photo, unzoomed
+    val fixed = ed.tool == MainTool.CROP || targeting
+    // one finger is the tool's
+    val cropping = fixed || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && (ed.selectedMask != null || ed.placing != null)) || curving
     // a sideways swipe opens the next photo only where the reference allows it: not in Presets,
     // Profiles, Masking, Remove or Crop (there a slip of the finger shouldn't leave the photo)
     val swipeable = when (ed.tool) {
@@ -1323,8 +1337,13 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     // Masking and Remove keep the reference's "free scroll": one finger is the tool's, two move and
     // zoom the photo, which may then be dragged well past its edges (even unzoomed, from under a panel)
     val freeScroll = ed.tool == MainTool.MASKING || ed.tool == MainTool.REMOVE
-    LaunchedEffect(cropping, freeScroll) {
-        if (cropping && !freeScroll) {
+    // over the curve too, two fingers are the photo's (which stays within its edges)
+    val twoFingers = freeScroll || (curving && !targeting)
+    // a mask's double-tap: a gradient and a selection leave it to the photo, a brush paints with it
+    val chosen = ed.masks.firstOrNull { it.id == ed.selectedMask }
+    val doubleTaps = ed.tool == MainTool.MASKING && chosen != null && ed.placing == null && ed.objectTap == null && ed.rangePicker == null && partKind(chosen, ed.maskPart) != "brush"
+    LaunchedEffect(fixed, freeScroll) {
+        if (fixed) {
             zoomAnim.snapTo(1f)
             panAnim.snapTo(Offset.Zero)
         } else if (!freeScroll && zoomAnim.value <= 1f && panAnim.value != Offset.Zero) {
@@ -1333,9 +1352,33 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
     }
     // once a zoom or a move settles, the part on screen is rendered sharp
-    LaunchedEffect(ed.photoId, zoom, offset) {
-        delay(250)
-        vm.onViewMoved(zoom, offset)
+    LaunchedEffect(ed.photoId) {
+        snapshotFlow { zoomAnim.value to panAnim.value }.collectLatest { (z, o) ->
+            delay(250)
+            vm.onViewMoved(z, o)
+        }
+    }
+    // the furthest a zoomed photo may move, and where a zoom keeps the point under the fingers
+    fun bounds(z: Float) = if (freeScroll) freeBounds(viewSize, ed.image, z) else zoomBounds(viewSize, ed.image?.let { IntSize(it.width, it.height) }, z)
+    fun clamp(o: Offset, z: Float): Offset {
+        val b = bounds(z)
+        return Offset(o.x.coerceIn(-b.x, b.x), o.y.coerceIn(-b.y, b.y))
+    }
+    fun about(at: Offset, from: Float, to: Float, o: Offset): Offset {
+        val k = to / from
+        val c = at - Offset(viewSize.width / 2f, viewSize.height / 2f)
+        return clamp(c * (1f - k) + o * k, to)
+    }
+    // in to the photo's own pixels (1:1) about [at], or back out to it all (400 ms)
+    fun zoomInOrOut(at: Offset) {
+        val image = ed.image
+        val z0 = zoomAnim.value
+        val fit = image?.let { min(viewSize.width / it.width.toFloat(), viewSize.height / it.height.toFloat()) * it.width } ?: viewSize.width.toFloat()
+        val full = (ed.info.width.toFloat() / fit.coerceAtLeast(1f)).coerceIn(1.5f, maxZoom(viewSize, image, ed.info.width.toInt()))
+        val z1 = if (z0 > 1.01f) 1f else full
+        val o1 = if (z1 <= 1f) Offset.Zero else about(at, z0, z1, panAnim.value)
+        scope.launch { zoomAnim.animateTo(z1, tween(400, easing = AccelerateDecelerate)) }
+        scope.launch { panAnim.animateTo(o1, tween(400, easing = AccelerateDecelerate)) }
     }
     // the neighbours a swipe brings in, shown from their thumbnails until they're open
     val next = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(1) }
@@ -1347,47 +1390,80 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             .background(Lc.canvas)
             // zoomed in, the photo runs on under the status bar, the top bar and round the tools, as the
             // reference's does (issue 5); fitted, it stays in its room
-            .then(if (zoom <= 1f) Modifier.clipToBounds() else Modifier)
-            .onSizeChanged { vm.onViewport(it) }
-            .pointerInput(ed.photoId, freeScroll) {
-                if (!freeScroll) return@pointerInput
-                fun clamp(o: Offset, z: Float): Offset {
-                    val b = freeBounds(size, ed.image, z)
-                    return Offset(o.x.coerceIn(-b.x, b.x), o.y.coerceIn(-b.y, b.y))
-                }
+            .then(if (zoomed) Modifier else Modifier.clipToBounds())
+            .onSizeChanged {
+                viewSize = it
+                vm.onViewport(it)
+            }
+            .pointerInput(ed.photoId, twoFingers, freeScroll) {
+                if (!twoFingers) return@pointerInput
+                var lastTap = 0L
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var pinched = false
+                    var travel = 0f
+                    var z = zoomAnim.value
+                    var o = panAnim.value
+                    var middle = down.position
+                    var last = down.uptimeMillis
                     do {
                         // seen before the tool's overlay: two fingers are the photo's, and the overlay lets go
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        last = ev.changes.maxOf { it.uptimeMillis }
                         if (ev.changes.count { it.pressed } >= 2) {
-                            val z0 = zoomAnim.value
-                            val z1 = (z0 * ev.calculateZoom()).coerceIn(1f, maxZoom(size, ed.image, ed.info.width.toInt()))
-                            val k = z1 / z0
-                            val c = ev.calculateCentroid(useCurrent = true) - Offset(size.width / 2f, size.height / 2f)
-                            val o = clamp(c * (1f - k) + panAnim.value * k + ev.calculatePan(), z1)
+                            pinched = true
+                            middle = ev.calculateCentroid(useCurrent = true)
+                            val spread = ev.calculateZoom()
+                            val pan = ev.calculatePan()
+                            travel += pan.getDistance() + abs(spread - 1f) * ev.calculateCentroidSize(useCurrent = true)
+                            val z1 = (z * spread).coerceIn(1f, maxZoom(size, ed.image, ed.info.width.toInt()))
+                            // a photo that isn't zoomed stays where it is, but in free scroll
+                            o = if (z1 <= 1f && !freeScroll) Offset.Zero else clamp(about(middle, z, z1, o) + pan, z1)
+                            z = z1
+                            val to = o
                             scope.launch {
                                 zoomAnim.snapTo(z1)
-                                panAnim.snapTo(o)
+                                panAnim.snapTo(to)
                             }
                             ev.changes.forEach { it.consume() }
                         }
                     } while (ev.changes.any { it.pressed })
+                    if (!pinched) return@awaitEachGesture
+                    if (travel < viewConfiguration.touchSlop && last - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                        // two fingers tapped twice: in or out, as one finger's double-tap where that is free
+                        if (last - lastTap < 2 * viewConfiguration.doubleTapTimeoutMillis) {
+                            lastTap = 0
+                            zoomInOrOut(middle)
+                        } else {
+                            lastTap = last
+                        }
+                    } else {
+                        // sharp as soon as the fingers are off
+                        vm.onViewMoved(z, o)
+                    }
+                }
+            }
+            .pointerInput(ed.photoId, doubleTaps) {
+                if (!doubleTaps) return@pointerInput
+                // where a finger went up again without having moved (null: it moved, stayed, or was somebody else's)
+                suspend fun AwaitPointerEventScope.tapped(down: PointerInputChange): Offset? = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var at: Offset? = null
+                    while (at == null) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id }
+                        if (c == null || c.isConsumed || ev.changes.size > 1 || (c.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull null
+                        if (!c.pressed) at = c.position
+                    }
+                    at
+                }
+                awaitEachGesture {
+                    tapped(awaitFirstDown()) ?: return@awaitEachGesture
+                    val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() } ?: return@awaitEachGesture
+                    zoomInOrOut(tapped(second) ?: return@awaitEachGesture)
                 }
             }
             .pointerInput(ed.photoId, cropping, swipeable, freeScroll) {
                 if (cropping) return@pointerInput
-                // the furthest a zoomed photo may move, and where a zoom keeps the point under the fingers
-                fun bounds(z: Float) = if (freeScroll) freeBounds(size, ed.image, z) else zoomBounds(size, ed.image?.let { IntSize(it.width, it.height) }, z)
-                fun clamp(o: Offset, z: Float): Offset {
-                    val b = bounds(z)
-                    return Offset(o.x.coerceIn(-b.x, b.x), o.y.coerceIn(-b.y, b.y))
-                }
-                fun about(at: Offset, from: Float, to: Float, o: Offset): Offset {
-                    val k = to / from
-                    val c = at - Offset(size.width / 2f, size.height / 2f)
-                    return clamp(c * (1f - k) + o * k, to)
-                }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     // a press a button over the photo took (Masking's +, say) isn't a tap or a hold on the photo
@@ -1434,7 +1510,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                             ed.immersive = !ed.immersive
                             return@awaitEachGesture
                         }
-                        // a double-tap: in to the photo's own pixels (1:1) about the tap, or back out to it all (400 ms)
+                        // a double-tap
                         val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                             var p = second.position
                             do {
@@ -1443,14 +1519,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                             } while (ev.changes.any { it.pressed })
                             p
                         } ?: return@awaitEachGesture
-                        val z0 = zoomAnim.value
-                        val o0 = panAnim.value
-                        val fit = image?.let { min(size.width / it.width.toFloat(), size.height / it.height.toFloat()) * it.width } ?: size.width.toFloat()
-                        val full = (ed.info.width.toFloat() / fit.coerceAtLeast(1f)).coerceIn(1.5f, maxZoom(size, image, ed.info.width.toInt()))
-                        val z1 = if (z0 > 1.01f) 1f else full
-                        val o1 = if (z1 <= 1f) Offset.Zero else about(up, z0, z1, o0)
-                        scope.launch { zoomAnim.animateTo(z1, tween(400, easing = AccelerateDecelerate)) }
-                        scope.launch { panAnim.animateTo(o1, tween(400, easing = AccelerateDecelerate)) }
+                        zoomInOrOut(up)
                         return@awaitEachGesture
                     }
                     var pinched = false
@@ -1486,6 +1555,11 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                     } while (ev.changes.any { it.pressed })
                     val v = tracker.calculateVelocity()
                     if (freeScroll && pinched) return@awaitEachGesture
+                    if (pinched) {
+                        // a pinch ends where the fingers left it, and sharp at once
+                        vm.onViewMoved(zoomAnim.value, panAnim.value)
+                        return@awaitEachGesture
+                    }
                     if (zoomAnim.value > 1f) {
                         // a zoomed photo coasts on after a flick, stopping at its edges
                         val b = bounds(zoomAnim.value)
@@ -1493,7 +1567,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                         scope.launch { panAnim.animateDecay(Offset(v.x, v.y), exponentialDecay()) }
                         return@awaitEachGesture
                     }
-                    if (pinched || !swipeable) return@awaitEachGesture
+                    if (!swipeable) return@awaitEachGesture
                     val step = if (dx < 0) 1 else -1
                     // past 60 % of the way, or flicked that way: the neighbour slides in and opens
                     val commit = vm.hasNeighbour(step) && (abs(dx) > size.width * 0.6f || (abs(v.x) > flingSpeed && v.x * dx > 0 && abs(dx) > slop))
@@ -1521,21 +1595,21 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                 contentScale = ContentScale.Fit,
                 filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom
-                    scaleY = zoom
-                    translationX = offset.x + swipe
-                    translationY = offset.y
+                    scaleX = zoomAnim.value
+                    scaleY = zoomAnim.value
+                    translationX = panAnim.value.x + swipeAnim.value
+                    translationY = panAnim.value.y
                 },
             )
             // zoomed in, the part on screen rendered sharp, over the photo it was cut from
-            val detail = ed.detail?.takeIf { it.base === image && zoom > 1f }
+            val detail = ed.detail?.takeIf { it.base === image && zoomed }
             if (detail != null) {
                 Canvas(
                     Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = zoom
-                        scaleY = zoom
-                        translationX = offset.x + swipe
-                        translationY = offset.y
+                        scaleX = zoomAnim.value
+                        scaleY = zoomAnim.value
+                        translationX = panAnim.value.x + swipeAnim.value
+                        translationY = panAnim.value.y
                     },
                 ) {
                     // where the photo is drawn fitted (as the Image above places it), then the window on it
@@ -1552,14 +1626,14 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                 }
             }
             // the neighbour being swiped in
-            val incoming = if (swipe < 0) nextLook else if (swipe > 0) previousLook else null
+            val incoming = if (swipeSide < 0) nextLook else if (swipeSide > 0) previousLook else null
             if (incoming != null) {
                 Image(
                     incoming,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        translationX = swipe + (if (swipe < 0) 1 else -1) * (size.width + gap)
+                        translationX = swipeAnim.value + (if (swipeSide < 0) 1 else -1) * (size.width + gap)
                     },
                 )
             }
@@ -1583,7 +1657,9 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         if (vm.viewOverlay == "info" && ed.tool == null) FileInfo(vm, ed, Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 62.5.dp))
         val geometry = ed.geometry
         // the tools' overlays moved and scaled with the photo (their touches come back in the photo's place)
+        // (gone while the photo is shown before its edits: the eye button)
         val onPhoto = Modifier.graphicsLayer {
+            alpha = if (ed.showingBefore) 0f else 1f
             scaleX = zoomAnim.value
             scaleY = zoomAnim.value
             translationX = panAnim.value.x
@@ -1591,16 +1667,27 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
         // (their handles, lines and reach stay a finger's size however far in the photo is)
         val overlayZoom = { zoomAnim.value }
+        // the part of the overlay that is on the screen and clear of the tools at its sides
+        val clear = with(density) { Rect(64.dp.toPx(), 70.dp.toPx(), 88.dp.toPx(), 16.dp.toPx()) }
+        val overlayVisible = {
+            val z = zoomAnim.value.coerceAtLeast(1f)
+            val middle = Offset(viewSize.width / 2f, viewSize.height / 2f)
+            fun on(x: Float, y: Float) = (Offset(x, y) - middle - panAnim.value) / z + middle
+            Rect(on(clear.left, clear.top), on(viewSize.width - clear.right, viewSize.height - clear.bottom))
+        }
         val mask = ed.masks.firstOrNull { it.id == ed.selectedMask }
         val picker = ed.rangePicker
         val objectTap = ed.objectTap
         if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
             ObjectTapOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
+        } else if (ed.tool == MainTool.MASKING && ed.placing != null && geometry != null && image != null && !ed.showingCropView) {
+            ed.placing?.let { PlaceShapeOverlay(vm, it, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto)) }
         } else if (ed.tool == MainTool.MASKING && picker != null && geometry != null && image != null && !ed.showingCropView) {
             RangePickerOverlay(vm, ed, picker, ed.masks.firstOrNull { it.id == picker.mask }, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && ed.maskSection != "new" && mask != null && geometry != null && image != null && !ed.showingCropView) {
-            MaskOverlay(vm, ed, mask, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
+            MaskOverlay(vm, ed, mask, geometry, IntSize(image.width, image.height), overlayZoom, overlayVisible, Modifier.fillMaxSize().then(onPhoto))
         }
+        if (ed.tool == MainTool.MASKING && geometry != null && image != null && !ed.showingCropView) BrushRing(ed, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize())
         if (ed.tool == MainTool.REMOVE && !ed.showingCropView && geometry != null && image != null) {
             RemoveOverlay(vm, ed, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         }
@@ -1611,7 +1698,12 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
         val curve = ed.curve
         // targeting, the photo is in the clear: the curve's square steps aside
-        if (curving && curve != null && !targeting && !sideways) CurveOverlay(vm, ed, curve, Modifier.fillMaxSize())
+        val hiddenBefore = Modifier.graphicsLayer { alpha = if (ed.showingBefore) 0f else 1f }
+        if (curving && curve != null && !targeting && !sideways) CurveOverlay(vm, ed, curve, Modifier.fillMaxSize().then(hiddenBefore))
+        if (curving && !targeting) ZoomPill({ zoomAnim.value }, Modifier.align(Alignment.TopCenter).padding(top = 62.dp))
+        // where one finger is the tool's and the top bar has no room for it
+        if ((ed.tool == MainTool.REMOVE || (curving && !targeting)) && !ed.immersive) EyeButton(vm, ed, Modifier.align(Alignment.TopEnd).padding(top = 60.dp, end = 11.dp + coveredEnd))
+        if (ed.placing != null) Pill("Drag to draw it, or tap to place it", Modifier.align(Alignment.TopCenter).padding(top = 112.dp))
         if (targeting && image != null) TargetedOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize())
         // as the reference's: 16 dp from the right, its foot 51.6 dp above the photo's
         // the reference's tab against the right edge, 36 dp over the rows
@@ -1620,9 +1712,9 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             ObjectTapBar(vm, objectTap, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
         }
         if (ed.tool == MainTool.MASKING && picker == null && objectTap == null) {
-            MaskColumn(vm, ed, Modifier.align(Alignment.BottomEnd).padding(end = coveredEnd, bottom = 36.dp))
+            MaskColumn(vm, ed, Modifier.align(Alignment.BottomEnd).padding(end = coveredEnd, bottom = 36.dp).then(hiddenBefore))
             // the edited part's tools against the left edge, their foot level with the column's (the reference's)
-            MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp))
+            if (ed.placing == null) MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp).then(hiddenBefore))
         }
         ed.state?.previewOnly?.let { why ->
             Text(
@@ -1635,6 +1727,19 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             )
         }
     }
+}
+
+/** How far in the photo is and how to move it, for a moment after that changes (over the curve, where a finger is the curve's). */
+@Composable
+private fun ZoomPill(zoom: () -> Float, modifier: Modifier) {
+    val tenths by remember { derivedStateOf { (zoom() * 10).roundToInt() } }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(tenths) {
+        shown = tenths > 10
+        delay(2500)
+        shown = false
+    }
+    if (shown) Pill("${if (tenths % 10 == 0 || tenths >= 100) "${tenths / 10}" else "${tenths / 10}.${tenths % 10}"}x · two fingers to move", modifier)
 }
 
 /** [this] density as an overlay on the photo at [zoom] needs it, so that a dp there is a dp on the screen. */

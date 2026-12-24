@@ -197,6 +197,11 @@ fun CurveOverlay(vm: AppViewModel, ed: EditorState, curve: ToneCurveInfo, modifi
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
+                        // a second finger: the photo's, and what this one had just begun is put back
+                        if (change.isConsumed) {
+                            if (moved && change.uptimeMillis - down.uptimeMillis < SLIP_MS) vm.onControlChange(control, control.value)
+                            break
+                        }
                         val dy = change.position.y - down.position.y
                         if (!moved && abs(dy) > slop) moved = true
                         if (moved) {
@@ -214,9 +219,15 @@ fun CurveOverlay(vm: AppViewModel, ed: EditorState, curve: ToneCurveInfo, modifi
                 var index = near
                 var start = near?.let { pts[it] }
                 var moved = false
+                var letGo = false
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) break
+                    if (change.isConsumed) {
+                        letGo = true
+                        if (moved && change.uptimeMillis - down.uptimeMillis < SLIP_MS) vm.dragCurve(pts)
+                        break
+                    }
                     val d = change.position - down.position
                     if (!moved && d.getDistance() > slop) {
                         if (index == null) {
@@ -244,6 +255,7 @@ fun CurveOverlay(vm: AppViewModel, ed: EditorState, curve: ToneCurveInfo, modifi
                     vm.endCurveDrag()
                     return@awaitEachGesture
                 }
+                if (letGo) return@awaitEachGesture
                 val now = System.currentTimeMillis()
                 when {
                     near != null && near == lastTapped && now - lastTap < 400 -> {
@@ -314,6 +326,9 @@ fun CurveOverlay(vm: AppViewModel, ed: EditorState, curve: ToneCurveInfo, modifi
         }
     }
 }
+
+/** A second finger this soon after the first (ms) was meant for the photo all along. */
+private const val SLIP_MS = 400L
 
 /** The top bar's height over the photo (the graph centres under it) and the graph's inset in its square (dp). */
 private const val TOP_BAR = 56f

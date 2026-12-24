@@ -219,6 +219,12 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     var maskBrushFeather by mutableFloatStateOf(100f)
     var maskBrushFlow by mutableFloatStateOf(50f)
 
+    /** Counts the changes of the brush's size and feather (its rings show with each). */
+    var maskBrushTouched by mutableIntStateOf(0)
+
+    /** A gradient waiting to be drawn on the photo (null: none). */
+    var placing by mutableStateOf<MaskPlacing?>(null)
+
     /** The mask tinted over the photo (the top bar's toggle). */
     var showMaskOverlay by mutableStateOf(false)
 
@@ -253,7 +259,7 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     var maskingEdited by mutableStateOf(false)
 
     /** Masking is a mode (its Cancel and Apply where the tools were): it has masks, or changes to discard. */
-    val maskingMode: Boolean get() = tool == MainTool.MASKING && (masks.isNotEmpty() || maskingEdited)
+    val maskingMode: Boolean get() = tool == MainTool.MASKING && (masks.isNotEmpty() || maskingEdited || placing != null)
 
     /** Values while a finger moves them (before the engine has them back): local sliders, a shape's numbers, a dragged shape. */
     var liveLocal by mutableStateOf<Map<String, Double>>(emptyMap())
@@ -279,6 +285,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     var detail by mutableStateOf<ViewDetail?>(null)
     var histogram by mutableStateOf<ImageHistogram?>(null)
     var showingBefore by mutableStateOf(false)
+
+    /** Shown before its edits by the eye button: the bars stay where they are. */
+    var beforeByEye by mutableStateOf(false)
 
     /** View options' sheet is open over the editor. */
     var viewOptions by mutableStateOf(false)
@@ -2621,9 +2630,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         requestDetail()
     }
 
-    fun showBefore(before: Boolean) {
+    fun showBefore(before: Boolean, eye: Boolean = false) {
         val ed = editor ?: return
         if (ed.showingBefore == before) return
+        ed.beforeByEye = before && eye
         ed.showingBefore = before
         requestView()
     }
@@ -2645,7 +2655,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The mask the view shows over the photo, as the masking options ask (none outside Masking). */
-    private fun viewMask(ed: EditorState): MaskOverlay? = ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay }
+    private fun viewMask(ed: EditorState): MaskOverlay? = ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay && !ed.showingBefore }
         // Color Overlay draws as the reference's does (the engine's `tint`)
         ?.let { MaskOverlay(it, if (maskOverlayMode == "color") "tint" else maskOverlayMode, maskOverlayColor.toUInt(), maskOverlayOpacity.toUByte()) }
 
@@ -2806,6 +2816,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun selectTool(tool: MainTool) {
         val ed = editor ?: return
         if (ed.section == EditSection.PROFILES || ed.tool == MainTool.CROP) return
+        ed.placing = null
         ed.sub = null
         ed.pickingWb = false
         ed.targeting = null
@@ -2933,6 +2944,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Edit mask [id] itself (its picture in the column; its parts are picked under it). */
     fun selectMask(id: UInt) {
         val ed = editor ?: return
+        ed.placing = null
         val e = engine ?: return
         ed.selectedMask = id
         ed.maskPart = -1
@@ -2942,32 +2954,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A shape of [kind] placed in the middle of the view (radial and linear; the others are painted or picked on the photo). */
-    private fun shapeParams(ed: EditorState, kind: String): JSONObject {
-        val toPhoto = ed.geometry?.let { Affine.of(it.toPhoto) }
-        fun at(u: Double, v: Double): org.json.JSONArray {
-            val (x, y) = toPhoto?.apply(u, v) ?: (u to v)
-            return org.json.JSONArray().put(x).put(y)
+    /** A new mask of [kind]: a brush to paint with, a gradient to draw on the photo ([placeShape]), a colour or luminance range, picked next. */
+    fun addMask(kind: String) = newShape(kind, null)
+
+    private fun newShape(kind: String, op: String?) {
+        val ed = editor ?: return
+        if (op != null && ed.selectedMask == null) return
+        if (kind == "colorRange" || kind == "luminanceRange") return startRangeMask(kind, op)
+        ed.maskPicker = null
+        ed.placing = null
+        if (kind == "linear" || kind == "radial") {
+            ed.placing = MaskPlacing(kind, op)
+            // where the photo is, if this is its first mask
+            if (ed.geometry == null) engine?.let { e -> viewModelScope.launch { runCatching { e.command { viewGeometry(ed.photoId) } }.onSuccess { ed.geometry = it } } }
+            return
         }
-        val params = JSONObject().put("kind", kind)
-        when (kind) {
-            "radial" -> params.put("center", at(0.5, 0.5)).put("rx", 0.2).put("ry", 0.15)
-            "linear" -> params.put("start", at(0.5, 0.25)).put("end", at(0.5, 0.6))
-        }
-        return params
+        makeShape(ed, JSONObject().put("kind", kind), op)
     }
 
-    /** A new mask of [kind] (brush, linear, radial, placed in the middle of the view; a colour or luminance range, picked next). */
-    fun addMask(kind: String) {
+    /** The gradient drawn on the photo: its mask, or its part of the chosen one, made in one step. */
+    fun placeShape(units: PhotoUnits, shape: GradientShape) {
         val ed = editor ?: return
-        if (kind == "colorRange" || kind == "luminanceRange") return startRangeMask(kind, null)
-        val params = shapeParams(ed, kind)
-        ed.maskPicker = null
-        ed.maskPart = 0
+        val placing = ed.placing ?: return
+        ed.placing = null
+        fun at(p: Pt) = units.back(p).let { (x, y) -> org.json.JSONArray().put(x).put(y) }
+        val params = JSONObject().put("kind", placing.kind)
+        when (shape) {
+            is RadialShape -> params.put("center", at(shape.center)).put("rx", shape.rx).put("ry", shape.ry).put("angle", shape.angle)
+            is LinearShape -> params.put("start", at(shape.start)).put("end", at(shape.end))
+        }
+        makeShape(ed, params, placing.op)
+    }
+
+    private fun makeShape(ed: EditorState, params: JSONObject, op: String?) {
+        if (op == null) {
+            ed.maskPart = 0
+            edit(after = {
+                refreshMasks()
+                showNewMask(ed)
+            }) { it.execute("mask.add", params.toString()) }
+            return
+        }
+        val mask = ed.selectedMask ?: return
+        params.put("id", mask.toLong()).put("op", op)
         edit(after = {
-            refreshMasks()
+            refreshMasks(lastPart = true)
             showNewMask(ed)
-        }) { it.execute("mask.add", params.toString()) }
+        }) { it.execute("mask.addComponent", params.toString()) }
     }
 
     // ------------------------------------------------------------------ AI selections
@@ -2988,6 +3021,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun aiMask(feature: AiFeature, op: String?) {
         val ed = editor ?: return
+        ed.placing = null
         ed.maskPicker = null
         if (op != null && ed.selectedMask == null) return
         if (!AiModels.ready(getApplication(), feature)) {
@@ -3127,17 +3161,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A part of [kind] added to the edited mask ([op] `add`) or taken from it (`subtract`); then it's the part edited. */
-    fun addMaskPart(op: String, kind: String) {
-        val ed = editor ?: return
-        val mask = ed.selectedMask ?: return
-        if (kind == "colorRange" || kind == "luminanceRange") return startRangeMask(kind, op)
-        val params = shapeParams(ed, kind).put("id", mask.toLong()).put("op", op)
-        ed.maskPicker = null
-        edit(after = {
-            refreshMasks(lastPart = true)
-            showNewMask(ed)
-        }) { it.execute("mask.addComponent", params.toString()) }
-    }
+    fun addMaskPart(op: String, kind: String) = newShape(kind, op)
 
     /**
      * A new colour or luminance range mask ([op] null) or part (`add`, `subtract`), then its picker,
@@ -3146,6 +3170,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun startRangeMask(kind: String, op: String?) {
         val ed = editor ?: return
+        ed.placing = null
         val e = engine ?: return
         val params = JSONObject().put("kind", kind)
         // a luminance range starts as the whole scale (0 / 0 to 100 / 100), ranked: by rank in the
@@ -3336,6 +3361,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Edit part [i] of the edited mask (its handles on the photo, its tools on the bar). */
     fun selectMaskPart(i: Int) {
         val ed = editor ?: return
+        ed.placing = null
         ed.maskPart = i
     }
 
@@ -3377,6 +3403,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Masking's Cancel (its mode's X): with changes since it opened, asks first, as the reference's; else it just closes. */
     fun cancelMasking() {
         val ed = editor ?: return
+        // only the gradient not drawn yet
+        if (ed.placing != null) {
+            ed.placing = null
+            return
+        }
         val e = engine ?: return
         val mark = ed.maskingMark ?: return closeMasking(ed)
         viewModelScope.launch {
@@ -3399,10 +3430,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Masking's Apply (its mode's ✓): its changes kept, Masking closed. */
     fun applyMasking() {
         val ed = editor ?: return
+        if (ed.placing != null) {
+            ed.placing = null
+            return
+        }
         closeMasking(ed)
     }
 
     private fun closeMasking(ed: EditorState) {
+        ed.placing = null
         if (ed.tool != MainTool.MASKING) return
         ed.maskingEdited = false
         ed.rangePicker = null
@@ -3514,15 +3550,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A brush stroke over [points] (the photo's 0–1): painting into the mask, or erasing. */
-    fun brushStroke(points: List<Pair<Double, Double>>) {
+    /** The brush's size (its slider's, thousandths) and feather: its rings show it. */
+    fun setMaskBrushSize(size: Double) {
+        val ed = editor ?: return
+        ed.maskBrushSize = (size / 1000).toFloat()
+        ed.maskBrushTouched++
+    }
+
+    fun setMaskBrushFeather(feather: Double) {
+        val ed = editor ?: return
+        ed.maskBrushFeather = feather.toFloat()
+        ed.maskBrushTouched++
+    }
+
+    /**
+     * A brush stroke over [points] (the photo's 0–1): painting into the mask, or erasing. The brush has
+     * its size on the screen, so on a photo [zoom] times in it is that much finer.
+     */
+    fun brushStroke(points: List<Pair<Double, Double>>, zoom: Float) {
         val ed = editor ?: return
         val mask = ed.selectedMask ?: return
         if (points.isEmpty()) return
         val params = JSONObject()
             .put("id", mask.toLong())
             .put("points", org.json.JSONArray(points.map { (x, y) -> org.json.JSONArray().put(x).put(y) }))
-            .put("size", ed.maskBrushSize.toDouble())
+            .put("size", ed.maskBrushSize / zoom.coerceAtLeast(1f).toDouble())
             .put("feather", ed.maskBrushFeather.toDouble())
             .put("flow", ed.maskBrushFlow.toDouble())
             .put("erase", ed.maskErase)

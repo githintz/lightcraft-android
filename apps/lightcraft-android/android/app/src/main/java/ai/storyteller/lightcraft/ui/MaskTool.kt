@@ -12,9 +12,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -331,7 +335,30 @@ fun MaskColumn(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
     }
 }
 
-/** A mask's picture (open: its name and its menu too); the edited mask's framed. */
+/** What can be done with the chosen mask [m], beside its picture. */
+@Composable
+private fun MaskMenu(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolean, onRename: () -> Unit, onDismiss: () -> Unit) {
+    CalloutMenu(expanded = open, onDismiss = onDismiss) {
+        @Composable
+        fun item(text: String, icon: DrawScope.(Color) -> Unit, onClick: () -> Unit) = CalloutMenuItem(text, onClick = {
+            onDismiss()
+            onClick()
+        }, icon = icon)
+        Text(m.name, color = Lc.menuText.copy(alpha = 0.7f), fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 5.dp).widthIn(max = 220.dp))
+        item("Add to it", { drawMaskOpIcon(false, it) }) { ed.maskPicker = "add" }
+        item("Take away from it", { drawMaskOpIcon(true, it) }) { ed.maskPicker = "subtract" }
+        CalloutDivider()
+        item("Rename", { drawRenameIcon(it) }, onRename)
+        item("Duplicate", { drawDuplicateIcon(it) }) { vm.maskCommand("mask.duplicate") }
+        item("Invert", { drawInvertIcon(it) }) { vm.maskCommand("mask.invert") }
+        item("Duplicate and invert", { drawDuplicateInvertIcon(it) }) { vm.duplicateInvertedMask() }
+        CalloutDivider()
+        item(if (m.visible) "Hide" else "Show", { drawEye(it, struck = m.visible) }) { vm.toggleMaskVisible() }
+        item("Delete", { drawTrashIcon(it) }) { vm.maskCommand("mask.delete") }
+    }
+}
+
+/** A mask's picture (open: its name and its ⋮ too); the edited mask's framed. A tap on the edited one opens its menu. */
 @Composable
 private fun MaskRow(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolean, modifier: Modifier = Modifier) {
     val selected = m.id == ed.selectedMask
@@ -346,7 +373,17 @@ private fun MaskRow(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolea
         else -> 13.dp
     }
     Row(
-        modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Button) { vm.selectMask(m.id) }.padding(start = start),
+        modifier.fillMaxWidth().height(50.dp)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClickLabel = "Mask menu",
+                onLongClick = {
+                    if (!selected) vm.selectMask(m.id)
+                    menu = true
+                },
+            ) { if (selected) menu = true else vm.selectMask(m.id) }
+            .semantics { contentDescription = if (selected) "${m.name}, chosen" else m.name }
+            .padding(start = start),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val frame = when {
@@ -354,7 +391,10 @@ private fun MaskRow(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolea
             ed.maskPart < 0 -> Color(0xFF378EF0)
             else -> groupOfPartFrame
         }
-        MaskThumb(m, ed.info.width.toFloat(), ed.info.height.toFloat(), frame, ed.maskThumbs[m.id], Modifier.size(50.dp).alpha(shown))
+        Box {
+            MaskThumb(m, ed.info.width.toFloat(), ed.info.height.toFloat(), if (menu) Color(0xFF378EF0) else frame, ed.maskThumbs[m.id], Modifier.size(50.dp).alpha(shown))
+            MaskMenu(vm, ed, m, menu, onRename = { renaming = true }) { menu = false }
+        }
         if (open) {
             Text(
                 m.name,
@@ -369,43 +409,6 @@ private fun MaskRow(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolea
                 BarButton(MdIcon.MoreVert, "${m.name} more menu", size = 40.dp, tint = Lc.panelText) {
                     vm.selectMask(m.id)
                     menu = true
-                }
-                CalloutMenu(expanded = menu, onDismiss = { menu = false }) {
-                    CalloutMenuItem("Add to \"${m.name}\"", onClick = {
-                        menu = false
-                        ed.maskPicker = "add"
-                    }) { drawMaskOpIcon(false, it) }
-                    CalloutMenuItem("Subtract from \"${m.name}\"", onClick = {
-                        menu = false
-                        ed.maskPicker = "subtract"
-                    }) { drawMaskOpIcon(true, it) }
-                    CalloutDivider()
-                    CalloutMenuItem(if (m.visible) "Hide" else "Show", onClick = {
-                        menu = false
-                        vm.toggleMaskVisible()
-                    }) { drawEye(it, struck = m.visible) }
-                    CalloutMenuItem("Rename", onClick = {
-                        menu = false
-                        renaming = true
-                    }) { drawRenameIcon(it) }
-                    CalloutMenuItem("Duplicate", onClick = {
-                        menu = false
-                        vm.maskCommand("mask.duplicate")
-                    }) { drawDuplicateIcon(it) }
-                    CalloutDivider()
-                    CalloutMenuItem("Invert Mask", onClick = {
-                        menu = false
-                        vm.maskCommand("mask.invert")
-                    }) { drawInvertIcon(it) }
-                    CalloutMenuItem("Duplicate & Invert Mask", onClick = {
-                        menu = false
-                        vm.duplicateInvertedMask()
-                    }) { drawDuplicateInvertIcon(it) }
-                    CalloutDivider()
-                    CalloutMenuItem("Delete", onClick = {
-                        menu = false
-                        vm.maskCommand("mask.delete")
-                    }) { drawTrashIcon(it) }
                 }
             }
         }
@@ -669,23 +672,24 @@ fun MaskPartBar(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
                     if (part.kind == "colorRange") {
                         val v = ed.liveShape["refine"] ?: shape.optDouble("refine", 50.0)
                         BarGap()
-                        BarValue("Refine", v, editing == "refine") { editing = if (editing == "refine") null else "refine" }
+                        BarValue(ed, "Refine", v, 1.0, 100.0, editing == "refine", onChange = { vm.setShapeValue("refine", it) }, onDone = vm::shapeDone, signed = true) { editing = if (editing == "refine") null else "refine" }
                     }
                 }
                 "radial" -> {
-                    val v = ed.liveShape["feather"] ?: shape.optDouble("feather", 50.0)
-                    BarValue("Feather", v, editing == "feather") { editing = if (editing == "feather") null else "feather" }
+                    val dragged = ed.liveShapeJson?.let { j -> runCatching { JSONObject(j).optDouble("feather") }.getOrNull() }?.takeIf { it.isFinite() }
+                    val v = ed.liveShape["feather"] ?: dragged ?: shape.optDouble("feather", 50.0)
+                    BarValue(ed, "Feather", v, 0.0, 100.0, editing == "feather", onChange = { vm.setShapeValue("feather", it) }, onDone = vm::shapeDone) { editing = if (editing == "feather") null else "feather" }
                 }
                 "brush" -> {
                     BarBox(if (ed.maskErase) "Paint" else "Erase", on = ed.maskErase, onClick = { ed.maskErase = !ed.maskErase }) {
                         LcIcon(if (ed.maskErase) LcIcon.PencilOff else LcIcon.Pencil, null, tint = Lc.panelText, size = 24.dp)
                     }
                     BarGap()
-                    BarValue("Size", ed.maskBrushSize * 1000.0, editing == "size") { editing = if (editing == "size") null else "size" }
+                    BarValue(ed, "Size", ed.maskBrushSize * 1000.0, 2.0, 100.0, editing == "size", onChange = vm::setMaskBrushSize) { editing = if (editing == "size") null else "size" }
                     BarGap()
-                    BarValue("Feather", ed.maskBrushFeather.toDouble(), editing == "brushFeather") { editing = if (editing == "brushFeather") null else "brushFeather" }
+                    BarValue(ed, "Feather", ed.maskBrushFeather.toDouble(), 0.0, 100.0, editing == "brushFeather", onChange = vm::setMaskBrushFeather) { editing = if (editing == "brushFeather") null else "brushFeather" }
                     BarGap()
-                    BarValue("Flow", ed.maskBrushFlow.toDouble(), editing == "flow") { editing = if (editing == "flow") null else "flow" }
+                    BarValue(ed, "Flow", ed.maskBrushFlow.toDouble(), 1.0, 100.0, editing == "flow", onChange = { ed.maskBrushFlow = it.toFloat() }) { editing = if (editing == "flow") null else "flow" }
                 }
                 else -> tools = false
             }
@@ -716,8 +720,8 @@ fun MaskPartBar(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
                     onChange = { vm.setShapeValue(open, it) },
                     onDone = vm::shapeDone,
                 )
-                "size" -> BarSlider(ed, "Size", ed.maskBrushSize * 1000.0, 2.0, 100.0, 256.dp, onChange = { ed.maskBrushSize = (it / 1000).toFloat() }, onDone = {})
-                "brushFeather" -> BarSlider(ed, "Feather", ed.maskBrushFeather.toDouble(), 0.0, 100.0, 200.2.dp, onChange = { ed.maskBrushFeather = it.toFloat() }, onDone = {})
+                "size" -> BarSlider(ed, "Size", ed.maskBrushSize * 1000.0, 2.0, 100.0, 256.dp, onChange = vm::setMaskBrushSize, onDone = {})
+                "brushFeather" -> BarSlider(ed, "Feather", ed.maskBrushFeather.toDouble(), 0.0, 100.0, 200.2.dp, onChange = vm::setMaskBrushFeather, onDone = {})
                 "flow" -> BarSlider(ed, "Flow", ed.maskBrushFlow.toDouble(), 1.0, 100.0, 144.4.dp, onChange = { ed.maskBrushFlow = it.toFloat() }, onDone = {})
             }
         }
@@ -749,9 +753,9 @@ fun DrawScope.drawInvertIcon(tint: Color) {
 
 /** A tool of the bar in its 48 dp box (black, a 1 dp grey edge; [on]: its edge [edge]). */
 @Composable
-private fun BarBox(description: String, on: Boolean, edge: Color = Lc.panelText, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun BarBox(description: String, on: Boolean, edge: Color = Lc.panelText, modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        Modifier
+        modifier
             .size(48.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(barBox)
@@ -762,10 +766,39 @@ private fun BarBox(description: String, on: Boolean, edge: Color = Lc.panelText,
     ) { content() }
 }
 
-/** A value of the bar: its number in a box (open: its edge blue). */
+/** A value of the bar: its number in a box (open: its edge blue). A tap opens its slider; a finger dragged up or down on it sets it at once. */
 @Composable
-private fun BarValue(label: String, value: Double, open: Boolean, onClick: () -> Unit) {
-    BarBox("$label ${value.roundToInt()}", on = open, edge = Lc.primaryBlue, onClick = onClick) {
+private fun BarValue(ed: EditorState, label: String, value: Double, min: Double, max: Double, open: Boolean, onChange: (Double) -> Unit, onDone: () -> Unit = {}, signed: Boolean = false, onClick: () -> Unit) {
+    val current by rememberUpdatedState(value)
+    val change by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
+    var dragging by remember { mutableStateOf(false) }
+    val drag = Modifier.pointerInput(min, max) {
+        var from = 0.0
+        var up = 0f
+        fun end() {
+            dragging = false
+            ed.barPill = null
+            done()
+        }
+        detectVerticalDragGestures(
+            onDragStart = {
+                from = current
+                up = 0f
+                dragging = true
+            },
+            onDragEnd = ::end,
+            onDragCancel = ::end,
+        ) { c, dy ->
+            c.consume()
+            up -= dy
+            // 2 dp a step
+            val v = (from + up / 2.dp.toPx()).coerceIn(min, max).roundToInt()
+            ed.barPill = "$label: ${if (signed && v > 0) "+" else ""}$v"
+            change(v.toDouble())
+        }
+    }
+    BarBox("$label ${value.roundToInt()}", on = open || dragging, edge = Lc.primaryBlue, modifier = drag, onClick = onClick) {
         Text("${value.roundToInt()}", color = Lc.panelText, fontFamily = Inter, fontSize = 16.sp, maxLines = 1)
     }
 }
@@ -1187,8 +1220,10 @@ private fun OptionDivider() = Box(Modifier.padding(start = 32.dp, end = 32.dp, t
  * was picked (the reference's: a disc of blues in a white ring).
  */
 @Composable
-fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: ViewGeometry, imageSize: IntSize, zoom: () -> Float, modifier: Modifier) {
+fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: ViewGeometry, imageSize: IntSize, zoom: () -> Float, visible: () -> Rect, modifier: Modifier) {
     var stroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    // the side its turn handle is on while a finger holds the shape (0: not held), so it doesn't change hands
+    var heldSide by remember { mutableIntStateOf(0) }
     // the tool overlay (the shape's lines and handles): always, or while a finger is on the photo and a
     // moment after (the masking options' choice)
     var touching by remember { mutableStateOf(false) }
@@ -1229,8 +1264,6 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                 val shape = currentShape
                 val geometry = currentGeometry
                 val map = ViewMap(geometry, fittedRect(size, currentSize))
-                val long = max(geometry.width, geometry.height)
-                val screen = onZoomed(zoom())
                 when (kind) {
                     "brush" -> {
                         val path = mutableListOf(down.position)
@@ -1251,16 +1284,17 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                             c.consume()
                         }
                         stroke = emptyList()
-                        vm.brushStroke(path.map { map.photo(it) })
+                        vm.brushStroke(path.map { map.photo(it) }, zoom())
                     }
                     "radial", "linear" -> {
-                        val handles = shapeHandles(kind, shape, map, geometry)
-                        val near = handles.withIndex().minByOrNull { (_, h) -> (h - down.position).getDistance() }
-                        val handle = if (near != null && (near.value - down.position).getDistance() < with(screen) { 36.dp.toPx() }) near.index else -1
-                        if (handle < 0) return@awaitEachGesture
-                        vm.beginShapeDrag()
-                        val start = JSONObject(shape.toString())
-                        val (x0, y0) = map.photo(down.position)
+                        val units = PhotoUnits(geometry.width, geometry.height)
+                        val began = units.shape(kind, shape) ?: return@awaitEachGesture
+                        val dp = dpOnPhoto(map, zoom())
+                        val side = turnSide(began, dp, { map.screen(units, it) }, visible())
+                        fun at(p: Offset) = units.of(map.photo(p))
+                        // elsewhere the touch is the photo's (a double-tap)
+                        val grip = began.grab(at(down.position), dp, side) ?: return@awaitEachGesture
+                        var held = false
                         try {
                             while (true) {
                                 val ev = awaitPointerEvent()
@@ -1268,12 +1302,25 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                                 if (!c.pressed) break
                                 // a second finger: the photo's
                                 if (ev.changes.count { it.pressed } > 1 || c.isConsumed) break
+                                // a tap changes nothing
+                                if (!held && (c.position - down.position).getDistance() * zoom() < 4.dp.toPx()) continue
+                                if (!held) {
+                                    held = true
+                                    heldSide = side
+                                    vm.beginShapeDrag()
+                                }
                                 c.consume()
-                                val (x, y) = map.photo(c.position)
-                                vm.dragShape(draggedShape(kind, start, handle, x - x0, y - y0, x, y, geometry.width, geometry.height, long))
+                                val now = began.dragged(grip, at(down.position), at(c.position))
+                                if (grip == Grip.TURN) ed.barPill = "Turned ${now.turn}°"
+                                if (grip == Grip.FEATHER && now is RadialShape) ed.barPill = "Feather: ${now.feather.roundToInt()}"
+                                vm.dragShape(units.json(now, shape))
                             }
                         } finally {
-                            vm.endShapeDrag()
+                            if (held) {
+                                heldSide = 0
+                                ed.barPill = null
+                                vm.endShapeDrag()
+                            }
                         }
                     }
                 }
@@ -1283,7 +1330,12 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
         val map = ViewMap(geometry, fittedRect(IntSize(size.width.toInt(), size.height.toInt()), imageSize))
         val current = JSONObject(shape.toString()).also { s -> live.forEach { (k, v) -> s.put(k, v) } }
         if (tools) drawOnZoomed(zoom()) {
-            ed.liveShapeJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() }?.let { drawShape(kind, it, map, geometry) } ?: drawShape(kind, current, map, geometry)
+            val shown = ed.liveShapeJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: current
+            val units = PhotoUnits(geometry.width, geometry.height)
+            units.shape(kind, shown)?.let { g ->
+                val dp = dpOnPhoto(map, zoom())
+                drawGradient(g, { map.screen(units, it) }, dp, if (heldSide != 0) heldSide else turnSide(g, dp, { map.screen(units, it) }, visible()))
+            }
             // the range parts' markers, where each was picked (an area: its middle)
             mask.components.forEachIndexed { i, p ->
                 if (p.hidden || (p.kind != "colorRange" && p.kind != "luminanceRange")) return@forEachIndexed
@@ -1294,7 +1346,8 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
             }
         }
         if (stroke.isNotEmpty()) {
-            val r = map.radius(ed.maskBrushSize.toDouble())
+            // the brush keeps its size on the screen, however far in the photo is
+            val r = map.radius(ed.maskBrushSize.toDouble()) / zoom().coerceAtLeast(1f)
             val path = Path().apply {
                 moveTo(stroke[0].x, stroke[0].y)
                 stroke.drop(1).forEach { lineTo(it.x, it.y) }
@@ -1302,6 +1355,7 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
             val color = if (ed.maskErase) Color(0x66E04A4A) else Color(0x5566AAFF)
             drawPath(path, color, style = Stroke(width = 2 * r, cap = StrokeCap.Round, join = StrokeJoin.Round))
             if (stroke.size == 1) drawCircle(color, r, stroke[0])
+            drawOnZoomed(zoom()) { drawBrushRings(stroke.last(), r, ed.maskBrushFeather, ed.maskErase) }
         }
     }
 }
@@ -1320,106 +1374,6 @@ private fun DrawScope.drawRangeMarker(c: Offset, edited: Boolean) {
 }
 
 private fun pt(o: JSONObject, key: String): Pair<Double, Double> = o.optJSONObject(key)?.let { it.optDouble("x", 0.5) to it.optDouble("y", 0.5) } ?: (0.5 to 0.5)
-
-/** A point of the photo, `dx`, `dy` long-edge units from [c] turned by [angle] degrees (the radial's frame). */
-private fun around(c: Pair<Double, Double>, dx: Double, dy: Double, angle: Double, w: Double, h: Double): Pair<Double, Double> {
-    val a = Math.toRadians(angle)
-    val long = max(w, h)
-    val rx = dx * cos(a) - dy * sin(a)
-    val ry = dx * sin(a) + dy * cos(a)
-    return (c.first + rx * long / w) to (c.second + ry * long / h)
-}
-
-/** Where a radial's (centre, x radius, y radius) or a linear's (start, end, middle) handles are on screen. */
-private fun shapeHandles(kind: String, s: JSONObject, map: ViewMap, g: ViewGeometry): List<Offset> = when (kind) {
-    "radial" -> {
-        val c = pt(s, "center")
-        val (rx, ry, a) = Triple(s.optDouble("rx", 0.2), s.optDouble("ry", 0.15), s.optDouble("angle", 0.0))
-        listOf(c, around(c, rx, 0.0, a, g.width, g.height), around(c, 0.0, ry, a, g.width, g.height)).map { (x, y) -> map.screen(x, y) }
-    }
-    else -> {
-        val (a, b) = pt(s, "start") to pt(s, "end")
-        listOf(a, b, ((a.first + b.first) / 2) to ((a.second + b.second) / 2)).map { (x, y) -> map.screen(x, y) }
-    }
-}
-
-/**
- * The shape after dragging [handle] by [dx], [dy] (the photo's 0–1; the finger at [x], [y]):
- * a radial's centre moves it, its handles set the radii; a linear's ends move one by one, its middle both.
- */
-fun draggedShape(kind: String, start: JSONObject, handle: Int, dx: Double, dy: Double, x: Double, y: Double, w: Double, h: Double, long: Double): JSONObject {
-    val s = JSONObject(start.toString())
-    fun move(key: String) {
-        val (px, py) = pt(start, key)
-        s.put(key, JSONObject().put("x", px + dx).put("y", py + dy))
-    }
-    when (kind) {
-        "radial" -> when (handle) {
-            0 -> move("center")
-            else -> {
-                val c = pt(start, "center")
-                // the finger's distance from the centre in long-edge units, along the handle's axis
-                val ux = (x - c.first) * w / long
-                val uy = (y - c.second) * h / long
-                val a = Math.toRadians(start.optDouble("angle", 0.0))
-                val along = if (handle == 1) ux * cos(a) + uy * sin(a) else -ux * sin(a) + uy * cos(a)
-                s.put(if (handle == 1) "rx" else "ry", kotlin.math.abs(along).coerceIn(0.01, 2.0))
-            }
-        }
-        else -> when (handle) {
-            0 -> move("start")
-            1 -> move("end")
-            else -> {
-                move("start")
-                move("end")
-            }
-        }
-    }
-    return s
-}
-
-/** A radial's ellipse or a linear's three lines, with their handles. */
-private fun DrawScope.drawShape(kind: String, s: JSONObject, map: ViewMap, g: ViewGeometry) {
-    val white = Color.White
-    val handleR = 7.dp.toPx()
-    when (kind) {
-        "radial" -> {
-            val c = pt(s, "center")
-            val (rx, ry, a) = Triple(s.optDouble("rx", 0.2), s.optDouble("ry", 0.15), s.optDouble("angle", 0.0))
-            val path = Path()
-            for (i in 0..72) {
-                val t = Math.toRadians(i * 5.0)
-                val (x, y) = around(c, rx * cos(t), ry * sin(t), a, g.width, g.height)
-                val p = map.screen(x, y)
-                if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
-            }
-            drawPath(path, Color.Black.copy(alpha = 0.5f), style = Stroke(3.dp.toPx()))
-            drawPath(path, white, style = Stroke(1.5.dp.toPx()))
-            shapeHandles(kind, s, map, g).forEachIndexed { i, h ->
-                drawCircle(if (i == 0) white else Color.Black.copy(alpha = 0.6f), handleR, h)
-                drawCircle(white, handleR, h, style = Stroke(2.dp.toPx()))
-            }
-        }
-        "linear" -> {
-            val (a, b) = pt(s, "start") to pt(s, "end")
-            val pa = map.screen(a.first, a.second)
-            val pb = map.screen(b.first, b.second)
-            val dir = pb - pa
-            val len = hypot(dir.x, dir.y).coerceAtLeast(1f)
-            val normal = Offset(-dir.y / len, dir.x / len) * (size.width + size.height)
-            val mid = (pa + pb) / 2f
-            drawLine(white, pa - normal, pa + normal, 1.5.dp.toPx())
-            drawLine(white.copy(alpha = 0.7f), mid - normal, mid + normal, 1.dp.toPx())
-            drawLine(white, pb - normal, pb + normal, 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.3.dp.toPx())))
-            listOf(pa, pb, mid).forEach { h ->
-                drawCircle(Color.Black.copy(alpha = 0.6f), handleR, h)
-                drawCircle(white, handleR, h, style = Stroke(2.dp.toPx()))
-            }
-        }
-    }
-}
-
-private operator fun Offset.times(f: Float) = Offset(x * f, y * f)
 
 /** The hues round the tint's wheel at full strength, from the right going clockwise on screen (hue 360 − angle). */
 private val tintWheel: List<Color> = (0..12).map { i -> Color.hsv(((360 - i * 30) % 360).toFloat(), 1f, 1f) }
@@ -1525,7 +1479,9 @@ fun CalloutMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable C
                     .clip(RoundedCornerShape(5.dp))
                     .background(Lc.menu)
                     .border(1.dp, Lc.menuEdge, RoundedCornerShape(5.dp))
-                    .padding(vertical = 1.dp),
+                    .padding(vertical = 1.dp)
+                    // (sideways a phone isn't as tall as a mask's menu)
+                    .verticalScroll(rememberScrollState()),
                 content = content,
             )
             // the point, its base over the menu's edge
