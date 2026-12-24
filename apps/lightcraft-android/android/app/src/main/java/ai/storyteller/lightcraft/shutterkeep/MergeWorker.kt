@@ -109,13 +109,17 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                             else -> found
                         }
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
-                        val step = s.nextStep(settings, charging)
+                        // merged already and only to be saved: that doesn't wait for the charger
+                        val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s.used, s.shape) != null
+                        val step = s.nextStep(settings, charging || made)
                         if (step == null && !charging && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
                         step?.let { Triple(key, s, it) }
                     }
                     // what the user asked for first, then forgetting, then previews (oldest found first)
                     val order = listOf(MergeStep.MERGE, MergeStep.FORGET_PREVIEW, MergeStep.PREVIEW)
-                    steps.minWithOrNull(compareBy({ order.indexOf(it.third) }, { it.second.foundAt }))
+                    // (the full-size files last of all: each takes minutes to upload, and what the
+                    // user waits to see is there sooner)
+                    steps.minWithOrNull(compareBy({ Made.pictured(File(cacheDir(app), it.first)) }, { order.indexOf(it.third) }, { it.second.foundAt }))
                 } ?: break
                 if (done == 0) runCatching { setForeground(getForegroundInfo()) }.onFailure {
                     if (it is CancellationException) throw it
@@ -184,7 +188,11 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info), error = null) }
     }
 
-    /** The full-size merge of [set]: the DNG beside its photos and a JPEG in the album's Edited folder. */
+    /**
+     * The full-size merge of [set], in two turns: first it is merged and its JPEG saved in the
+     * album's Edited folder (Shutterkeep shows it with its photos from then on); then, after the
+     * other sets' first turns, its DNG is saved beside its photos.
+     */
     private suspend fun merge(app: Context, key: String, set: MergeSet) {
         val used = set.used
         val name = "${what(set)} of ${used.size} photos"
@@ -199,15 +207,19 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         // closed twice already: from smaller photos, which take about half the memory
         val edge = if (cut >= 2) SMALLER_EDGE else null
         notify(app, "Merging $name")
-        log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
-        write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), progress = 0.0, error = null) }
         val began = now()
-        try {
+        Made.read(File(cacheDir(app), key), used, set.shape)?.takeIf { it.picture != null }?.let { made ->
+            saving(app, key, name) { saveFullSize(app, key, name, used, made, began) }
+            return
+        }
+        log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
+        write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), progress = 0.0, error = null, picture = null, result = null) }
+        saving(app, key, name) {
             val made = Made.read(File(cacheDir(app), key), used, set.shape) ?: run {
                 val files = originals(app, key, used)
                 // what an earlier try left beside them
                 files.first().parentFile?.listFiles()?.filter { it !in files }?.forEach { it.delete() }
-                log("full size: $name downloaded after ${(now() - began) / 1000} s")
+                log("full size: $name: its photos are here after ${(now() - began) / 1000} s")
                 tries.begin()
                 try {
                     makeFull(app, key, set, files, edge)
@@ -218,24 +230,50 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
             currentCoroutineContext().ensureActive()
             log("full size: $name merged after ${(now() - began) / 1000} s, ${made.dng.length() / 1_000_000} MB DNG, ${made.memory ?: "?"} MB of memory at most; saving")
-            val first = used.first()
-            val (result, picture) = CloudLibrary.withLibrary(app) { sync ->
-                val thumbs = ExportThumbs(sync)
-                val r = sync.uploadMerged(first, PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options)
-                val p = sync.uploadEdited(first, PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options)
-                // the DNG has no picture inside: its thumbnails come from the JPEG
-                if (r is UploadResult.Stored) thumbs.add(r.entryId, made.jpeg.name, FileSource(made.jpeg))
-                if (p is UploadResult.Stored) thumbs.add(p.entryId, made.jpeg.name, FileSource(made.jpeg))
-                thumbs.flush()
+            val picture = CloudLibrary.withLibrary(app) { sync ->
+                val r = sync.uploadEdited(used.first(), PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options)
+                saved(sync, r, made)
                 sync.save()
-                r.entryId to p.entryId
+                r.entryId
             }
-            write(app, key) {
-                it.copy(work = MergeWork.DONE, workAt = now(), progress = null, result = result, picture = picture,
-                    note = listOfNotNull(made.note, "${made.dng.length() / 1_000_000} MB DNG").joinToString(" · "))
-            }
-            log("full size: $name saved after ${(now() - began) / 1000} s")
-            File(cacheDir(app), key).deleteRecursively()
+            made.pictureSaved(picture)
+            write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), progress = 0.5, picture = picture, note = made.note) }
+            log("full size: $name: its picture is saved after ${(now() - began) / 1000} s")
+        }
+    }
+
+    /** The second turn of [merge]: [made]'s DNG into the library. */
+    private suspend fun saveFullSize(app: Context, key: String, name: String, used: List<String>, made: Made, began: Long) {
+        val mb = made.dng.length() / 1_000_000
+        notify(app, "Saving the full-size file of $name ($mb MB)")
+        val (result, saved) = CloudLibrary.withLibrary(app) { sync ->
+            val r = sync.uploadMerged(used.first(), PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options)
+            // the DNG has no picture inside: its thumbnails come from the JPEG
+            saved(sync, r, made)
+            sync.save()
+            r.entryId to (sync.manifest.get(r.entryId)?.name ?: made.dng.name)
+        }
+        write(app, key) {
+            it.copy(work = MergeWork.DONE, workAt = now(), progress = null, result = result, picture = made.picture,
+                note = listOfNotNull(made.note, "$mb MB DNG").joinToString(" · "))
+        }
+        val seconds = ((now() - began) / 1000).coerceAtLeast(1)
+        log("full size: $name: its $mb MB DNG is saved after $seconds s (${"%.1f".format(java.util.Locale.ROOT, mb.toDouble() / seconds)} MB/s)")
+        CloudLibrary.keepMade(app, result, saved, made.dng)
+        File(cacheDir(app), key).deleteRecursively()
+    }
+
+    /** What was just uploaded gets its thumbnails, and comes out of the trash if an undone merge left it there. */
+    private fun saved(sync: com.githin.nikontransfer.cloud.DriveSync, r: UploadResult, made: Made) {
+        if (r is UploadResult.AlreadyThere && r.trashed) sync.restore(listOf(r.entryId))
+        ExportThumbs(sync).apply { add(r.entryId, made.jpeg.name, FileSource(made.jpeg)); flush() }
+    }
+
+    /** [block], with what it couldn't do noted in the set's record. */
+    private suspend fun saving(app: Context, key: String, name: String, block: suspend () -> Unit) {
+        val began = now()
+        try {
+            block()
         } catch (e: CancellationException) {
             // the charger or the connection went: what's done so far is kept, and it carries on when they're back
             log("full size: $name stopped by Android after ${(now() - began) / 1000} s ($stopReasonText)")
@@ -403,7 +441,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 photos.zip(names).mapIndexed { i, (id, name) ->
                     val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
                     async {
-                        File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) turns.withPermit { CloudLibrary.downloadEntry(context, id, f) } }
+                        File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) turns.withPermit { CloudLibrary.downloadForMerge(context, id, f) } }
                     }
                 }.awaitAll()
             }
@@ -503,7 +541,17 @@ internal class Tries(dir: File) {
 
 /** A full-size merge made and not saved to the library yet, kept in the set's cache: a lost connection doesn't cost the merge. */
 internal class Made(val dng: File, val jpeg: File, val note: String?, val memory: Long?) {
+    /** Its JPEG's library entry, once saved: only the DNG is left to save. */
+    val picture: String? get() = runCatching { File(dng.parentFile, PICTURE).readText().trim().ifEmpty { null } }.getOrNull()
+
+    fun pictureSaved(entry: String) = File(dng.parentFile, PICTURE).writeText(entry)
+
     companion object {
+        private const val PICTURE = "picture"
+
+        /** The merge kept in the set's cache [dir] has only its DNG left to save. */
+        fun pictured(dir: File): Boolean = File(File(dir, "done"), PICTURE).isFile
+
         /** Which photos and shape it was made from. */
         private fun of(used: List<String>, shape: String?) = (used + (shape ?: "")).joinToString(",")
 

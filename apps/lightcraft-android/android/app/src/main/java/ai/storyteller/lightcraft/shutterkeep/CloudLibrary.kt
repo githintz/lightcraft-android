@@ -29,7 +29,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1298,6 +1300,69 @@ object CloudLibrary {
             throw java.io.IOException("can't write ${target.name}")
         }
     }
+
+    /**
+     * As much of library file [entry] as a merge needs, in [target]: all of it ([downloadEntry]), or
+     * of a High Efficiency NEF its front ([NefFront]), the rest left empty. Returns the bytes downloaded.
+     */
+    suspend fun downloadForMerge(context: Context, entry: String, target: File): Long = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        if (target.name.endsWith(".nef", ignoreCase = true)) {
+            val part = File(target.parentFile, target.name + ".part")
+            try {
+                target.parentFile?.mkdirs()
+                val sync = library(app, fresh = false)
+                val e = sync.manifest.get(entry) ?: throw CloudException.NotFound(entry)
+                val (_, reader) = sync.fleet.reader(e, pieces = true)
+                val front = NefFront.of(reader)
+                if (front != null && front < e.size) {
+                    java.io.RandomAccessFile(part, "rw").use { f ->
+                        f.setLength(e.size)
+                        val chunk = ByteArray(FRONT_CHUNK)
+                        var at = 0L
+                        while (at < front) {
+                            currentCoroutineContext().ensureActive()
+                            val n = minOf(front - at, chunk.size.toLong()).toInt()
+                            reader.read(at, chunk, 0, n)
+                            f.write(chunk, 0, n)
+                            at += n
+                        }
+                    }
+                    if (part.renameTo(target)) return@withContext front
+                }
+            } catch (e: CloudException) {
+                Log.i(TAG, "all of ${target.name} instead of its front: $e")
+            }
+            part.delete()
+        }
+        downloadEntry(app, entry, target)
+        target.length()
+    }
+
+    private const val FRONT_CHUNK = 4 shl 20
+
+    /**
+     * Keep [file], just made here and saved to the library as [entry], as that photo's original on
+     * this phone: opening it in LightCraft doesn't download it again. Only the last few are kept
+     * this way, and none when the phone is short of space.
+     */
+    fun keepMade(context: Context, entry: String, name: String, file: File) {
+        val app = context.applicationContext
+        runCatching {
+            if (app.filesDir.usableSpace < MADE_FREE) return
+            val ready = staged(originalFile(Engine.libraryFolder(app), entry, name))
+            ready.parentFile?.mkdirs()
+            if (!ready.exists() && !file.renameTo(ready)) return
+            val list = File(app.filesDir, "merged-here")
+            val kept = (runCatching { list.readLines() }.getOrDefault(emptyList()) + ready.path).filter { it.isNotBlank() }.distinct()
+            // (one that was opened since has moved to its place, and stays)
+            kept.dropLast(MADE_KEPT).forEach { File(it).delete() }
+            list.writeText(kept.takeLast(MADE_KEPT).joinToString("\n"))
+        }.onFailure { Log.i(TAG, "the merged file isn't kept here: $it") }
+    }
+
+    private const val MADE_KEPT = 6
+    private const val MADE_FREE = 4_000_000_000L
 
     /** [fetch] and [install] photo [photo]'s original. */
     suspend fun download(context: Context, engine: Engine, photo: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }) {

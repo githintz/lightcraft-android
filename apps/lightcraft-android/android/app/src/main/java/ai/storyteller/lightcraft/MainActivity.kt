@@ -94,6 +94,10 @@ class MainActivity : ComponentActivity() {
 
     /** Photos shared to LightCraft from another app are imported; one it opens or edits with LightCraft opens in the editor. */
     private fun importShared(intent: Intent?) {
+        if (intent?.action == EDIT_LIBRARY_PHOTO) {
+            intent.getStringExtra("entry")?.let { vm.openLibraryPhoto(it) }
+            return
+        }
         if (intent?.action == Intent.ACTION_EDIT || intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { vm.openSharedPhoto(it) }
             return
@@ -108,5 +112,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val SHOT = "camera-shot"
+        /** Shutterkeep's "Edit in LightCraft": the photo of the shared library with the id in "entry". */
+        const val EDIT_LIBRARY_PHOTO = "ai.storyteller.lightcraft.EDIT_LIBRARY_PHOTO"
     }
 }

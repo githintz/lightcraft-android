@@ -73,5 +73,14 @@ class MergeWorkerTest {
         assertEquals(2300L, again.memory)
         assertEquals(null, Made.read(dir, listOf("a"), null))
         assertEquals(null, Made.read(dir, listOf("a", "b"), "flat"))
+        // its picture saved: only the DNG is left to save, also after LightCraft was closed
+        assertFalse(Made.pictured(dir))
+        assertEquals(null, again.picture)
+        again.pictureSaved("drive.0011")
+        assertTrue(Made.pictured(dir))
+        assertEquals("drive.0011", Made.read(dir, listOf("a", "b"), null)!!.picture)
+        // merged again from other photos: that picture isn't this merge's
+        dng.writeText("dng 2")
+        assertEquals(null, Made.keep(dir, listOf("a"), null, dng, byteArrayOf(3), null, null).picture)
     }
 }

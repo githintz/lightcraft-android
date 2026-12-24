@@ -1644,6 +1644,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var openingEntry: Job? = null
+
+    /**
+     * Shutterkeep's "Edit in LightCraft": library photo [entry] into the editor, once the engine is
+     * up. [entry] comes from another app, so it is only looked up among the photos LightCraft has
+     * from the library; one that isn't here yet (just added or merged) is brought in first.
+     */
+    fun openLibraryPhoto(entry: String) {
+        openingEntry?.cancel()
+        openingEntry = viewModelScope.launch {
+            lightcraft.engine.await().getOrNull() ?: return@launch
+            repeat(100) { if (engine == null) delay(50) }
+            val e = engine ?: return@launch
+            val app = getApplication<Application>()
+            if (!Shutterkeep.linked(app)) {
+                say("Link LightCraft to Shutterkeep first: menu › Shutterkeep")
+                return@launch
+            }
+            suspend fun here(): PhotoInfo? {
+                val r = withContext(Dispatchers.IO) { CloudLibrary.records(app).all()[entry] }?.takeIf { !it.removed } ?: return null
+                return runCatching { e.command { photo(r.photo.toULong()) } }.getOrNull()
+            }
+            var info = here()
+            if (info == null) {
+                say("Getting this photo from Shutterkeep: it opens in a moment")
+                refreshShutterkeep(force = true)
+                val until = System.currentTimeMillis() + OPEN_ENTRY_MS
+                while (info == null && System.currentTimeMillis() < until) {
+                    delay(1_000)
+                    // (another photo was opened meanwhile)
+                    if (editor != null) return@launch
+                    info = here()
+                }
+                if (info != null) refreshPhotos()
+            }
+            if (info == null) {
+                say("LightCraft doesn't have this photo yet. Try again once it has read the library: menu › Shutterkeep")
+                return@launch
+            }
+            if (editor?.photoId == info.id) return@launch
+            showHomeTab("library")
+            openEditor(info)
+        }
+    }
+
     /** Leaving [ed]: a gallery photo's copy that this visit added and that wasn't touched goes again. */
     private suspend fun discardUntouched(ed: EditorState) {
         val origin = ed.device ?: return
@@ -4525,6 +4570,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Least time between rebuilds of the photo list while the Shutterkeep library is read in. */
         const val LIBRARY_REFRESH_GAP_MS = 3_000L
+        /** How long a photo Shutterkeep asks for is waited for, while the library is read. */
+        const val OPEN_ENTRY_MS = 180_000L
 
         /** The grid's photo sizes, against the middle one, as the reference's pinch steps (0.15, 0.22, 0.30, 0.45, 0.90 of its scale). */
         val GRID_SIZES = listOf(0.5f, 0.733f, 1f, 1.5f, 3f)

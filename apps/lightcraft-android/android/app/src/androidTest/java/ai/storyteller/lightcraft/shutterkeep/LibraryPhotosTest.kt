@@ -175,6 +175,35 @@ class LibraryPhotosTest {
      * to be checked or the newest index to be read (which here never end, as on a bad connection),
      * and one small picture brings the ones packed beside it.
      */
+    /** Shutterkeep's "Edit in LightCraft": that photo opens in the editor, also one LightCraft hasn't brought in yet. */
+    @Test
+    fun aPhotoShutterkeepAsksForOpensInTheEditor() = runBlocking {
+        val (manager, code) = library()
+        val sent = manager.upload(PhotoFile("DSC_0007.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(20, 90, 60))), LocalDate.of(2026, 12, 5)), UploadOptions())
+        manager.save()
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+
+        val ask = android.content.Intent("ai.storyteller.lightcraft.EDIT_LIBRARY_PHOTO").setPackage(context.packageName)
+            .addCategory(android.content.Intent.CATEGORY_DEFAULT).putExtra("entry", sent.entryId)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = InstrumentationRegistry.getInstrumentation().startActivitySync(ask) as ai.storyteller.lightcraft.MainActivity
+        try {
+            var opened: ULong? = null
+            withTimeout(90_000) {
+                while (opened == null) {
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        opened = androidx.lifecycle.ViewModelProvider(activity)[ai.storyteller.lightcraft.ui.AppViewModel::class.java].editor?.photoId
+                    }
+                    delay(250)
+                }
+            }
+            assertEquals(CloudLibrary.records(context).all().getValue(sent.entryId).photo.toULong(), opened)
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test
     fun tilesGetTheirPicturesBeforeTheLibraryIsBroughtUpToDate() = runBlocking {
         val (manager, code) = library()

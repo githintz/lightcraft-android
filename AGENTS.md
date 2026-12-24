@@ -178,6 +178,22 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — Merges are there sooner; Shutterkeep opens a photo in the editor (Claude, CI dev-59)
+- What and why: the owner found merging slow, and "Edit in LightCraft" opened the home page. (1) `MergeWorker.merge` works in
+  two turns: it merges and saves the JPEG (record: `merging` with `picture`, which Shutterkeep shows in place of the
+  photos), and only after every other set's merge and preview saves the DNG (about 170 MB). `Made.picture` remembers
+  the first turn; the second doesn't wait for the charger. (2) `NefFront` + `CloudLibrary.downloadForMerge`: of a High
+  Efficiency NEF only the front is downloaded (7 of 25 to 35 MB), the rest of the file is left empty; the engine only
+  reads the camera's JPEG of it. (3) `CloudLibrary.keepMade`: the last six merged DNGs stay on the phone as downloaded
+  originals. (4) An undone merge made again brings its files out of the trash (they were `AlreadyThere`, trashed).
+  (5) `MainActivity` takes `ai.storyteller.lightcraft.EDIT_LIBRARY_PHOTO` (extra `entry`): `AppViewModel.openLibraryPhoto` looks the
+  id up among the library's photos only, refreshing first when it isn't here yet. (6) The log gives the time of each part.
+- Files: `shutterkeep/MergeWorker.kt`, `NefFront.kt` (new), `CloudLibrary.kt`, `engine/Engine.kt`, `MainActivity.kt`,
+  `ui/AppViewModel.kt`, `AndroidManifest.xml`; tests `NefFrontTest.kt` (new, 2), `MergeWorkerTest.kt`,
+  `LibraryPhotosTest.kt` (+1, on the emulator).
+- Tests run / results: the app's unit tests pass; a real Z 8 High Efficiency file cut to its front, taken as three shots, merged full size on a computer.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zzg.
+
 ### 2026-12-24 — Full-size merges cut off are made again, with less memory (Claude, CI dev-58)
 - What and why: on the owner's phone a merge stayed "Merging full size" with nothing running. A merge begun and never
   finished was to be retried after 2 h by treating it as FAILED, but `nextStep` leaves a FAILED set alone until the

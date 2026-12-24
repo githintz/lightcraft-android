@@ -68,6 +68,11 @@
                 <data android:scheme="file" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- A photo of the Shutterkeep library, by its id there: Shutterkeep's "Edit in LightCraft" -->
+            <intent-filter>
+                <action android:name="ai.storyteller.lightcraft.EDIT_LIBRARY_PHOTO" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- A link code sent from Shutterkeep (its Send button) -->

@@ -61,9 +61,12 @@ class Engine private constructor(
     companion object {
         const val LIBRARY_FOLDER = "LightCraft Library"
 
+        /** Where the library is kept (also while it isn't open). */
+        fun libraryFolder(context: Context) = File(context.filesDir, LIBRARY_FOLDER)
+
         fun open(context: Context): Engine {
             initLogging()
-            val library = File(context.filesDir, LIBRARY_FOLDER)
+            val library = libraryFolder(context)
             val staging = File(context.filesDir, "Import").apply { mkdirs() }
             var problem: String? = null
             val session = try {
