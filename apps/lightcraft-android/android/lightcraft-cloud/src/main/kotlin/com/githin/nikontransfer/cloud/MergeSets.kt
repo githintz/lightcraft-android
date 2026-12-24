@@ -185,6 +185,8 @@ data class MergeRecord(
     val deviceName: String,
     val album: MergeAlbum? = null,
     val set: MergeSet? = null,
+    /** The owner's own server, or their switch for it (apps before 2026-12-25 skip this type). */
+    val server: MergeServer? = null,
 ) {
     fun encode(): ByteArray = buildJsonObject {
         put("format", FORMAT)
@@ -200,6 +202,22 @@ data class MergeRecord(
             put("whileCharging", a.whileCharging)
             if (a.since > 0) put("since", a.since)
             put("modified", a.modified)
+        }
+        server?.let { s ->
+            put("type", "server")
+            s.start?.let { g ->
+                put("project", g.project)
+                put("region", g.region)
+                put("job", g.job)
+                put("account", g.account)
+                put("startKey", Base64.getEncoder().encodeToString(g.key))
+                put("setAt", s.setAt)
+                if (s.seenAt > 0) put("seenAt", s.seenAt)
+            }
+            if (s.useAt > 0) {
+                put("use", s.use)
+                put("useAt", s.useAt)
+            }
         }
         set?.let { s ->
             put("type", "set")
@@ -274,6 +292,19 @@ data class MergeRecord(
                         picture = o.text("picture"),
                         workDevice = device,
                         workDeviceName = name,
+                    ),
+                )
+                "server" -> MergeRecord(
+                    key, device, name,
+                    server = MergeServer(
+                        start = o.text("job")?.let { job ->
+                            ServerStart(o.text("project") ?: return null, o.text("region") ?: return null, job, o.text("account") ?: return null, Base64.getDecoder().decode(o.text("startKey") ?: return null))
+                        },
+                        setAt = o.long("setAt") ?: 0,
+                        seenAt = o.long("seenAt") ?: 0,
+                        use = o.bool("use") ?: true,
+                        useAt = o.long("useAt") ?: 0,
+                        device = device,
                     ),
                 )
                 else -> null
@@ -390,7 +421,12 @@ data class MergeSet(
 }
 
 /** Every device's records combined: each set as it stands, and each album's settings. */
-class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeAlbum>) {
+class MergeState(
+    val sets: Map<String, MergeSet>,
+    val albums: Map<String, MergeAlbum>,
+    /** The owner's own server for merges, if one was set up. */
+    val server: MergeServer? = null,
+) {
     /** The settings that apply to [album] (its own, else the defaults for albums from [MergeAlbum.since]); null: off. */
     fun settingsFor(album: String, firstTaken: Long?): MergeAlbum? {
         albums[album]?.let { return it.takeIf { a -> a.on } }
@@ -434,7 +470,11 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
                 if (s.again && s.work == MergeWork.DONE && s.decisionAt > s.workAt) s = s.copy(work = MergeWork.PREVIEWED, progress = null, error = null, result = null, picture = null)
                 sets[key] = s
             }
-            return MergeState(sets, albums)
+            // the server set up last, and the owner's newest switch
+            val servers = records.mapNotNull { it.server }
+            val switch = servers.maxByOrNull { it.useAt }
+            val server = servers.filter { it.start != null }.maxByOrNull { it.setAt }?.copy(use = switch?.use ?: true, useAt = switch?.useAt ?: 0)
+            return MergeState(sets, albums, server)
         }
     }
 }
@@ -500,6 +540,9 @@ class MergeBook(private val sync: DriveSync, private val deviceName: String) {
 
     /** Save [album]'s settings as this device's record. */
     fun writeAlbum(album: MergeAlbum) = write(MergeRecord(MergeSet.albumKey(album.album), device, deviceName, album = album.copy(device = device)))
+
+    /** Save [server] (the server's own record, or the owner's switch) as this device's record. */
+    fun writeServer(server: MergeServer) = write(MergeRecord(MergeServer.KEY, device, deviceName, server = server.copy(device = device)))
 
     private fun write(r: MergeRecord) {
         val data = r.encode()

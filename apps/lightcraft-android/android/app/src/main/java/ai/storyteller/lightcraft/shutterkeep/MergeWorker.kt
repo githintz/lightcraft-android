@@ -31,6 +31,7 @@ import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.UploadResult
 import com.githin.nikontransfer.cloud.freed
 import com.githin.nikontransfer.cloud.nextStep
+import com.githin.nikontransfer.cloud.serverHas
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
@@ -96,6 +97,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         try {
             var done = 0
             var waitingForCharger = false
+            var serverUntil = 0L
             while (done < MAX_PER_RUN && !isStopped) {
                 // looked at again before each set: the phone may have been plugged in, or run low
                 val power = power(app)
@@ -105,6 +107,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     val b = book(sync)
                     val state = b.state()
                     if (done == 0) log("${state.sets.size} sets in the library: " + state.sets.values.groupingBy { it.work?.tag ?: "found" }.eachCount().entries.joinToString { "${it.value} ${it.key}" })
+                    serverUntil = 0L
                     val steps = state.sets.mapNotNull { (key, found) ->
                         val s = when {
                             cutOff(found, b.device) -> found.copy(work = MergeWork.PREVIEWED)
@@ -117,6 +120,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s.used, s.shape) != null
                         val may = made || mayMerge(power, anyTime || settings?.whileCharging == false)
                         val step = s.nextStep(settings?.copy(whileCharging = true), may)
+                        // the owner's own server was asked for it: this phone makes it when the server doesn't
+                        val left = if (made || step == MergeStep.FORGET_PREVIEW) 0 else state.serverHas(s)
+                        if (left > now()) {
+                            if (step != null) serverUntil = if (serverUntil == 0L) left else minOf(serverUntil, left)
+                            return@mapNotNull null
+                        }
                         if (step == null && !may && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
                         step?.let { Triple(key, s, it) }
                     }
@@ -144,6 +153,11 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             if (waitingForCharger) {
                 log("sets to merge wait for the charger (battery at ${power(app).percent} %)")
                 scheduleCharging(app)
+            }
+            if (serverUntil > 0) {
+                log("sets left to your server; looked at again in ${(serverUntil - now()) / 60_000 + 1} min")
+                // (last: when this is that later look itself, the new one takes its place)
+                scheduleLater(app, serverUntil - now() + 30_000)
             }
             Result.success()
         } catch (e: Shutterkeep.Unlinked) {
@@ -397,6 +411,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private const val TAG = "ShutterkeepMerges"
         private const val WORK = "shutterkeep-merges"
         private const val WORK_CHARGING = "shutterkeep-merges-charging"
+        private const val WORK_LATER = "shutterkeep-merges-later"
         private const val NOTIFICATION = 5107
         private const val CHARGING = "charging"
         private const val MAX_PER_RUN = 12
@@ -577,7 +592,16 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(WORK_CHARGING, ExistingWorkPolicy.REPLACE, request)
         }
 
+        /** Look again once the owner's server had its time. */
+        private fun scheduleLater(context: Context, delayMs: Long) {
+            val request = OneTimeWorkRequestBuilder<MergeWorker>().setConstraints(constraints(context, charging = false))
+                .setInitialDelay(delayMs.coerceAtLeast(60_000), TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf(CHARGING to true)).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_LATER, ExistingWorkPolicy.REPLACE, request)
+        }
+
         fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_LATER)
             WorkManager.getInstance(context).cancelUniqueWork(WORK)
             WorkManager.getInstance(context).cancelUniqueWork(WORK_CHARGING)
         }

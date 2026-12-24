@@ -171,6 +171,14 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-24 — Merges left to the owner's own server (Claude, CI dev-64)
+- What and why: the owner can now have a merge server of their own (Shutterkeep's repo, `worker/cloud/`). While it is switched on in
+  Shutterkeep, `MergeWorker` leaves sets to it until 20 minutes after they were asked for or after the server last did
+  something (`MergeState.serverHas`, shared library), then makes them here. It looks again by itself then (`WORK_LATER`).
+- Files: `shutterkeep/MergeWorker.kt`, `lightcraft-cloud/` (synced from 99fe2a2).
+- Tests run / results: app unit tests and the shared library's pass.
+- Not yet checked (needs phone): Shutterkeep's ROADMAP 0zzl.
+
 ### YYYY-MM-DD — <short title> (<agent>, <build e.g. dev-23>)
 - What and why:
 - Files:
