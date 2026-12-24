@@ -1,5 +1,15 @@
 package com.githin.nikontransfer.cloud
 
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.mapSerialDescriptor
+import kotlinx.serialization.encoding.CompositeDecoder
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.decodeStructure
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -21,8 +31,9 @@ class DriveMeta(val items: MutableMap<String, ItemMeta> = sortedMapOf()) {
     fun merge(other: DriveMeta) {
         for ((id, m) in other.items) {
             val mine = items[id]
-            if (mine != null && mine.modified >= m.modified && (mine.trashedAt ?: 0) >= (m.trashedAt ?: 0)) continue
-            items[id] = m
+            // (equal ones: the other's object, so two copies on one device hold it once)
+            if (mine != null && mine != m && mine.modified >= m.modified && (mine.trashedAt ?: 0) >= (m.trashedAt ?: 0)) continue
+            if (mine !== m) items[id] = m
         }
     }
 
@@ -39,22 +50,35 @@ class DriveMeta(val items: MutableMap<String, ItemMeta> = sortedMapOf()) {
         }
     }
 
-    fun toJson(): ByteArray = buildJsonObject {
-        put("items", JsonObject(items.toSortedMap().mapValues { (_, m) ->
-            buildJsonObject {
-                put("added", JsonPrimitive(m.added))
-                put("modified", JsonPrimitive(m.modified))
-                put("starred", JsonPrimitive(m.starred))
-                put("trashedAt", m.trashedAt?.let(::JsonPrimitive) ?: JsonNull)
-            }
-        }))
-    }.toString().toByteArray(Charsets.UTF_8)
+    /** A copy that shares the items themselves (they never change). */
+    fun copy(): DriveMeta = DriveMeta(java.util.TreeMap(items))
+
+    /** Written straight to text: with tens of thousands of items a tree of JSON objects would take many times the room. */
+    fun toJson(): ByteArray {
+        val out = StringBuilder(64 + items.size * 130)
+        out.append("{\"items\":{")
+        var first = true
+        for ((id, m) in if (items is java.util.TreeMap<String, ItemMeta>) items else items.toSortedMap()) {
+            if (!first) out.append(',')
+            first = false
+            out.append(JsonPrimitive(id).toString()).append(":{\"added\":").append(m.added).append(",\"modified\":").append(m.modified)
+                .append(",\"starred\":").append(m.starred).append(",\"trashedAt\":").append(m.trashedAt).append('}')
+        }
+        return out.append("}}").toString().toByteArray(Charsets.UTF_8)
+    }
 
     companion object {
         const val ID = "meta.drive"
         const val FILE = "drive.json"
 
-        fun fromJson(data: ByteArray): DriveMeta {
+        fun fromJson(data: ByteArray): DriveMeta = try {
+            DriveMeta(ItemsReader.read(data))
+        } catch (e: IllegalArgumentException) {
+            // not quite as apps write it: item by item, leaving out what can't be read
+            fromTree(data)
+        }
+
+        internal fun fromTree(data: ByteArray): DriveMeta {
             val root = Json.parseToJsonElement(data.toString(Charsets.UTF_8)).jsonObject
             val out = DriveMeta()
             for ((id, e) in root["items"]?.jsonObject ?: JsonObject(emptyMap())) {
@@ -95,4 +119,59 @@ object CloudSettingsEntry {
         for ((id, s) in changes) if (s == null) accounts.remove(id) else accounts[id] = s.toJson()
         return JsonObject(LinkedHashMap(o).apply { put("accounts", JsonObject(accounts)) }).toString().toByteArray(Charsets.UTF_8)
     }
+}
+
+/** Reads `drive.json` item by item, never holding a tree of the whole file. */
+@OptIn(ExperimentalSerializationApi::class)
+private object ItemsReader {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private object Item : DeserializationStrategy<ItemMeta> {
+        override val descriptor = buildClassSerialDescriptor("ItemMeta") {
+            element("added", Long.serializer().descriptor, isOptional = true)
+            element("modified", Long.serializer().descriptor, isOptional = true)
+            element("starred", Boolean.serializer().descriptor, isOptional = true)
+            element("trashedAt", Long.serializer().nullable.descriptor, isOptional = true)
+        }
+
+        override fun deserialize(decoder: Decoder): ItemMeta = decoder.decodeStructure(descriptor) {
+            var added = 0L
+            var modified = 0L
+            var starred = false
+            var trashedAt: Long? = null
+            while (true) {
+                when (decodeElementIndex(descriptor)) {
+                    0 -> added = decodeLongElement(descriptor, 0)
+                    1 -> modified = decodeLongElement(descriptor, 1)
+                    2 -> starred = decodeBooleanElement(descriptor, 2)
+                    3 -> trashedAt = decodeNullableSerializableElement(descriptor, 3, Long.serializer().nullable)
+                    else -> break
+                }
+            }
+            ItemMeta(added, modified, starred, trashedAt)
+        }
+    }
+
+    private class Items(val into: MutableMap<String, ItemMeta>) : DeserializationStrategy<Unit> {
+        override val descriptor = mapSerialDescriptor(String.serializer().descriptor, Item.descriptor)
+        override fun deserialize(decoder: Decoder) = decoder.decodeStructure(descriptor) {
+            while (true) {
+                val i = decodeElementIndex(descriptor)
+                if (i == CompositeDecoder.DECODE_DONE) break
+                val id = decodeStringElement(descriptor, i)
+                into[id] = decodeSerializableElement(descriptor, decodeElementIndex(descriptor), Item)
+            }
+        }
+    }
+
+    private class Root(into: MutableMap<String, ItemMeta>) : DeserializationStrategy<Unit> {
+        private val items = Items(into)
+        override val descriptor = buildClassSerialDescriptor("DriveMeta") { element("items", items.descriptor, isOptional = true) }
+        override fun deserialize(decoder: Decoder) = decoder.decodeStructure(descriptor) {
+            while (decodeElementIndex(descriptor) == 0) decodeSerializableElement(descriptor, 0, items)
+        }
+    }
+
+    fun read(data: ByteArray): MutableMap<String, ItemMeta> =
+        java.util.TreeMap<String, ItemMeta>().also { json.decodeFromStream(Root(it), data.inputStream()) }
 }

@@ -124,3 +124,12 @@ fun MergeState.serverHas(set: MergeSet): Long {
     val alive = sets.values.filter { it.workDevice == s.device }.maxOfOrNull { it.workAt } ?: 0
     return minOf(maxOf(asked, alive, s.seenAt) + SERVER_WAIT_MS, asked + MERGE_LEASE_MS)
 }
+
+/**
+ * Whether the owner's server is merging a set at [now], as far as the library says. It saves the set as
+ * done, reading what others saved, before it looks for the next: a set saved while this holds is found by it.
+ */
+fun MergeState.serverBusy(now: Long): Boolean {
+    val s = server?.takeIf { it.on } ?: return false
+    return sets.values.any { it.work == MergeWork.MERGING && it.workDevice == s.device && now < it.workUntil }
+}

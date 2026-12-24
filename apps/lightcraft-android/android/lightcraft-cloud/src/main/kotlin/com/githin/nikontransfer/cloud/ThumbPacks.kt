@@ -195,7 +195,7 @@ object ThumbPacks {
         }
 
         private fun read(network: Boolean): Boolean = synchronized(this) {
-            val current = sync.manifest.entries().filter { it.id.startsWith(tier.indexPrefix) && !it.trashed && it.content != null }.toList()
+            val current = sync.manifest.entriesUnder(tier.indexPrefix).filter { !it.trashed && it.content != null }
             var changed = indexes.keys.retainAll(current.mapTo(HashSet()) { it.id })
             for (e in current) {
                 val content = e.content ?: continue

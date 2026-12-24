@@ -113,10 +113,17 @@ internal class Lww<T>(var at: Stamp, var value: T) {
     /** Whether it changed. */
     fun set(stamp: Stamp, v: T, cmp: Comparator<T>): Boolean {
         val c = stamp.compareTo(at)
-        if (c > 0 || (c == 0 && cmp.compare(v, value) > 0)) {
+        val d = if (c == 0) cmp.compare(v, value) else 0
+        if (c > 0 || d > 0) {
             at = stamp
             value = v
             return true
+        }
+        if (c == 0 && d == 0) {
+            // the same: the other copy's own objects from now on, so two copies of a large library
+            // on one device hold their names and ids once
+            at = stamp
+            value = v
         }
         return false
     }
@@ -215,15 +222,18 @@ internal class Record {
     companion object {
         fun fromJson(e: JsonElement): Record {
             val o = e.jsonObject
+            // most fields were set by the same op: they share its stamp
+            var last = Stamp.ZERO
+            fun stamp(e: JsonElement): Stamp = Stamp.fromJson(e).let { s -> if (s == last) last else s.also { last = it } }
             fun lwwAt(f: String): Pair<Stamp, JsonElement> {
                 val l = o[f]?.jsonObject ?: throw CloudException.Corrupt("manifest record without $f")
-                return Stamp.fromJson(l["at"] ?: throw CloudException.Corrupt("no stamp")) to (l["value"] ?: JsonNull)
+                return stamp(l["at"] ?: throw CloudException.Corrupt("no stamp")) to (l["value"] ?: JsonNull)
             }
             val r = Record()
             lwwAt("exists").let { (at, v) -> r.exists.at = at; r.exists.value = v.jsonPrimitive.booleanOrNull ?: throw CloudException.Corrupt("exists") }
             lwwAt("kind").let { (at, v) -> r.kind.at = at; r.kind.value = EntryKind.fromJson(v.jsonPrimitive.content) }
             lwwAt("name").let { (at, v) -> r.name.at = at; r.name.value = v.jsonPrimitive.content }
-            lwwAt("parent").let { (at, v) -> r.parent.at = at; r.parent.value = v.optString() }
+            lwwAt("parent").let { (at, v) -> r.parent.at = at; r.parent.value = v.optString()?.intern() }
             lwwAt("content").let { (at, v) ->
                 r.content.at = at
                 r.content.value = if (v is JsonNull) null else v.jsonArray.let { a ->
@@ -235,7 +245,7 @@ internal class Record {
             val reps = o["replicas"]?.jsonObject ?: throw CloudException.Corrupt("manifest record without replicas")
             for ((a, l) in reps) {
                 val lo = l.jsonObject
-                r.replicas[a] = Lww(Stamp.fromJson(lo["at"]!!), (lo["value"] ?: JsonNull).optString())
+                r.replicas[a.intern()] = Lww(stamp(lo["at"]!!), (lo["value"] ?: JsonNull).optString())
             }
             return r
         }
@@ -309,12 +319,35 @@ class Manifest {
     @Synchronized
     fun record(device: String, kind: OpKind): Op = Op(nextStamp(device), kind).also(::apply)
 
+    /** The copies folded in before, each with its [changeCount] then: only what it changed since is looked at the next time. */
+    private val taken = java.util.WeakHashMap<Manifest, Long>()
+
     /** Fold in another copy (another device's, or the accounts'): as if both copies' ops were applied. */
     fun merge(other: Manifest) {
         if (other === this) return
-        // the other copy's state first (its lock only), then folded in under ours
-        val (otherClock, otherRecords) = synchronized(other) { other.clock to other.records.map { it.key to it.value.copy() } }
-        synchronized(this) { mergeRecords(otherClock, otherRecords) }
+        val since = synchronized(taken) { taken[other] } ?: -1L
+        val upTo = other.changeCount
+        var after: String? = null
+        // some records at a time: copied under the other's lock only, then folded in under ours
+        // (a change made to the other meanwhile is seen now or the next time)
+        while (true) {
+            val (otherClock, some, more) = other.changedAfter(after, since)
+            synchronized(this) { mergeRecords(otherClock, some) }
+            after = more ?: break
+        }
+        synchronized(taken) { taken[other] = upTo }
+    }
+
+    /** Copies of up to [MERGE_STEP] records changed since [since], with ids after [after]; and the id to go on from, null at the end. */
+    @Synchronized
+    private fun changedAfter(after: String?, since: Long): Triple<Long, List<Pair<String, Record>>, String?> {
+        val out = ArrayList<Pair<String, Record>>()
+        for ((id, r) in if (after == null) records else records.tailMap(after, false)) {
+            if (r.changed <= since) continue
+            out += id to r.copy()
+            if (out.size >= MERGE_STEP) return Triple(clock, out, id)
+        }
+        return Triple(clock, out, null)
     }
 
     private fun mergeRecords(otherClock: Long, otherRecords: Iterable<Pair<String, Record>>) {
@@ -365,17 +398,34 @@ class Manifest {
     @Synchronized
     fun entries(): Sequence<Entry> = records.entries.filter { it.value.visible }.map { it.value.entry(it.key) }.asSequence()
 
+    /** The visible entries whose id starts with [prefix] (a kind of record the library keeps for itself), without going through the others. */
+    @Synchronized
+    fun entriesUnder(prefix: String): List<Entry> =
+        records.subMap(prefix, prefix + '\uffff').entries.filter { it.value.visible }.map { it.value.entry(it.key) }
+
+    /**
+     * The visible entries by id. Those not changed since change number [since] ([changeCount]) are
+     * the ones in [before], so listing a large library again after a small change makes few new objects.
+     */
+    @Synchronized
+    fun entriesById(before: Map<String, Entry> = emptyMap(), since: Long = -1): Map<String, Entry> {
+        val out = LinkedHashMap<String, Entry>(maxOf(16, records.size * 4 / 3 + 1))
+        for ((id, r) in records) if (r.visible) out[id] = (if (r.changed <= since) before[id] else null) ?: r.entry(id)
+        return out
+    }
+
     /** The folder an entry shows in: its parent when that is a visible folder outside a cycle, else the top (null). */
     @Synchronized
     fun effectiveParent(id: String): String? {
         fun folder(i: String) = records[i]?.takeIf { it.visible && it.kind.value == EntryKind.FOLDER }
-        val first = records[id]?.parent?.value ?: return null
+        val mine = records[id] ?: return null
+        val first = mine.parent.value ?: return null
         folder(first) ?: return null
-        val seen = HashSet<String>()
+        // (only a folder can be above itself; a cycle [id] isn't part of ends at the depth limit)
+        if (mine.kind.value != EntryKind.FOLDER) return first
         var cur = first
         repeat(MAX_DEPTH) {
             if (cur == id) return null
-            if (!seen.add(cur)) return first
             cur = folder(cur)?.parent?.value ?: return first
         }
         return first
@@ -423,6 +473,8 @@ class Manifest {
         const val MAX_KEY = 2048
         const val MAX_REPLICAS = 64
         const val MAX_DEPTH = 256
+        /** Records copied at a time while another copy is folded in ([merge]). */
+        private const val MERGE_STEP = 2000
         /** Largest snapshot read back (as LightCraft's backup). */
         const val MAX_SNAPSHOT = 512L * 1024 * 1024
 

@@ -95,6 +95,12 @@ class Vault(
             other.requires == requires
 
     /**
+     * A library opened with [other] needn't be opened again for this one: the same library, accounts
+     * and levels. (Linked apps, and which accounts were removed before, make no difference to it.)
+     */
+    fun opensAs(other: Vault): Boolean = sameLibrary(other) && other.accounts == accounts && other.requires == requires
+
+    /**
      * This vault (the manager's) with what [other], another copy of the same library's vault,
      * adds: its accounts that neither copy removed, and for the accounts both list, the other's
      * settings and credentials (an app that renewed a sign-in saves that copy). The labels and

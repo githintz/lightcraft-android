@@ -171,6 +171,13 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-24 — Shared library: less memory for a large index (Claude, no build)
+- What and why: copied from storage-distributor (Shutterkeep dev-131). Folding one copy of the index into another, and listing it
+  again, goes by what changed only; equal parts are shared. `drive.json` is written only when it changed. No format or level change.
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: `lctest.sh` (app unit tests, instrumented tests compiled) passes.
+- Not yet checked: nothing to see here; it comes with the next build.
+
 ### 2026-12-24 — Masks and zoom (Claude, CI dev-65)
 - What and why: the owner approved the mockup (claude.ai/artifact/PwVUzFUgEjpDTf9RUuSMoq), step 1 of Shutterkeep's
   `docs/LIGHTCRAFT_UI_PLAN.md`. `ui/MaskShapes.kt`: what a finger does to a gradient, apart from the screen

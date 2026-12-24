@@ -889,7 +889,7 @@ class DriveSync private constructor(
 
     /** The edit records in the library that can be read (not in the trash, stored somewhere). */
     fun editRecords(): List<Entry> =
-        manifest.entries().filter { it.id.startsWith(EDIT_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+        manifest.entriesUnder(EDIT_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
 
     /** Edit record [id], checked against its content id. */
     fun readEditRecord(id: String): ByteArray {
@@ -912,7 +912,7 @@ class DriveSync private constructor(
 
     /** The merge records that can be read. */
     fun mergeRecords(): List<Entry> =
-        manifest.entries().filter { it.id.startsWith(MERGE_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+        manifest.entriesUnder(MERGE_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
 
     /** Merge record [id], checked against its content id. */
     fun readMergeRecord(id: String): ByteArray {
@@ -931,7 +931,7 @@ class DriveSync private constructor(
 
     /** The client album records that can be read. */
     fun clientRecords(): List<Entry> =
-        manifest.entries().filter { it.id.startsWith(CLIENT_PREFIX) && !it.trashed && it.content != null && it.replicas.isNotEmpty() }.toList()
+        manifest.entriesUnder(CLIENT_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
 
     /** Client album record [id], checked against its content id. */
     fun readClientRecord(id: String): ByteArray {
@@ -999,15 +999,22 @@ class DriveSync private constructor(
     fun takeIn(snapshot: ByteArray, metaJson: ByteArray) = takeIn(Manifest.fromSnapshot(snapshot), metaJson)
 
     /** As [takeIn], from the other copy's manifest itself (this device's other view: no copy made). */
-    fun takeIn(other: Manifest, metaJson: ByteArray) {
-        val otherMeta = DriveMeta.fromJson(metaJson)
+    fun takeIn(other: Manifest, metaJson: ByteArray) = takeIn(other, DriveMeta.fromJson(metaJson))
+
+    fun takeIn(other: Manifest, otherMeta: DriveMeta) {
         manifest.merge(other)
         synchronized(meta) { meta.merge(otherMeta) }
         persist()
     }
 
     /** The drive metadata as JSON (`drive.json`). */
-    fun metaJson(): ByteArray = synchronized(meta) { meta.toJson() }
+    fun metaJson(): ByteArray = synchronized(meta) { meta.copy() }.toJson()
+
+    /** The drive metadata as it is now, for this device's other view of the library. */
+    fun metaNow(): DriveMeta = synchronized(meta) { meta.copy() }
+
+    /** The metadata last written to the phone's copy: written again only when it differs. */
+    private var metaSaved: DriveMeta? = null
 
     // ---- Organising, as LightCraft's drive.mkdir, rename, move, star, trash, restore, delete
     // (crates/engine/src/cmd/drive.rs). Works offline: saved with the next save().
@@ -1463,7 +1470,11 @@ class DriveSync private constructor(
         dir.mkdirs()
         LocalManifest.save(dir, manifest, fleet.parts)
         fleet.unusedParts()?.let { writeAtomic(File(dir, UNUSED_PARTS_FILE), it) }
-        writeAtomic(File(dir, DriveMeta.FILE), metaJson())
+        val metaNow = metaNow()
+        if (metaSaved?.items != metaNow.items) {
+            writeAtomic(File(dir, DriveMeta.FILE), metaNow.toJson())
+            metaSaved = metaNow
+        }
         writeAtomic(File(dir, DIRTY_FILE), if (changes != saved) byteArrayOf(1) else byteArrayOf(0))
         val pending = synchronized(purge) { purge.toList() }
         val purgeFile = File(dir, PURGE_FILE)

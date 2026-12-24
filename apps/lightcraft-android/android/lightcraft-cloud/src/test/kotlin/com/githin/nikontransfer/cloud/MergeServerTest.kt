@@ -98,4 +98,17 @@ class MergeServerTest {
         val busy = other.copy(workAt = now + 24L * 3600 * 1000)
         assertEquals(now + MERGE_LEASE_MS, MergeState(mapOf("a" to asked, "b" to busy), emptyMap(), server).serverHas(asked))
     }
+
+    @Test
+    fun `the server is at work while it merges a set, until its time for it is up`() {
+        val server = MergeServer(start, setAt = 1, device = "dev-server")
+        val set = MergeSet(MergeKind.HDR, "a", listOf("1", "2"), work = MergeWork.MERGING, workAt = now, workUntil = now + 1000, workDevice = "dev-server")
+        fun busy(s: MergeSet, on: MergeServer? = server, at: Long = now) = MergeState(mapOf("a" to s), emptyMap(), on).serverBusy(at)
+        assertTrue(busy(set))
+        assertFalse(busy(set, at = now + 1000), "it was stopped in it")
+        assertFalse(busy(set.copy(work = MergeWork.DONE)))
+        assertFalse(busy(set.copy(workDevice = "dev-phone")))
+        assertFalse(busy(set, on = null))
+        assertFalse(busy(set, on = server.copy(use = false, useAt = 5)))
+    }
 }

@@ -96,15 +96,21 @@ class MediaLibrary private constructor(
             return "lib.dir." + d.joinToString("") { "%02x".format(it) }.take(16)
         }
 
-        /** The visual media of [manifest]; [kinds] picks which kinds count (photos and videos by default). */
+        /**
+         * The visual media of [manifest]; [kinds] picks which kinds count (photos and videos by default).
+         * [byId]: its visible entries ([Manifest.entriesById]), when they are at hand. The items that
+         * are as in [before] (the list built last) are taken from it, so listing a large library
+         * again after a small change makes few new objects.
+         */
         fun build(
             manifest: Manifest,
             meta: DriveMeta,
             taken: (content: String) -> Long? = { null },
             kinds: Set<MediaKind> = MediaKind.entries.filter { it.isVisual }.toSet(),
+            byId: Map<String, Entry> = manifest.entriesById(),
+            before: MediaLibrary = EMPTY,
         ): MediaLibrary {
-            val entries = manifest.entries().toList()
-            val byId = entries.associateBy { it.id }
+            val entries = byId.values
             val items = ArrayList<MediaItem>()
             val folderDates = HashMap<String, Long?>()
 
@@ -121,6 +127,15 @@ class MediaLibrary private constructor(
             }
             val folderPaths = HashMap<String, List<String>>()
             fun folderPath(folder: String): List<String> = folderPaths.getOrPut(folder) { manifest.path(folder) }
+
+            // a file's path is its folder's and its name: looked at first, and only written out when it changed
+            val folderTexts = HashMap<String, String>()
+            fun pathOf(parent: String?, name: String, old: String?): String {
+                if (parent == null) return if (old == name) old else name
+                val folder = folderTexts.getOrPut(parent) { folderPath(parent).joinToString("") { "$it/" } }
+                if (old != null && old.length == folder.length + name.length && old.startsWith(folder) && old.endsWith(name)) return old
+                return folder + name
+            }
 
             for (e in entries) {
                 if (e.kind != EntryKind.FILE || e.trashed) continue
@@ -139,16 +154,27 @@ class MediaLibrary private constructor(
                         if (trashedFrom(parent)) continue
                         val m = meta.items[e.id]
                         val album = parent ?: ROOT_ALBUM
-                        val path = if (parent == null) e.name else (folderPath(parent) + e.name).joinToString("/")
+                        val old = before.item(e.id)
+                        val path = pathOf(parent, e.name, old?.path)
                         val t = taken(content.hex)
                         val named = if (t != null) null else NamedDate.ofName(e.name) ?: folderDates.getOrPut(album) { NamedDate.ofFolders(if (parent == null) manifest.path(album) else folderPath(parent)) }
-                        items += MediaItem(e.id, e.name, kind, MediaSource.DRIVE, e.size, content.hex, album, path, m?.added?.takeIf { it > 0 }, m?.starred == true, e.replicas.size, t, named)
+                        val added = m?.added?.takeIf { it > 0 }
+                        val starred = m?.starred == true
+                        items += if (old != null && old.path === path && old.name == e.name && old.kind == kind && old.source == MediaSource.DRIVE && old.size == e.size && old.content == content.hex &&
+                            old.album == album && old.added == added && old.starred == starred && old.copies == e.replicas.size && old.taken == t && old.named == named
+                        ) old else MediaItem(e.id, e.name, kind, MediaSource.DRIVE, e.size, content.hex, album, path, added, starred, e.replicas.size, t, named)
                     }
                 }
             }
             // newest first where a date is known (a day folder's photos share its day: then when added),
             // then by name (camera names count up)
-            items.sortWith(compareByDescending<MediaItem> { it.date ?: 0L }.thenByDescending { it.added ?: 0L }.thenByDescending { it.path })
+            // (written out: comparing through selectors makes objects for every one of millions of comparisons)
+            items.sortWith { a, b ->
+                val date = (b.date ?: 0L).compareTo(a.date ?: 0L)
+                if (date != 0) return@sortWith date
+                val added = (b.added ?: 0L).compareTo(a.added ?: 0L)
+                if (added != 0) added else b.path.compareTo(a.path)
+            }
 
             val albums = items.groupBy { it.album }.map { (id, list) ->
                 val first = list.first()
