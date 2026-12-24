@@ -138,6 +138,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.graphics.drawscope.draw
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -1586,18 +1589,20 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             translationX = panAnim.value.x
             translationY = panAnim.value.y
         }
+        // (their handles, lines and reach stay a finger's size however far in the photo is)
+        val overlayZoom = { zoomAnim.value }
         val mask = ed.masks.firstOrNull { it.id == ed.selectedMask }
         val picker = ed.rangePicker
         val objectTap = ed.objectTap
         if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
             ObjectTapOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && picker != null && geometry != null && image != null && !ed.showingCropView) {
-            RangePickerOverlay(vm, ed, picker, ed.masks.firstOrNull { it.id == picker.mask }, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
+            RangePickerOverlay(vm, ed, picker, ed.masks.firstOrNull { it.id == picker.mask }, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && ed.maskSection != "new" && mask != null && geometry != null && image != null && !ed.showingCropView) {
-            MaskOverlay(vm, ed, mask, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
+            MaskOverlay(vm, ed, mask, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         }
         if (ed.tool == MainTool.REMOVE && !ed.showingCropView && geometry != null && image != null) {
-            RemoveOverlay(vm, ed, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
+            RemoveOverlay(vm, ed, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         }
         // Guided Upright: its guides on the photo without its crop, and a finger to draw more
         if (ed.tool == MainTool.CROP && ed.cropTab == "geometry" && ed.state?.upright == "guided" && ed.showingCropView && image != null) {
@@ -1631,6 +1636,13 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
     }
 }
+
+/** [this] density as an overlay on the photo at [zoom] needs it, so that a dp there is a dp on the screen. */
+internal fun Density.onZoomed(zoom: Float): Density = Density(density / zoom.coerceAtLeast(1f), fontScale)
+
+/** Draws [block] in an overlay moved and scaled with the photo at [zoom], its dp the screen's. */
+internal inline fun DrawScope.drawOnZoomed(zoom: Float, block: DrawScope.() -> Unit) =
+    draw((this as Density).onZoomed(zoom), layoutDirection, drawContext.canvas, size, block = block)
 
 /**
  * How far in a pinch or a double-tap may take the photo, as the reference: to twice its own pixels

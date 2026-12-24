@@ -2836,7 +2836,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ed.tool = if (ed.tool == tool) null else tool
             ed.selectedSpot = null
             if (ed.tool == tool) {
-                ed.zoom = 1f
+                // (the photo stays as far in as it was, and sharp)
                 refreshSpots()
             }
             requestView()

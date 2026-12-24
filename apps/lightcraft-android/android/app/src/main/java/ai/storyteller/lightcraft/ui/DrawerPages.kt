@@ -509,6 +509,19 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                     }
                 }
                 PageGroup {
+                    PageHeading("HDR and panoramas")
+                    PageSwitch(
+                        "Merge only while charging",
+                        if (settings.mergeCharging) "Sets you chose to merge in Shutterkeep wait for the charger. Their small previews are made at once."
+                        else "Sets you chose to merge in Shutterkeep are made right away, also on battery. Each takes a few minutes and uses extra battery. Below ${MergeWorker.LEAST_BATTERY} % they wait for the charger.",
+                        settings.mergeCharging,
+                    ) {
+                        LibrarySettings.set(context, settings.copy(mergeCharging = it))
+                        // sets waiting for the charger start now
+                        MergeWorker.schedule(context)
+                    }
+                }
+                PageGroup {
                     PageHeading("On this phone")
                     val onPhone by produceState<CloudLibrary.OnPhone?>(null, library.lastMs, library.done) {
                         value = withContext(Dispatchers.IO) { runCatching { CloudLibrary.onPhone(context) }.getOrNull() }

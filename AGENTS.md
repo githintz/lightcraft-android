@@ -178,6 +178,20 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — Merges on battery when wanted; mask handles keep their size when zoomed (Claude, CI dev-61)
+- What and why: the owner's requests. (1) Menu › Shutterkeep › "Merge only while charging" (`LibrarySettings.mergeCharging`, on by
+  default). Off, or with the album's own setting off, a full-size merge also starts on battery, not below 20 %
+  (`MergeWorker.mayMerge`, looked at again before each set). (2) Everything drawn on the photo in Masking, the range picker
+  and Remove is inside the layer scaled by the zoom, so handles, lines and the finger's reach grew with it (a reach of
+  36 dp was 300 dp at 8x). `Density.onZoomed` / `drawOnZoomed` (EditorScreen.kt) divide them by the zoom: use them for
+  anything new drawn there. (3) Choosing Remove while zoomed in keeps the zoomed part sharp.
+- Files: `shutterkeep/LibrarySettings.kt`, `MergeWorker.kt`, `ui/DrawerPages.kt`, `EditorScreen.kt`, `MaskTool.kt`, `RangePicker.kt`,
+  `RemoveTool.kt`, `AppViewModel.kt`; tests `MergeWorkerTest.kt` (+2), `OverlayDensityTest.kt` (new).
+- Tests run / results: the app's unit tests pass. The real editor was run under Robolectric in a scratch copy (not
+  committed): pictures at about 9x, and a drag far from the handles no longer moves a linear or radial mask.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zzi. The plan for more touch controls: Shutterkeep's
+  `docs/LIGHTCRAFT_UI_PLAN.md`.
+
 ### 2026-12-24 — Main edit shared with Shutterkeep; merges at full size again (Claude, CI dev-60)
 - What and why: with Shutterkeep dev-127. (1) `EditRecord` has `mainAt` (when the main variant was chosen: `Variants.mainAt`)
   and a `thumbnail` for each variant but the main one (`EditSync.withLooks`, kept in memory by settings), so Shutterkeep

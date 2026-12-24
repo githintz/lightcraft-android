@@ -1187,7 +1187,7 @@ private fun OptionDivider() = Box(Modifier.padding(start = 32.dp, end = 32.dp, t
  * was picked (the reference's: a disc of blues in a white ring).
  */
 @Composable
-fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: ViewGeometry, imageSize: IntSize, modifier: Modifier) {
+fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: ViewGeometry, imageSize: IntSize, zoom: () -> Float, modifier: Modifier) {
     var stroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     // the tool overlay (the shape's lines and handles): always, or while a finger is on the photo and a
     // moment after (the masking options' choice)
@@ -1230,6 +1230,7 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                 val geometry = currentGeometry
                 val map = ViewMap(geometry, fittedRect(size, currentSize))
                 val long = max(geometry.width, geometry.height)
+                val screen = onZoomed(zoom())
                 when (kind) {
                     "brush" -> {
                         val path = mutableListOf(down.position)
@@ -1243,7 +1244,7 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                                 stroke = emptyList()
                                 return@awaitEachGesture
                             }
-                            if ((c.position - path.last()).getDistance() > 4f) {
+                            if ((c.position - path.last()).getDistance() > 4f / zoom()) {
                                 path += c.position
                                 stroke = path.toList()
                             }
@@ -1255,7 +1256,7 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
                     "radial", "linear" -> {
                         val handles = shapeHandles(kind, shape, map, geometry)
                         val near = handles.withIndex().minByOrNull { (_, h) -> (h - down.position).getDistance() }
-                        val handle = if (near != null && (near.value - down.position).getDistance() < 36.dp.toPx()) near.index else -1
+                        val handle = if (near != null && (near.value - down.position).getDistance() < with(screen) { 36.dp.toPx() }) near.index else -1
                         if (handle < 0) return@awaitEachGesture
                         vm.beginShapeDrag()
                         val start = JSONObject(shape.toString())
@@ -1281,7 +1282,7 @@ fun MaskOverlay(vm: AppViewModel, ed: EditorState, mask: MaskInfo, geometry: Vie
     ) {
         val map = ViewMap(geometry, fittedRect(IntSize(size.width.toInt(), size.height.toInt()), imageSize))
         val current = JSONObject(shape.toString()).also { s -> live.forEach { (k, v) -> s.put(k, v) } }
-        if (tools) {
+        if (tools) drawOnZoomed(zoom()) {
             ed.liveShapeJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() }?.let { drawShape(kind, it, map, geometry) } ?: drawShape(kind, current, map, geometry)
             // the range parts' markers, where each was picked (an area: its middle)
             mask.components.forEachIndexed { i, p ->
@@ -1409,7 +1410,7 @@ private fun DrawScope.drawShape(kind: String, s: JSONObject, map: ViewMap, g: Vi
             val mid = (pa + pb) / 2f
             drawLine(white, pa - normal, pa + normal, 1.5.dp.toPx())
             drawLine(white.copy(alpha = 0.7f), mid - normal, mid + normal, 1.dp.toPx())
-            drawLine(white, pb - normal, pb + normal, 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f)))
+            drawLine(white, pb - normal, pb + normal, 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.3.dp.toPx())))
             listOf(pa, pb, mid).forEach { h ->
                 drawCircle(Color.Black.copy(alpha = 0.6f), handleR, h)
                 drawCircle(white, handleR, h, style = Stroke(2.dp.toPx()))

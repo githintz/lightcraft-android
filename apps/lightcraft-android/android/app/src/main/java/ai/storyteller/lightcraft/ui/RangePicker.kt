@@ -497,7 +497,7 @@ private fun moved(s: List<Double>, handle: Int, d: Double): List<Double> {
  * draws, sampled when it lifts.
  */
 @Composable
-fun RangePickerOverlay(vm: AppViewModel, ed: EditorState, picker: RangePicker, mask: MaskInfo?, geometry: ViewGeometry, imageSize: IntSize, modifier: Modifier) {
+fun RangePickerOverlay(vm: AppViewModel, ed: EditorState, picker: RangePicker, mask: MaskInfo?, geometry: ViewGeometry, imageSize: IntSize, zoom: () -> Float, modifier: Modifier) {
     val shape = mask?.components?.getOrNull(picker.part)?.let { runCatching { JSONObject(it.shape) }.getOrNull() } ?: JSONObject()
     val picked = if (picker.sampled) pickedColor(picker.kind, shape) else null
     // the box being drawn (screen), before it's sampled
@@ -512,7 +512,7 @@ fun RangePickerOverlay(vm: AppViewModel, ed: EditorState, picker: RangePicker, m
                 if (picker.mode == "point") {
                     val ring = picker.ring?.let { (x, y) -> map.screen(x, y) } ?: Offset(size.width / 2f, size.height / 2f)
                     // on the ring (or 20 dp round it): it follows the finger; elsewhere the photo's
-                    if ((down.position - ring).getDistance() > (57.5 + 20).dp.toPx()) return@awaitEachGesture
+                    if ((down.position - ring).getDistance() > with(onZoomed(zoom())) { (57.5 + 20).dp.toPx() }) return@awaitEachGesture
                     down.consume()
                     val grab = ring - down.position
                     while (true) {
@@ -555,13 +555,13 @@ fun RangePickerOverlay(vm: AppViewModel, ed: EditorState, picker: RangePicker, m
         if (picker.mode == "point") {
             // none yet: the view's middle (the reference's)
             val c = picker.ring?.let { (x, y) -> map.screen(x, y) } ?: center
-            drawPickerRing(c, picked)
+            drawOnZoomed(zoom()) { drawPickerRing(c, picked) }
         } else {
             val shown = drawing ?: picker.area?.let { a -> Rect(map.screen(a[0], a[1]), map.screen(a[2], a[3])) }
             if (shown != null) {
                 val r = Rect(min(shown.left, shown.right), min(shown.top, shown.bottom), max(shown.left, shown.right), max(shown.top, shown.bottom))
-                if (r.width >= 1f || r.height >= 1f) {
-                    drawRect(Color.White, r.topLeft, r.size, style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))))
+                if (r.width >= 1f || r.height >= 1f) drawOnZoomed(zoom()) {
+                    drawRect(Color.White, r.topLeft, r.size, style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))))
                 }
             }
         }

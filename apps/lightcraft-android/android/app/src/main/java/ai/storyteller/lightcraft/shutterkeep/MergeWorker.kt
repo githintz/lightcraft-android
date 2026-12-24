@@ -67,7 +67,7 @@ import kotlinx.serialization.json.put
  * user taps Merge in Shutterkeep, the full-size DNG beside the photos and a JPEG of it in the
  * album's `Edited` folder. Works in a LightCraft library of its own in the cache (never the
  * user's), one set at a time, on the network "Use mobile data" allows. Full-size merges wait for
- * the charger unless the album says otherwise.
+ * the charger unless this phone's switch or the album says otherwise (see [mayMerge]).
  */
 class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun getForegroundInfo(): ForegroundInfo =
@@ -92,11 +92,13 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return@withContext Result.success()
         }
         cleanCache(app)
-        val charging = charging(app)
         try {
             var done = 0
             var waitingForCharger = false
             while (done < MAX_PER_RUN && !isStopped) {
+                // looked at again before each set: the phone may have been plugged in, or run low
+                val power = power(app)
+                val anyTime = !LibrarySettings.get(app).mergeCharging
                 val next = CloudLibrary.withLibrary(app) { sync ->
                     if (!sync.writable) return@withLibrary null
                     val b = book(sync)
@@ -111,8 +113,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
                         // merged already and only to be saved: that doesn't wait for the charger
                         val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s.used, s.shape) != null
-                        val step = s.nextStep(settings, charging || made)
-                        if (step == null && !charging && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
+                        val may = made || mayMerge(power, anyTime || settings?.whileCharging == false)
+                        val step = s.nextStep(settings?.copy(whileCharging = true), may)
+                        if (step == null && !may && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
                         step?.let { Triple(key, s, it) }
                     }
                     // what the user asked for first, then forgetting, then previews (oldest found first)
@@ -136,7 +139,10 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 done++
             }
             if (done >= MAX_PER_RUN) schedule(app)
-            if (waitingForCharger) scheduleCharging(app)
+            if (waitingForCharger) {
+                log("sets to merge wait for the charger (battery at ${power(app).percent} %)")
+                scheduleCharging(app)
+            }
             Result.success()
         } catch (e: Shutterkeep.Unlinked) {
             Result.success()
@@ -473,8 +479,20 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return ByteArrayOutputStream().also { fit.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
         }
 
-        private fun charging(context: Context): Boolean =
-            runCatching { context.getSystemService(BatteryManager::class.java).isCharging }.getOrDefault(false)
+        private fun power(context: Context): BatteryNow = runCatching {
+            val b = context.getSystemService(BatteryManager::class.java)
+            // (a phone that can't tell counts as full enough)
+            BatteryNow(b.isCharging, b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: 100)
+        }.getOrDefault(BatteryNow(charging = false, percent = 100))
+
+        /**
+         * Whether a full-size merge may start now: while charging always; on battery only when merges
+         * needn't wait for the charger ([anyTime]), and not on a nearly empty one.
+         */
+        internal fun mayMerge(power: BatteryNow, anyTime: Boolean): Boolean = power.charging || (anyTime && power.percent >= LEAST_BATTERY)
+
+        /** On battery no merge starts below this (%). */
+        internal const val LEAST_BATTERY = 20
 
         /** Caches of sets not touched for a week (merged, skipped or forgotten elsewhere). */
         private fun cleanCache(context: Context) {
@@ -521,6 +539,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         }
     }
 }
+
+/** Whether the phone charges, and how full it is (%). */
+internal class BatteryNow(val charging: Boolean, val percent: Int)
 
 /** How many merges of the set cached in [dir] ended with LightCraft being closed (one is added at the start, taken off at the end). */
 internal class Tries(dir: File) {

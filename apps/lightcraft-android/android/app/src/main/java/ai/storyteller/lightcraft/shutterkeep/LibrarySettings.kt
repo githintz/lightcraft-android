@@ -18,6 +18,8 @@ object LibrarySettings {
         val smallPictures: Boolean = true,
         /** New photos looked for every few hours while LightCraft is closed. */
         val background: Boolean = true,
+        /** Full-size HDR and panorama merges wait for the charger (off: also on battery, see [MergeWorker.mayMerge]). */
+        val mergeCharging: Boolean = true,
     )
 
     private var flow: MutableStateFlow<Values>? = null
@@ -26,14 +28,14 @@ object LibrarySettings {
 
     fun values(context: Context): StateFlow<Values> = synchronized(this) {
         flow ?: MutableStateFlow(
-            prefs(context).let { Values(it.getBoolean("mobileData", false), it.getBoolean("smallPictures", true), it.getBoolean("background", true)) },
+            prefs(context).let { Values(it.getBoolean("mobileData", false), it.getBoolean("smallPictures", true), it.getBoolean("background", true), it.getBoolean("mergeCharging", true)) },
         ).also { flow = it }
     }.asStateFlow()
 
     fun get(context: Context): Values = values(context).value
 
     fun set(context: Context, v: Values) {
-        prefs(context).edit().putBoolean("mobileData", v.mobileData).putBoolean("smallPictures", v.smallPictures).putBoolean("background", v.background).apply()
+        prefs(context).edit().putBoolean("mobileData", v.mobileData).putBoolean("smallPictures", v.smallPictures).putBoolean("background", v.background).putBoolean("mergeCharging", v.mergeCharging).apply()
         values(context)
         flow?.value = v
     }

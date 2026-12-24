@@ -105,7 +105,7 @@ class ViewMap(g: ViewGeometry, private val shown: Rect) {
  * dragged, and so does its source; tap it again (or hold any spot) for its menu, as the reference's.
  */
 @Composable
-fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, imageSize: IntSize, modifier: Modifier) {
+fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, imageSize: IntSize, zoom: () -> Float, modifier: Modifier) {
     var stroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     // the picked spot (`spot`) or its source (`source`) on the move, and how far (screen pixels)
     var dragging by remember { mutableStateOf<String?>(null) }
@@ -117,8 +117,11 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
             awaitEachGesture {
                 val down = awaitFirstDown()
                 val map = ViewMap(geometry, fittedRect(size, imageSize))
+                // the finger's own sizes, as they are on the screen
+                val z = zoom()
+                val slop = viewConfiguration.touchSlop / z
                 fun near(s: SpotInfo, at: Offset, by: List<Double> = listOf(0.0, 0.0)) =
-                    spotPoints(s).any { (x, y) -> (map.screen(x + by[0], y + by[1]) - at).getDistance() <= max(map.radius(s.size), 24f) }
+                    spotPoints(s).any { (x, y) -> (map.screen(x + by[0], y + by[1]) - at).getDistance() <= max(map.radius(s.size), 24f / z) }
                 val hit = spots.indexOfFirst { near(it, down.position) }
                 val sel = picked?.let { i -> spots.getOrNull(i)?.let { i to it } }
                 // the finger on the picked spot's source, or on the picked spot itself
@@ -138,7 +141,7 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                         // a second finger: the photo moves, nothing here
                         if (ev.changes.count { it.pressed } > 1 || c.isConsumed) return@withTimeoutOrNull "photo"
                         last = c.position
-                        if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        if ((c.position - down.position).getDistance() > slop) {
                             c.consume()
                             return@withTimeoutOrNull "move"
                         }
@@ -195,7 +198,7 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                                 stroke = emptyList()
                                 return@awaitEachGesture
                             }
-                            if ((c.position - path.last()).getDistance() > 4f) {
+                            if ((c.position - path.last()).getDistance() > 4f / z) {
                                 path += c.position
                                 stroke = path.toList()
                             }
@@ -209,6 +212,7 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
         },
     ) {
         val map = ViewMap(geometry, fittedRect(IntSize(size.width.toInt(), size.height.toInt()), imageSize))
+        drawOnZoomed(zoom()) {
         spots.forEachIndexed { i, s ->
             val selected = i == ed.selectedSpot
             val color = if (selected) Color.White else Color.White.copy(alpha = 0.55f)
@@ -225,6 +229,7 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                 drawSpot(from, r, Color.White.copy(alpha = 0.4f), false)
                 if (pts.isNotEmpty() && from.isNotEmpty()) drawLine(Color.White.copy(alpha = 0.6f), from.first(), pts.first(), 1.dp.toPx())
             }
+        }
         }
         if (stroke.isNotEmpty()) {
             val r = map.radius(ed.brushSize.toDouble())

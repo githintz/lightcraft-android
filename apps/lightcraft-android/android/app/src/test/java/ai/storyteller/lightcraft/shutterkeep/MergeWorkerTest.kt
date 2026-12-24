@@ -83,4 +83,23 @@ class MergeWorkerTest {
         dng.writeText("dng 2")
         assertEquals(null, Made.keep(dir, listOf("a"), null, dng, byteArrayOf(3), null, null).picture)
     }
+
+    @Test
+    fun `a merge waits for the charger unless told otherwise, and never starts on a nearly empty battery`() {
+        fun may(charging: Boolean, percent: Int, anyTime: Boolean) = MergeWorker.mayMerge(BatteryNow(charging, percent), anyTime)
+        assertTrue(may(charging = true, percent = 5, anyTime = false))
+        assertFalse(may(charging = false, percent = 90, anyTime = false))
+        assertTrue(may(charging = false, percent = 90, anyTime = true))
+        assertTrue(may(charging = false, percent = MergeWorker.LEAST_BATTERY, anyTime = true))
+        assertFalse(may(charging = false, percent = MergeWorker.LEAST_BATTERY - 1, anyTime = true))
+    }
+
+    @Test
+    fun `an album set to any time also waits when the battery is low`() {
+        val asked = set(MergeWork.PREVIEWED, null).copy(decision = MergeDecision.MERGE, decisionAt = 2)
+        val anyTime = com.githin.nikontransfer.cloud.MergeAlbum("album", hdr = true, panoramas = true, whileCharging = false, modified = 1, device = "")
+        // (as the worker asks: the album's choice goes into mayMerge, which knows the battery)
+        assertEquals(null, asked.nextStep(anyTime.copy(whileCharging = true), charging = false))
+        assertEquals(MergeStep.MERGE, asked.nextStep(anyTime.copy(whileCharging = true), charging = true))
+    }
 }
