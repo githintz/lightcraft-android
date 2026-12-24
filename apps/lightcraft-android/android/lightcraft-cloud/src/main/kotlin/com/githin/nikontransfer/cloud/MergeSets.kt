@@ -212,6 +212,7 @@ data class MergeRecord(
             if (s.decisionAt > 0) put("decisionAt", s.decisionAt)
             if (s.leaveOut.isNotEmpty()) put("leaveOut", buildJsonArray { s.leaveOut.forEach { add(JsonPrimitive(it)) } })
             s.shape?.let { put("shape", it) }
+            if (s.again) put("again", true)
             s.work?.let { put("work", it.tag) }
             if (s.workAt > 0) put("workAt", s.workAt)
             s.progress?.let { put("progress", it) }
@@ -259,6 +260,7 @@ data class MergeRecord(
                         decisionAt = o.long("decisionAt") ?: 0,
                         leaveOut = o.texts("leaveOut"),
                         shape = o.text("shape"),
+                        again = (o["again"] as? JsonPrimitive)?.booleanOrNull ?: false,
                         work = MergeWork.of(o.text("work")),
                         workAt = o.long("workAt") ?: 0,
                         progress = o["progress"]?.jsonPrimitive?.doubleOrNull,
@@ -315,7 +317,7 @@ enum class MergeWork(val tag: String) {
 }
 
 /**
- * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape]) are
+ * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape], [again]) are
  * the user's; work fields ([work] … [picture]) are the merging app's.
  */
 data class MergeSet(
@@ -333,6 +335,8 @@ data class MergeSet(
     val leaveOut: List<String> = emptyList(),
     /** Panoramas: "auto", "cylindrical" (Wide) or "perspective" (Flat). */
     val shape: String? = null,
+    /** Merged already, and asked for once more at [decisionAt] (its files are in the trash). */
+    val again: Boolean = false,
     val work: MergeWork? = null,
     val workAt: Long = 0,
     /** 0–1 while [MergeWork.MERGING]. */
@@ -361,7 +365,7 @@ data class MergeSet(
 
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
         bracket == other.bracket && decision == other.decision && decisionAt == other.decisionAt && leaveOut == other.leaveOut &&
-        shape == other.shape && work == other.work && workAt == other.workAt && progress == other.progress && error == other.error &&
+        shape == other.shape && again == other.again && work == other.work && workAt == other.workAt && progress == other.progress && error == other.error &&
         (preview?.contentEquals(other.preview ?: ByteArray(0)) ?: (other.preview == null)) && previewOf == other.previewOf &&
         note == other.note && result == other.result && picture == other.picture
 
@@ -413,12 +417,14 @@ class MergeState(val sets: Map<String, MergeSet>, val albums: Map<String, MergeA
                 val worked = all.filter { it.workAt > 0 }
                     .maxWithOrNull(compareBy<MergeSet>({ it.work != null && it.work != MergeWork.FOUND }, { it.workAt }, { it.workDevice }))
                 var s = base
-                if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape)
+                if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape, again = decided.again)
                 if (worked != null) s = s.copy(
                     work = worked.work, workAt = worked.workAt, progress = worked.progress, error = worked.error, preview = worked.preview,
                     previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture,
                     workDevice = worked.workDevice, workDeviceName = worked.workDeviceName,
                 )
+                // asked for once more since it was made: to be made, as if it hadn't been
+                if (s.again && s.work == MergeWork.DONE && s.decisionAt > s.workAt) s = s.copy(work = MergeWork.PREVIEWED, progress = null, error = null, result = null, picture = null)
                 sets[key] = s
             }
             return MergeState(sets, albums)

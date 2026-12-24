@@ -80,19 +80,19 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
                 for (job in jobs.take(BATCH)) {
                     if (isStopped) break
                     tried += (job.photo.id + job.album) to job.photo.at
-                    val of = job.photo.edit ?: job.photo.id
-                    val before = saved[of]
+                    val of = job.photo.edit ?: job.photo.photo
+                    val before = saved[of + job.photo.variant]
                     if (before != null) {
                         made += job to ClientMade(job.photo.id, job.photo.at, entry = before)
                         continue
                     }
-                    if (files.any { (it.first.photo.edit ?: it.first.photo.id) == of }) {
+                    if (files.any { (it.first.photo.edit ?: it.first.photo.photo) == of && it.first.photo.variant == job.photo.variant }) {
                         tried -= (job.photo.id + job.album) to job.photo.at // with the next few, once the file is there
                         continue
                     }
                     notify(++n, n + jobs.size - 1 - made.size - files.size)
                     try {
-                        val (file, variant) = develop(of)
+                        val (file, variant) = develop(of, job.photo.variant)
                         files += Triple(job, file, variant)
                     } catch (e: CancellationException) {
                         throw e
@@ -122,8 +122,8 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
     }
 
-    /** The edit of library photo [entry] as a full-size JPEG, and the name of the variant it is (null: it has none). */
-    private suspend fun develop(entry: String): Pair<File, String?> {
+    /** The edit of library photo [entry] ([wanted]: that variant of it) as a full-size JPEG, and the name of the variant it is (null: it has none). */
+    private suspend fun develop(entry: String, wanted: String?): Pair<File, String?> {
         val (name, record) = CloudLibrary.withLibrary(app) { sync ->
             val e = sync.manifest.get(entry)?.takeIf { !it.trashed } ?: throw CloudException.NotFound("gone")
             val prefix = DriveSync.editRecordPrefix(entry)
@@ -137,7 +137,7 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
             e.name to newest(records, entry, e.content?.hex)
         }
         record ?: throw IllegalArgumentException(NO_EDIT)
-        val (settings, variant) = shown(record.fields)
+        val (settings, variant) = shown(record.fields, wanted) ?: throw IllegalArgumentException(NO_EDIT)
         val work = File(dir(app), "photo").apply { deleteRecursively(); mkdirs() }
         try {
             val original = File(work, name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").ifBlank { "photo" })
@@ -165,14 +165,14 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
         CloudLibrary.withLibrary(app) { sync ->
             val thumbs = ExportThumbs(sync)
             for ((job, file, variant) in files) {
-                val of = job.photo.edit ?: job.photo.id
+                val of = job.photo.edit ?: job.photo.photo
                 val name = sync.manifest.get(of)?.name
                 made += job to try {
                     if (name == null) throw CloudException.NotFound("gone")
                     val export = if (variant != null) EditLook.exportName(name, variant, "jpg") else name.substringBeforeLast('.').ifBlank { name } + ".jpg"
                     val r = sync.uploadEdited(of, PhotoFile(export, FileSource(file), LocalDate.now()), Shutterkeep.options, replace = variant != null)
                     if (r is UploadResult.Stored) thumbs.add(r.entryId, export, FileSource(file))
-                    saved[of] = r.entryId
+                    saved[of + job.photo.variant] = r.entryId
                     ClientMade(job.photo.id, job.photo.at, entry = r.entryId)
                 } catch (e: CloudException.NotFound) {
                     ClientMade(job.photo.id, job.photo.at, error = GONE)
@@ -247,8 +247,10 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
         internal fun newest(records: List<EditRecord>, entry: String, content: String?): EditRecord? =
             records.filter { it.photo == entry && it.content == content }.reduceOrNull { a, b -> if (b.newerThan(a)) b else a }?.takeIf { it.fields.edited }
 
-        /** The settings of the variant shown in place of the photo, and its name (null: the photo has no variants). */
-        internal fun shown(f: EditFields): Pair<String, String?> {
+        /** The settings of variant [wanted] (null: the one shown in place of the photo), and its name (null: the photo has no variants); null when it is gone. */
+        internal fun shown(f: EditFields, wanted: String? = null): Pair<String, String?>? {
+            if (wanted != null && wanted != f.variant) return f.variants.firstOrNull { it.name == wanted }?.let { it.develop to it.name }
+            if (wanted != null) return f.develop to wanted
             val main = f.main?.takeIf { it != f.variant }?.let { m -> f.variants.firstOrNull { it.name == m } }
             return if (main != null) main.develop to main.name else f.develop to f.variant
         }

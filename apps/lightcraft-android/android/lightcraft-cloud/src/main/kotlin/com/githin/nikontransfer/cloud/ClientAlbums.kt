@@ -70,10 +70,11 @@ data class ClientAlbum(
         require(key == other.key) { "different albums" }
         return ClientAlbum(
             key, minOf(created, other.created),
-            settings = maxOf(settings, other.settings, compareBy({ it.at }, { it.toString() })),
+            // (an app from before [ClientSettings.allEdits] writes the settings without it: the ones with it win)
+            settings = maxOf(settings, other.settings, compareBy({ it.at }, { it.allEdits }, { it.toString() })),
             // ended wins a tie: a link is never kept open by accident
             status = maxOf(status, other.status, compareBy({ it.at }, { it.state.ordinal })),
-            photos = join(photos, other.photos) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.toString() })) },
+            photos = join(photos, other.photos) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.of != null }, { it.variant != null }, { it.toString() })) },
             folders = join(folders, other.folders) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.shared }, { it.toString() })).copy(gone = a.gone || b.gone) },
             copies = join(copies, other.copies) { a, b -> maxOf(a, b, compareBy({ it.asked }, { it.toString() })).copy(gone = a.gone || b.gone) },
             made = join(made, other.made) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.entry != null }, { it.toString() })) },
@@ -198,6 +199,8 @@ data class ClientSettings(
     val end: Long? = null,
     val remind: Boolean = true,
     val at: Long = 0,
+    /** Every edit of a photo, not only its main one ([MainEdit]). */
+    val allEdits: Boolean = false,
 ) {
     internal fun toJson() = buildJsonObject {
         put("name", name)
@@ -211,6 +214,7 @@ data class ClientSettings(
         end?.let { put("end", it) }
         put("remind", remind)
         put("at", at)
+        if (allEdits) put("allEdits", true)
     }
 
     /** (never an email address in a log) */
@@ -230,6 +234,7 @@ data class ClientSettings(
                 end = o.long("end"),
                 remind = o.bool("remind") ?: true,
                 at = o.long("at") ?: 0,
+                allEdits = o.bool("allEdits") ?: false,
             )
         }
     }
@@ -237,7 +242,7 @@ data class ClientSettings(
 
 /** A photo asked for: which file its copy is made from is settled when it is added. */
 data class ClientPhoto(
-    /** The library entry chosen. */
+    /** The library entry chosen; for another edit of a photo that is there ([of]), an id of its own. */
     val id: String,
     /** When it was (last) asked for, or taken out. */
     val at: Long,
@@ -251,7 +256,14 @@ data class ClientPhoto(
     val edit: String? = null,
     /** The edit as it was then ([EditLook.fingerprint]); null: it had none. */
     val look: String? = null,
+    /** The photo this is one more edit of ([ClientSettings.allEdits]); null: the photo itself, with its main edit. */
+    val of: String? = null,
+    /** The variant LightCraft saves as a file for it; null: the one shown as the photo's edit. */
+    val variant: String? = null,
 ) {
+    /** The library entry of the photo. */
+    val photo: String get() = of ?: id
+
     internal fun toJson() = buildJsonObject {
         put("id", id)
         put("at", at)
@@ -259,13 +271,16 @@ data class ClientPhoto(
         raw?.let { put("raw", it) }
         if (!on) put("on", false)
         put("order", order)
-        edit?.let { put("edit", it) }
+        // (a LightCraft that doesn't know [variant] would save the wrong edit: it finds none instead)
+        edit?.let { put(if (variant == null) "edit" else "editOf", it) }
         look?.let { put("look", it) }
+        of?.let { put("of", it) }
+        variant?.let { put("variant", it) }
     }
 
     companion object {
         internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
-            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit"), o.text("look"))
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"))
         }
     }
 }

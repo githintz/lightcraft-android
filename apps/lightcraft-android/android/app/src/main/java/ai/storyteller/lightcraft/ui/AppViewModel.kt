@@ -4154,7 +4154,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (name.isEmpty() || name.toIntOrNull() != null || name in v.names || old !in v.names) return@variantOp null
         s.variantIndex(id, old)?.let { s.execute("version.rename", JSONObject().put("index", it).put("name", Variants.versionName(name)).toString()) }
         fun r(n: String) = if (n == old) name else n
-        Variants(v.names.map(::r), r(v.current), v.main?.let(::r))
+        v.copy(names = v.names.map(::r), current = r(v.current), main = v.main?.let(::r))
     }
 
     /** Delete variant [name]; when it's the one being edited, the main one (or the first) is edited instead. */
@@ -4166,7 +4166,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.variantIndex(id, current)?.let { s.execute("version.restore", JSONObject().put("index", it).toString()) }
         }
         s.variantIndex(id, name)?.let { s.execute("version.delete", JSONObject().put("index", it).toString()) }
-        Variants(v.names - name, current, v.main?.takeIf { it != name })
+        v.copy(names = v.names - name, current = current, main = v.main?.takeIf { it != name })
     }
 
     /** Variant [name] is shown in place of the photo (Shutterkeep) and saved first. */
@@ -4175,7 +4175,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val v = VariantStore.get(app, ed.photoId.toLong())
         if (name !in v.names) return
-        val now = v.copy(main = name)
+        val now = v.copy(main = name, mainAt = maxOf(System.currentTimeMillis(), v.mainAt + 1))
         VariantStore.put(app, ed.photoId.toLong(), now)
         variants = now
         say("${now.label(name)} is the main edit")

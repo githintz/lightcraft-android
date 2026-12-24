@@ -241,6 +241,21 @@ fn photos_are_held_to_a_phones_memory() {
 }
 
 #[test]
+fn a_phone_gives_a_merge_a_quarter_of_its_memory_unless_it_was_closed_before() {
+    use crate::memory::room;
+    let gb = 1usize << 30;
+    // little is free because other apps are kept in memory: three 45 MP shots still go in whole
+    assert_eq!(room(gb, 12 * gb, false), 3 * gb);
+    assert_eq!(crate::merge::edge_in_memory(3, 8256, 5504, room(gb, 12 * gb, false) as f64), None);
+    // (a "12 GB" phone says about 11)
+    assert_eq!(crate::merge::edge_in_memory(3, 8256, 5504, room(gb, 11 * gb, false) as f64), None);
+    assert_eq!(room(gb, 12 * gb, true), gb / 4 * 3);
+    assert_eq!(room(8 * gb, 12 * gb, false), 6 * gb);
+    let (_, f) = crate::merge::parse("merge.hdr", &json!({"careful": true})).unwrap();
+    assert!(f.careful);
+}
+
+#[test]
 fn a_merge_can_be_asked_for_smaller() {
     let (_, f) = crate::merge::parse("merge.hdr", &json!({"maxEdge": 5000})).unwrap();
     assert_eq!(f.max_edge, Some(5000));

@@ -56,6 +56,20 @@ class CullMarksTest {
     }
 
     @Test
+    fun `the main edit of a photo is kept beside the marks, and the later choice wins`() {
+        val phone = AlbumFolders()
+        phone.setMainEdit("a", "file1", "Warm", 100)
+        phone.setMainEdit("b", null, null, 100)
+        val tablet = copyOf(phone)
+        assertEquals(MainEdit("a", "file1", "Warm", 100), tablet.mainEdits()["a"])
+        assertEquals(MainEdit("b", null, null, 100), tablet.mainEdits()["b"])
+        tablet.setMainEdit("a", "file2", null, 90) // its clock is behind: still later
+        assertTrue(phone.merge(copyOf(tablet)))
+        assertEquals("file2", phone.mainEdits()["a"]?.file)
+        assertEquals(false, phone.merge(copyOf(tablet)))
+    }
+
+    @Test
     fun `a change made with a clock behind still counts as later`() {
         val f = AlbumFolders()
         f.setFlag(listOf("a"), CullFlag.PICK, 500)

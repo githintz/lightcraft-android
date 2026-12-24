@@ -73,6 +73,8 @@ pub struct MergeFinish {
     pub show_overlay: bool,
     /// The full merge from the photos at this long edge at most, for a device without the memory for all their pixels.
     pub max_edge: Option<usize>,
+    /// Hold the photos to the memory that is free right now (the app was closed during this merge before).
+    pub careful: bool,
 }
 
 /// Reads a source photo's bytes (by catalog path).
@@ -144,7 +146,7 @@ impl MergeJob {
         for (i, source) in self.sources.iter().enumerate() {
             let f = one(source)?;
             if i == 0
-                && let Some(room) = crate::memory::room_now()
+                && let Some(room) = crate::memory::room_now(self.finish.careful)
                 && let Some(edge) = edge_in_memory(n, f.width(), f.height(), room as f64)
             {
                 held.store(edge, std::sync::atomic::Ordering::Relaxed);
@@ -463,6 +465,7 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
         stack: p.get("stack").and_then(Value::as_bool).unwrap_or(false),
         show_overlay: p.get("showOverlay").and_then(Value::as_bool).unwrap_or(false),
         max_edge: p.get("maxEdge").and_then(Value::as_u64).filter(|v| *v >= 1024).map(|v| v as usize),
+        careful: p.get("careful").and_then(Value::as_bool).unwrap_or(false),
     };
     Ok((kind, finish))
 }

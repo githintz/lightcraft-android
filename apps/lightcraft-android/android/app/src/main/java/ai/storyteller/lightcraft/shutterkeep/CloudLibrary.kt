@@ -349,7 +349,7 @@ object CloudLibrary {
 
     /**
      * After a refresh: Pick/Reject and stars changed here saved to the library ([CullSync]), the
-     * library's taken, and the trips and day albums made again (a problem leaves the last ones).
+     * library's taken with the main edits chosen in Shutterkeep, and the trips and day albums made again (a problem leaves the last ones).
      */
     private suspend fun refreshAlbums(app: Context, sync: DriveSync, engine: Engine, busy: () -> Set<Long>, onChange: suspend () -> Unit) {
         try {
@@ -359,6 +359,7 @@ object CloudLibrary {
                 f
             }
             if (CullSync.take(app, engine, folders, photoOf(app), busy()) > 0) onChange()
+            EditSync.takeMains(app, engine, folders, photoOf(app)::get, busy())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

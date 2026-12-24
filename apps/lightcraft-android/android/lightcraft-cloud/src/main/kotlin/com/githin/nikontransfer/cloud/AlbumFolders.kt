@@ -85,6 +85,20 @@ data class CullMark(
 }
 
 /**
+ * The edit of photo [item] chosen as its main one: the one its tile shows and a client gets. It is
+ * the saved file [file] or LightCraft's variant [variant] (which wins when both are given, since a
+ * variant saved again is another file); neither: LightCraft's own edit, whatever it is. A photo
+ * without a choice shows LightCraft's main variant, else its newest edit.
+ */
+data class MainEdit(
+    val item: String,
+    val file: String?,
+    val variant: String?,
+    /** When it was chosen, on whichever device (ms): the later choice wins, also over one made in LightCraft ([EditLook.mainAt]). */
+    val modified: Long,
+)
+
+/**
  * The library's album folders: the manifest entry `meta.folders`, stored like `meta.drive` (every
  * account, encrypted with the data key). Shutterkeep makes and edits them; Shutterlink only picks
  * the trip new photos join and starts one ([setAddsNewDays], [create]), saved with [TripFolders].
@@ -101,6 +115,8 @@ class AlbumFolders(
     private val marks: MutableMap<String, CullMark> = sortedMapOf(),
     /** Top-level keys a newer version wrote that this one doesn't know: written back as they were. */
     private val extra: MutableMap<String, JsonElement> = sortedMapOf(),
+    /** The main edit chosen for a photo, photo by photo, merged the same way. */
+    private val mains: MutableMap<String, MainEdit> = sortedMapOf(),
 ) {
     /** Every folder, tombstones included. */
     fun all(): List<AlbumFolder> = synchronized(this) { folders.values.toList() }
@@ -135,6 +151,13 @@ class AlbumFolders(
                 changed = true
             }
         }
+        for (m in other.mainEdits().values) {
+            val mine = mains[m.item]
+            if (mine == null || m.modified > mine.modified || (m.modified == mine.modified && m.toString() > mine.toString())) {
+                mains[m.item] = m
+                changed = true
+            }
+        }
         for (n in other.astroNotes().values) {
             val mine = notes[n.session]
             if (mine == null || n.modified > mine.modified || (n.modified == mine.modified && n.toString() > mine.toString())) {
@@ -145,7 +168,7 @@ class AlbumFolders(
         changed
     }
 
-    fun copy(): AlbumFolders = synchronized(this) { AlbumFolders(folders.toSortedMap(), notes.toSortedMap(), marks.toSortedMap(), extra.toSortedMap()) }
+    fun copy(): AlbumFolders = synchronized(this) { AlbumFolders(folders.toSortedMap(), notes.toSortedMap(), marks.toSortedMap(), extra.toSortedMap(), mains.toSortedMap()) }
 
     private fun extraKeys(): Map<String, JsonElement> = synchronized(this) { HashMap(extra) }
 
@@ -174,6 +197,16 @@ class AlbumFolders(
         val next = f(cur)
         if (next.flag == cur.flag && next.rating == cur.rating && next.keep == cur.keep) return@synchronized
         marks[item] = next.copy(modified = maxOf(now, cur.modified + 1))
+    }
+
+    // ---- the main edit of a photo
+
+    /** Every main edit chosen, by photo. */
+    fun mainEdits(): Map<String, MainEdit> = synchronized(this) { HashMap(mains) }
+
+    /** Make the saved file [file], or LightCraft's variant [variant], photo [item]'s main edit ([MainEdit]). */
+    fun setMainEdit(item: String, file: String?, variant: String?, now: Long) = synchronized(this) {
+        mains[item] = MainEdit(item, file, variant, maxOf(now, (mains[item]?.modified ?: 0) + 1))
     }
 
     // ---- astro sessions' notes and marked subs
@@ -277,6 +310,14 @@ class AlbumFolders(
                 put("m", JsonPrimitive(m.modified))
             }
         }.toSortedMap()))
+        val e = mainEdits()
+        if (e.isNotEmpty()) put("mainEdits", JsonObject(e.mapValues { (_, x) ->
+            buildJsonObject {
+                x.file?.let { put("f", JsonPrimitive(it)) }
+                x.variant?.let { put("v", JsonPrimitive(it)) }
+                put("m", JsonPrimitive(x.modified))
+            }
+        }.toSortedMap()))
         for ((k, v) in extraKeys()) if (k !in KNOWN) put(k, v)
         val n = astroNotes()
         if (n.isNotEmpty()) put("astro", JsonObject(n.mapValues { (_, a) ->
@@ -297,7 +338,7 @@ class AlbumFolders(
         const val MAX_NOTES = 4000
 
         /** The top-level keys this version reads and writes itself. */
-        private val KNOWN = setOf("format", "version", "folders", "astro", "cull")
+        private val KNOWN = setOf("format", "version", "folders", "astro", "cull", "mainEdits")
 
         /** The most the phone reads back of its own copy. */
         const val MAX_BYTES = 16L shl 20
@@ -365,7 +406,12 @@ class AlbumFolders(
                     modified = o["m"]?.jsonPrimitive?.longOrNull ?: 0,
                 )
             }
-            return AlbumFolders(out, notes, marks, root.filterKeys { it !in KNOWN }.toSortedMap())
+            val mains = sortedMapOf<String, MainEdit>()
+            for ((id, e) in runCatching { root["mainEdits"]?.jsonObject }.getOrNull().orEmpty()) {
+                val o = runCatching { e.jsonObject }.getOrNull() ?: continue
+                mains[id] = MainEdit(id, o["f"]?.jsonPrimitive?.contentOrNull, o["v"]?.jsonPrimitive?.contentOrNull, o["m"]?.jsonPrimitive?.longOrNull ?: 0)
+            }
+            return AlbumFolders(out, notes, marks, root.filterKeys { it !in KNOWN }.toSortedMap(), mains)
         }
     }
 }

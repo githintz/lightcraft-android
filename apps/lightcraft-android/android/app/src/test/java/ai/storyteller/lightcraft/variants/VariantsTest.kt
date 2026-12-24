@@ -32,6 +32,16 @@ class VariantsTest {
     }
 
     @Test
+    fun aMainEditChosenInShutterkeepIsTakenWhenItIsLater() {
+        val v = Variants(listOf("Edit", "Warm"), "Edit", "Edit", mainAt = 50)
+        assertEquals(v, Variants.decode(v.encode()))
+        assertEquals(v.copy(main = "Warm", mainAt = 60), v.chosen("warm", 60))
+        assertNull(v.chosen("Warm", 50))
+        assertNull(v.chosen("Edit", 60))
+        assertNull(v.chosen("Gone", 60))
+    }
+
+    @Test
     fun damagedOrEmptyTextIsNotRead() {
         assertNull(Variants.decode(null))
         assertNull(Variants.decode("not json"))

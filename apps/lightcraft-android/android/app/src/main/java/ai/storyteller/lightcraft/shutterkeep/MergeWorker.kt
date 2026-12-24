@@ -204,12 +204,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             write(app, key) { it.copy(work = MergeWork.FAILED, workAt = now(), progress = null, error = "LightCraft was closed $cut times while merging these. Close other apps, then try again") }
             return
         }
-        // closed twice already: from smaller photos, which take about half the memory
+        // closed before: only the memory free right now; closed twice: from smaller photos, which take about half the memory
         val edge = if (cut >= 2) SMALLER_EDGE else null
         notify(app, "Merging $name")
         val began = now()
         Made.read(File(cacheDir(app), key), used, set.shape)?.takeIf { it.picture != null }?.let { made ->
-            saving(app, key, name) { saveFullSize(app, key, name, used, made, began) }
+            saving(app, key, name) { saveFullSize(app, key, set, name, used, made, began) }
             return
         }
         log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
@@ -222,7 +222,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 log("full size: $name: its photos are here after ${(now() - began) / 1000} s")
                 tries.begin()
                 try {
-                    makeFull(app, key, set, files, edge)
+                    makeFull(app, key, set, files, edge, careful = cut >= 1)
                 } finally {
                     // still here: whatever went wrong, LightCraft wasn't closed
                     tries.ended()
@@ -243,7 +243,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     }
 
     /** The second turn of [merge]: [made]'s DNG into the library. */
-    private suspend fun saveFullSize(app: Context, key: String, name: String, used: List<String>, made: Made, began: Long) {
+    private suspend fun saveFullSize(app: Context, key: String, set: MergeSet, name: String, used: List<String>, made: Made, began: Long) {
         val mb = made.dng.length() / 1_000_000
         notify(app, "Saving the full-size file of $name ($mb MB)")
         val (result, saved) = CloudLibrary.withLibrary(app) { sync ->
@@ -254,7 +254,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             r.entryId to (sync.manifest.get(r.entryId)?.name ?: made.dng.name)
         }
         write(app, key) {
-            it.copy(work = MergeWork.DONE, workAt = now(), progress = null, result = result, picture = made.picture,
+            it.copy(work = MergeWork.DONE, workAt = maxOf(now(), set.decisionAt + 1), progress = null, result = result, picture = made.picture,
                 note = listOfNotNull(made.note, "$mb MB DNG").joinToString(" · "))
         }
         val seconds = ((now() - began) / 1000).coerceAtLeast(1)
@@ -295,10 +295,10 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     /** Back to waiting its turn, so Shutterkeep doesn't say it's being merged. */
     private suspend fun waitAgain(app: Context, key: String) = write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), progress = null) }
 
-    /** Merge [files] full size (at most [edge] long), and keep the result in the set's cache until it's saved. */
-    private fun makeFull(app: Context, key: String, set: MergeSet, files: List<File>, edge: Int?): Made = withSession(app, key) { session ->
+    /** Merge [files] full size (at most [edge] long; [careful]: with no more memory than is free now), and keep the result in the set's cache until it's saved. */
+    private fun makeFull(app: Context, key: String, set: MergeSet, files: List<File>, edge: Int?, careful: Boolean): Made = withSession(app, key) { session ->
         val ids = files.map { importOne(session, it) }
-        val info = Json.parseToJsonElement(session.execute(command(set), params(set, ids, preview = null, maxEdge = edge).toString())).jsonObject
+        val info = Json.parseToJsonElement(session.execute(command(set), params(set, ids, preview = null, maxEdge = edge, careful = careful).toString())).jsonObject
         val id = info["id"]?.jsonPrimitive?.longOrNull ?: error("the merge made no file")
         val path = info["path"]?.jsonPrimitive?.content ?: error("the merge made no file")
         val out = session.export(id.toULong(), """{"format":"jpeg","quality":90,"longEdge":$PICTURE_EDGE}""")
@@ -315,11 +315,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         else -> "merge.panorama"
     }
 
-    private fun params(set: MergeSet, ids: List<Long>, preview: File?, maxEdge: Int? = null): JsonObject = buildJsonObject {
+    private fun params(set: MergeSet, ids: List<Long>, preview: File?, maxEdge: Int? = null, careful: Boolean = false): JsonObject = buildJsonObject {
         put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
         put("autoSettings", true)
         put("deghost", "low")
         maxEdge?.let { put("maxEdge", it) }
+        if (careful) put("careful", true)
         if (set.kind == MergeKind.PANORAMA) {
             put("projection", set.shape?.takeIf { it in setOf("auto", "cylindrical", "perspective") } ?: "auto")
             put("autoCrop", true)

@@ -139,6 +139,17 @@ class MergeSetsTest {
     }
 
     @Test
+    fun `a merge asked for once more is made again, once`() {
+        val made = MergeSet(MergeKind.HDR, "a", listOf("x", "y"), 0, 1, MergeDecision.MERGE, 2, work = MergeWork.DONE, workAt = 3, result = "dng", picture = "jpg")
+        fun state(vararg s: MergeSet) = MergeState.of(s.mapIndexed { i, x -> MergeRecord.decode(MergeRecord("k", "dev$i", "", set = x).encode())!! }).sets.getValue("k")
+        assertNull(state(made).nextStep(null, charging = true))
+        val again = state(made, made.copy(work = MergeWork.FOUND, workAt = 1, decisionAt = 10, again = true))
+        assertEquals(null to MergeStep.MERGE, again.result to again.nextStep(null, charging = true))
+        val done = state(again.copy(work = MergeWork.DONE, workAt = 11, result = "dng2"))
+        assertEquals("dng2" to null, done.result to done.nextStep(null, charging = true))
+    }
+
+    @Test
     fun `record ids name their key`() {
         val id = DriveSync.mergeRecordId("s0123", "device-1")
         assertTrue(id.startsWith(DriveSync.MERGE_PREFIX))

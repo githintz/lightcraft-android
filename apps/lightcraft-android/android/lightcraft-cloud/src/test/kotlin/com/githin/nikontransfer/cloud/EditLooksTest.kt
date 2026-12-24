@@ -34,6 +34,20 @@ class EditLooksTest {
     }
 
     @Test
+    fun `each variant has its picture and a fingerprint of its own`() {
+        fun b64(vararg b: Byte) = Base64.getEncoder().encodeToString(b)
+        fun variants(warm: String) = ""","variant":"Black and white","main":"Warm","mainAt":77,
+            "variants":[{"name":"Warm","created":"x","develop":{"t":$warm},"thumbnail":"${b64(4)}"},{"name":"Black and white","created":"y","develop":{},"thumbnail":"${b64(5)}"},{"name":"Old","develop":{}}]"""
+        val look = assertNotNull(EditLook.decode(record(variants("1"))))
+        assertEquals(setOf("Warm", "Black and white"), look.pictures.keys)
+        assertContentEquals(byteArrayOf(5), look.pictures["Black and white"])
+        assertEquals(77, look.mainAt)
+        assertEquals(look.fingerprint, look.fingerprints["Warm"])
+        val changed = assertNotNull(EditLook.decode(record(variants("2"))))
+        assertEquals(setOf("Warm"), look.fingerprints.keys.filter { look.fingerprints[it] != changed.fingerprints[it] }.toSet())
+    }
+
+    @Test
     fun `other formats and versions are left alone`() {
         assertNull(EditLook.decode("""{"format":"other","version":1}""".toByteArray()))
         assertNull(EditLook.decode(record().decodeToString().replace("\"version\":1", "\"version\":2").toByteArray()))

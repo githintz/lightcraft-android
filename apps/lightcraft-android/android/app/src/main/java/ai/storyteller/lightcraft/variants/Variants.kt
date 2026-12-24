@@ -12,9 +12,9 @@ import kotlinx.serialization.json.jsonObject
  * side by side. The one being edited, [current], is the photo's develop settings; each other one is
  * kept as a named version of the photo called [versionName] (so it is in the catalog, with undo).
  * [main] is the variant shown in place of the photo in Shutterkeep and exported first; when none
- * was chosen, the one being edited.
+ * was chosen, the one being edited. [mainAt]: when it was chosen, here or in Shutterkeep (ms).
  */
-data class Variants(val names: List<String>, val current: String, val main: String? = null) {
+data class Variants(val names: List<String>, val current: String, val main: String? = null, val mainAt: Long = 0) {
     val mainName: String get() = main?.takeIf { it in names } ?: current
 
     /** A, B, C… by order of making. */
@@ -37,8 +37,15 @@ data class Variants(val names: List<String>, val current: String, val main: Stri
             put("names", JsonArray(names.map(::JsonPrimitive)))
             put("current", JsonPrimitive(current))
             main?.let { put("main", JsonPrimitive(it)) }
+            if (mainAt > 0) put("mainAt", JsonPrimitive(mainAt))
         },
     ).toString()
+
+    /** Variant [name] (as written in any case) made the main one in Shutterkeep at [at]; null: nothing to change here. */
+    fun chosen(name: String, at: Long): Variants? {
+        val n = names.firstOrNull { it.equals(name, ignoreCase = true) } ?: return null
+        return if (at <= mainAt || n == main) null else copy(main = n, mainAt = at)
+    }
 
     companion object {
         /** A photo's one edit before any variant is made. */
@@ -63,7 +70,7 @@ data class Variants(val names: List<String>, val current: String, val main: Stri
             val names = (o["names"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { n -> n.isNotBlank() } }.distinct()
             fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
             val current = text("current")?.takeIf { it in names } ?: names.firstOrNull() ?: return null
-            Variants(names, current, text("main")?.takeIf { it in names })
+            Variants(names, current, text("main")?.takeIf { it in names }, (o["mainAt"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0)
         }.getOrNull()
 
         /** A name typed by the user, made fit for a file name too (Shutterkeep saves "DSC_1234 (Name).jpg"). */

@@ -19,7 +19,8 @@ import java.util.Base64
  *
  * [thumbnail]: a JPEG (≤512 px) of the photo's main edit. [variant]: the name of the variant whose
  * settings the record holds (null: the photo has no variants); [main]: the variant shown as the
- * photo's edit (null: [variant]); [variants]: every variant's name, in order.
+ * photo's edit (null: [variant]); [variants]: every variant's name, in order; [pictures]: their
+ * JPEGs, where the record has them; [mainAt]: when [main] was chosen (0: not known).
  */
 class EditLook(
     val photo: String,
@@ -34,6 +35,10 @@ class EditLook(
     val variants: List<String>,
     /** Changes when the main edit's settings do (not with stars, flags or another variant). */
     val fingerprint: String = "",
+    val pictures: Map<String, ByteArray> = emptyMap(),
+    /** As [fingerprint], for each variant. */
+    val fingerprints: Map<String, String> = emptyMap(),
+    val mainAt: Long = 0,
 ) {
     /** The name of the variant shown as the photo's edit; null when it has none. */
     val mainName: String? get() = main ?: variant
@@ -52,8 +57,10 @@ class EditLook(
             val names = (o["variants"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("name")?.takeIf(String::isNotBlank) }
             val main = o.text("main")?.takeIf(String::isNotBlank)
             val variant = o.text("variant")?.takeIf(String::isNotBlank)
-            val settings = if (main == null || main == variant) o["develop"]
-            else (o["variants"] as? JsonArray).orEmpty().firstOrNull { (it as? JsonObject)?.text("name") == main }?.jsonObject?.get("develop")
+            val each = (o["variants"] as? JsonArray).orEmpty().mapNotNull { v -> (v as? JsonObject)?.let { x -> x.text("name")?.takeIf(String::isNotBlank)?.let { it to x } } }.toMap()
+            // (the variant being edited: the record's own settings)
+            fun settings(name: String?) = if (name == null || name == variant) o["develop"] else each[name]?.get("develop")
+            val shown = main ?: variant
             EditLook(
                 photo = o.text("photo") ?: return null,
                 content = o.text("content") ?: return null,
@@ -61,11 +68,14 @@ class EditLook(
                 deviceName = o.text("deviceName") ?: "another device",
                 modified = o["modified"]?.jsonPrimitive?.longOrNull ?: return null,
                 edited = o["edited"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true,
-                thumbnail = o.text("thumbnail")?.let { runCatching { Base64.getMimeDecoder().decode(it) }.getOrNull() },
+                thumbnail = o.text("thumbnail")?.let(::picture),
                 variant = variant,
                 main = main,
                 variants = names,
-                fingerprint = hex(sha256(((main ?: variant).orEmpty() + "\n" + settings.toString()).toByteArray(Charsets.UTF_8))).take(16),
+                fingerprint = print(shown, settings(shown)),
+                pictures = each.mapNotNull { (name, v) -> v.text("thumbnail")?.let(::picture)?.let { name to it } }.toMap(),
+                fingerprints = names.associateWith { print(it, settings(it)) },
+                mainAt = o["mainAt"]?.jsonPrimitive?.longOrNull ?: 0,
             )
         }.getOrNull()
 
@@ -93,6 +103,10 @@ class EditLook(
             val inner = base.substring(stem.length + 2, base.length - 1).trim()
             return inner.takeIf { it.isNotEmpty() && it.toIntOrNull() == null }
         }
+
+        private fun picture(base64: String): ByteArray? = runCatching { Base64.getMimeDecoder().decode(base64) }.getOrNull()
+
+        private fun print(name: String?, settings: Any?) = hex(sha256((name.orEmpty() + "\n" + settings.toString()).toByteArray(Charsets.UTF_8))).take(16)
 
         private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     }

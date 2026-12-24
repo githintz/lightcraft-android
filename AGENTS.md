@@ -178,6 +178,22 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-24 — Main edit shared with Shutterkeep; merges at full size again (Claude, CI dev-60)
+- What and why: with Shutterkeep dev-127. (1) `EditRecord` has `mainAt` (when the main variant was chosen: `Variants.mainAt`)
+  and a `thumbnail` for each variant but the main one (`EditSync.withLooks`, kept in memory by settings), so Shutterkeep
+  can show and choose between them. Neither changes an edit's `signature()`. (2) `EditSync.takeMains`: a variant chosen
+  in Shutterkeep (`meta.folders` › `mainEdits`) becomes the main one here at the next refresh, when it is the later choice.
+  (3) `ClientEditsWorker` saves the variant a client album names (`ClientPhoto.variant`), not only the main one. (4) The
+  owner's HDR was made at about 5 MP: `memory::room_now` took 3/4 of what Android calls available, little while other apps are
+  kept in memory. Now at least a quarter of the RAM (`memory::room`); after LightCraft was closed during a merge
+  (`Tries` ≥ 1) `careful` goes back to the free memory only, and from the third try to 5000 px. (5) `MergeSet.again`:
+  a set merged already is made once more when asked for in Shutterkeep; `workAt` of a finished merge is later than the answer.
+- Files: `shutterkeep/EditSync.kt`, `CloudEdits.kt`, `CloudLibrary.kt`, `ClientEditsWorker.kt`, `MergeWorker.kt`,
+  `variants/Variants.kt`, `ui/AppViewModel.kt`, `crates/engine/src/memory.rs`, `merge.rs`, `lightcraft-cloud/` (copy); tests
+  `CloudEditsTest.kt`, `ClientEditsTest.kt`, `VariantsTest.kt`, `crates/engine/src/tests/merge.rs`.
+- Tests run / results: the app's unit tests and the engine's merge tests pass.
+- Not yet checked (needs a phone): Shutterkeep ROADMAP 0zzh; the memory of a full-size merge on the owner's phone.
+
 ### 2026-12-24 — Merges are there sooner; Shutterkeep opens a photo in the editor (Claude, CI dev-59)
 - What and why: the owner found merging slow, and "Edit in LightCraft" opened the home page. (1) `MergeWorker.merge` works in
   two turns: it merges and saves the JPEG (record: `merging` with `picture`, which Shutterkeep shows in place of the

@@ -125,9 +125,10 @@ class CloudEditsTest {
     fun variantsReadBackAsWrittenAndRecordsWithoutThemAreUnchanged() {
         val plain = fields(1.0)
         val withVariants = plain.copy(
-            variants = listOf(VariantRecord("Edit", "2026-12-21T10:00:00", """{"light":{"exposure":1.0}}"""), VariantRecord("Warm", "2026-12-21T10:05:00", """{"light":{"exposure":0.3}}""")),
+            variants = listOf(VariantRecord("Edit", "2026-12-21T10:00:00", """{"light":{"exposure":1.0}}"""), VariantRecord("Warm", "2026-12-21T10:05:00", """{"light":{"exposure":0.3}}""", thumbnail = "AQID")),
             variant = "Edit",
             main = "Warm",
+            mainAt = 77,
         )
         val r = record(5, f = withVariants)
         assertEquals(r, EditRecord.decode(r.encode()))
@@ -136,6 +137,8 @@ class CloudEditsTest {
         assertTrue(old, !old.contains("variant") && !old.contains("\"main\""))
         assertEquals(EditFields(plain.develop, 0, "none", null, true).signature(), plain.signature())
         assertNotEquals(plain.signature(), withVariants.signature())
+        // a look made later, or the time of a choice, is no change of the edit
+        assertEquals(withVariants.signature(), withVariants.copy(mainAt = 0, variants = withVariants.variants.map { it.copy(thumbnail = null) }).signature())
         assertNotEquals(withVariants.signature(), withVariants.copy(main = "Edit").signature())
     }
 }

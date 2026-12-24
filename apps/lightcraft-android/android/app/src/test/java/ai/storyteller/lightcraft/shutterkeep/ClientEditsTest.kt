@@ -50,6 +50,10 @@ class ClientEditsTest {
         val f = EditFields("""{"w":1}""", 0, "none", null, true, listOf(warm, mono), variant = "Warm", main = "Mono")
         assertEquals(mono.develop to "Mono", ClientEditsWorker.shown(f))
         assertEquals(f.develop to "Warm", ClientEditsWorker.shown(f.copy(main = null)))
+        // one more edit asked for by its name
+        assertEquals(f.develop to "Warm", ClientEditsWorker.shown(f, "Warm"))
+        assertEquals(mono.develop to "Mono", ClientEditsWorker.shown(f, "Mono"))
+        assertNull(ClientEditsWorker.shown(f, "Gone"))
         assertEquals(f.develop to null, ClientEditsWorker.shown(EditFields(f.develop, 0, "none", null, true)))
     }
 

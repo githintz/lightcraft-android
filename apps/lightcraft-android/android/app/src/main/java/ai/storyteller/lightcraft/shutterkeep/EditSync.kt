@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import com.githin.nikontransfer.cloud.AlbumFolders
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.DriveSync
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,8 @@ object EditSync {
     private const val TAG = "ShutterkeepEdits"
     private const val THUMB_EDGE = 512
     private const val COLLECT_CHUNK = 500
+    /** Variants of a photo whose look goes with its record. */
+    private const val MAX_LOOKS = 12
 
     private val lock = Mutex()
 
@@ -132,7 +135,7 @@ object EditSync {
                     // the look shown in Shutterkeep: the main variant's
                     val mainLook = fields.main?.takeIf { it != fields.variant }?.let { m -> fields.variants.firstOrNull { it.name == m }?.develop }
                     val thumbnail = if (r.local) thumbnail(engine, id, mainLook) else null
-                    val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, fields, engineVersion(), thumbnail)
+                    val record = EditRecord(r.entry, r.content, Shutterkeep.device(app), deviceName, modified, if (r.local) withLooks(engine, id, fields) else fields, engineVersion(), thumbnail)
                     val out = outFile(app, myRecord(app, r.entry))
                     // what this edit replaces: the last one sent or taken (an earlier one queued wasn't sent)
                     val base = if (out.isFile) st?.base ?: 0 else st?.modified ?: 0
@@ -176,7 +179,7 @@ object EditSync {
             }.toMap()
         }.getOrDefault(emptyMap())
         val list = v.names.mapNotNull { n -> if (n == v.current) VariantRecord(n, saved[n]?.created.orEmpty(), fields.develop) else saved[n] }
-        return fields.copy(variants = list, variant = v.current, main = v.main)
+        return fields.copy(variants = list, variant = v.current, main = v.main, mainAt = v.mainAt)
     }
 
     /**
@@ -200,7 +203,40 @@ object EditSync {
             }
             execute("version.set", JSONObject().put("id", id.toLong()).put("versions", versions).toString())
         }
-        VariantStore.put(app, photo, Variants(fields.variants.map { it.name }, current, fields.main))
+        VariantStore.put(app, photo, Variants(fields.variants.map { it.name }, current, fields.main, fields.mainAt))
+    }
+
+    /** Looks made for variants, by the photo and their settings: made once, however often the photo is edited. */
+    private val looks = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 60
+    }
+
+    /** [fields] with the look of each variant but the main one (the record's own), so Shutterkeep can show them all and let the user choose. */
+    private suspend fun withLooks(engine: Engine, id: ULong, fields: EditFields): EditFields {
+        val main = fields.main ?: fields.variant
+        if (fields.variants.size < 2) return fields
+        return fields.copy(variants = fields.variants.mapIndexed { i, v ->
+            if (v.name == main || i >= MAX_LOOKS) return@mapIndexed v
+            val key = "$id " + v.develop.hashCode() + " " + v.develop.length
+            val look = synchronized(looks) { looks[key] } ?: thumbnail(engine, id, v.develop)?.also { synchronized(looks) { looks[key] = it } }
+            v.copy(thumbnail = look)
+        })
+    }
+
+    /**
+     * Main edits chosen in Shutterkeep ([folders], as just read): the variant chosen becomes the main
+     * one here too, and goes out with the photo's record. Not of the photos in [busy] (open in the
+     * editor: with the next refresh).
+     */
+    suspend fun takeMains(context: Context, engine: Engine, folders: AlbumFolders, photoOf: (String) -> Long?, busy: Set<Long>) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val changed = folders.mainEdits().values.mapNotNull { m ->
+            val photo = m.variant?.let { photoOf(m.item) }?.takeIf { it !in busy } ?: return@mapNotNull null
+            val now = VariantStore.get(app, photo).chosen(m.variant!!, m.modified) ?: return@mapNotNull null
+            VariantStore.put(app, photo, now)
+            photo
+        }
+        if (changed.isNotEmpty()) collect(app, engine, changed)
     }
 
     /**

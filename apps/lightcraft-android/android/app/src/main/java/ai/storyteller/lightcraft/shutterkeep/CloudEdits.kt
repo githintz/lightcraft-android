@@ -30,6 +30,8 @@ data class EditFields(
     val variant: String? = null,
     /** The variant shown in place of the photo (null: [variant]). */
     val main: String? = null,
+    /** When [main] was chosen (ms; 0: not known). */
+    val mainAt: Long = 0,
 ) {
     /**
      * What changes when the user changes the photo. A photo never edited counts by its rating, flag
@@ -51,8 +53,8 @@ data class EditFields(
     val untouched: Boolean get() = !edited && rating == 0 && flag == "none" && label == null
 }
 
-/** One edit variant of a photo: its [name], when it was made, and its whole develop settings (JSON). */
-data class VariantRecord(val name: String, val created: String, val develop: String)
+/** One edit variant of a photo: its [name], when it was made, its whole develop settings (JSON) and its look (a base64 JPEG; the main one's is the record's). */
+data class VariantRecord(val name: String, val created: String, val develop: String, val thumbnail: String? = null)
 
 /**
  * One device's edit of one library photo, as stored in the library's entry
@@ -93,12 +95,13 @@ data class EditRecord(
             // variants (optional: a record without them is read as one edit, as before)
             fields.variant?.let { put("variant", JsonPrimitive(it)) }
             fields.main?.let { put("main", JsonPrimitive(it)) }
+            if (fields.mainAt > 0) put("mainAt", JsonPrimitive(fields.mainAt))
             if (fields.variants.isNotEmpty()) {
                 put(
                     "variants",
                     JsonArray(
                         fields.variants.map { v ->
-                            JsonObject(mapOf("name" to JsonPrimitive(v.name), "created" to JsonPrimitive(v.created), "develop" to Json.parseToJsonElement(v.develop)))
+                            JsonObject(mapOf("name" to JsonPrimitive(v.name), "created" to JsonPrimitive(v.created), "develop" to Json.parseToJsonElement(v.develop)) + listOfNotNull(v.thumbnail?.let { "thumbnail" to JsonPrimitive(it) }))
                         },
                     ),
                 )
@@ -136,10 +139,11 @@ data class EditRecord(
                         val vo = v as? JsonObject ?: return@mapNotNull null
                         val name = vo.text("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                         val settings = vo["develop"] as? JsonObject ?: return@mapNotNull null
-                        VariantRecord(name, vo.text("created").orEmpty(), settings.toString())
+                        VariantRecord(name, vo.text("created").orEmpty(), settings.toString(), vo.text("thumbnail"))
                     }.distinctBy { it.name },
                     variant = o.text("variant")?.takeIf { it.isNotBlank() },
                     main = o.text("main")?.takeIf { it.isNotBlank() },
+                    mainAt = o["mainAt"]?.jsonPrimitive?.longOrNull ?: 0,
                 ),
                 engine = o.text("engine") ?: "",
                 thumbnail = o.text("thumbnail"),
