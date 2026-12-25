@@ -1281,6 +1281,14 @@ object CloudLibrary {
         }
     }
 
+    /** The name of library file [entry]; null when it is gone. */
+    suspend fun nameOf(context: Context, entry: String): String? = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        // (a photo that has only just come in isn't in the phone's copy of the index yet)
+        library(app, fresh = false).manifest.get(entry)?.takeIf { !it.trashed }?.name
+            ?: withLibrary(app) { sync -> sync.manifest.get(entry)?.takeIf { !it.trashed }?.name }
+    }
+
     /** Library file [entry] downloaded into [target] (checked against its content id), by the app's one open library. */
     suspend fun downloadEntry(context: Context, entry: String, target: File) = withContext(Dispatchers.IO) {
         val sync = library(context.applicationContext, fresh = false)

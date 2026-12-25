@@ -241,6 +241,7 @@ object Shutterkeep {
         ImportWorker.cancel(context)
         MergeWorker.cancel(context)
         ClientEditsWorker.cancel(context)
+        Looks.forget(context)
         linkFile(context).delete()
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()
@@ -271,6 +272,9 @@ object Shutterkeep {
             tmp.renameTo(f)
         }
     }
+
+    /** When the link file was last written. */
+    internal fun linkChangedAt(context: Context): Long = linkFile(context).lastModified()
 
     internal fun currentLink(context: Context): ByteArray? = linkFile(context).takeIf { it.isFile }?.readBytes()
 

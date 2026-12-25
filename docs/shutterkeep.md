@@ -43,6 +43,11 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
 - **Opening photos from the library.** While Shutterkeep is unlocked, its library appears in the
   file picker LightCraft's Device tab opens. This needs no link.
 
+- **Presets for client albums:** Shutterkeep can have every new photo of a rolling client album
+  developed with one of your presets. It asks LightCraft on the same phone, which downloads the RAW,
+  develops it in the background and hands the JPEG back. Your photos and their edits aren't changed.
+  Other apps can't ask: only one linked to the same library is answered.
+
 ## Linking
 
 1. In Shutterkeep: **Settings › Linked apps › Link an app**. Give it a name and enter your

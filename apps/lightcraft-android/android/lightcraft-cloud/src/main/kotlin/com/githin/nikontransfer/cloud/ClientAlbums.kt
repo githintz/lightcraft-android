@@ -52,6 +52,9 @@ data class ClientAlbum(
     /** What [p]'s copy is made from: the file chosen, or the one LightCraft saved for it; null: LightCraft has it to do. */
     fun sourceOf(p: ClientPhoto): String? = p.source ?: made[p.id]?.takeIf { it.at >= p.at }?.entry
 
+    /** Waiting for LightCraft to develop [p] with the look of a rolling album ([ClientPhoto.preset]). */
+    fun developing(p: ClientPhoto): Boolean = p.on && p.preset != null && !done(p) && problem(p) == null
+
     /** Waiting for LightCraft to save [p]'s edit as a file. */
     fun waiting(p: ClientPhoto): Boolean = p.source == null && (made[p.id]?.at ?: -1) < p.at
 
@@ -183,8 +186,15 @@ data class ClientRolling(
     val quality: Int? = null,
     /** Write "PREVIEW" across the copies. */
     val mark: Boolean = false,
+    /** The LightCraft preset photos are developed with; null: they go as the camera made them. */
+    val look: ClientLook? = null,
+    /** Photos sent with another look before then are made again with this one; null: only new ones get it. */
+    val redo: Long? = null,
     val at: Long = since,
 ) {
+    /** What a photo developed for it is known by: another look, strength or size gives another one; null: no look. */
+    val lookPrint: String? get() = look?.let { l -> hex(sha256(listOf(l.settings, l.amount, edge, quality, mark).joinToString("\n").encodeToByteArray())).take(16) }
+
     fun offAfter(last: Long): Long = maxOf(maxOf(since, last) + days * DAY, until ?: 0)
 
     internal fun toJson() = buildJsonObject {
@@ -199,6 +209,8 @@ data class ClientRolling(
         edge?.let { put("edge", it) }
         quality?.let { put("quality", it) }
         if (mark) put("mark", true)
+        look?.let { put("look", it.toJson()) }
+        redo?.let { put("redo", it) }
         put("at", at)
     }
 
@@ -210,8 +222,31 @@ data class ClientRolling(
             ClientRolling(
                 o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
                 (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
-                o.bool("mark") ?: false, o.long("at") ?: since,
+                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.long("at") ?: since,
             )
+        }
+    }
+}
+
+/**
+ * A LightCraft preset as it was when it was chosen: its [settings] (LightCraft's own JSON object, as
+ * text) are kept here, so changing or deleting the preset later changes nothing during a shoot.
+ */
+data class ClientLook(val name: String, val settings: String, /** Its strength in percent, 0 to 200. */ val amount: Int = 100) {
+    internal fun toJson() = buildJsonObject {
+        put("name", name)
+        put("settings", Json.parseToJsonElement(settings))
+        put("amount", amount)
+    }
+
+    override fun toString(): String = "ClientLook($name, $amount, ${settings.length})"
+
+    companion object {
+        /** The largest settings a record takes (a preset with painted masks can be much larger). */
+        const val MAX_SETTINGS = 100_000
+
+        internal fun from(o: JsonObject): ClientLook? = with(ClientAlbum) {
+            ClientLook(o.text("name") ?: return null, (o["settings"] as? JsonObject ?: return null).toString(), (o.long("amount") ?: 100).toInt().coerceIn(0, 200))
         }
     }
 }
@@ -337,6 +372,8 @@ data class ClientPhoto(
     val variant: String? = null,
     /** When it came into the album a rolling client album is filled from; null: a person added it (or took it out). */
     val rolled: Long? = null,
+    /** Developed by LightCraft with the rolling album's look first ([ClientRolling.lookPrint]), from [source]; null: [source] goes as it is. */
+    val preset: String? = null,
 ) {
     /** The library entry of the photo. */
     val photo: String get() = of ?: id
@@ -354,11 +391,12 @@ data class ClientPhoto(
         of?.let { put("of", it) }
         variant?.let { put("variant", it) }
         rolled?.let { put("rolled", it) }
+        preset?.let { put("preset", it) }
     }
 
     companion object {
         internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
-            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"))
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"), o.text("preset"))
         }
     }
 }

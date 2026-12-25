@@ -113,6 +113,13 @@
                 <action android:name="ai.storyteller.lightcraft.CLIENT_NUDGE" />
             </intent-filter>
         </receiver>
+        <!-- Shutterkeep asks for the presets, and for photos developed with one, for its rolling client albums.
+             Only an app with the library's key can ask anything or read an answer (LookTalk). -->
+        <provider
+            android:name=".shutterkeep.LookProvider"
+            android:authorities="${applicationId}.looks"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

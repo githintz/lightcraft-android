@@ -98,6 +98,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 | `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
 | `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
+| `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
@@ -171,6 +172,17 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Presets for Shutterkeep's rolling client albums (Claude, CI dev-66)
+- What and why: Shutterkeep dev-133 can have each new photo of an album developed with a preset before it goes to a client. It asks through the new
+  `LookProvider`: preset names, settings, how a small picture looks with them, a list of photos to develop, and each finished JPEG. Only an app with the library's
+  key is answered (`LookTalk`, shared library d6779f8). `LookWorker` develops in the background under `MergeWorker.runs`; the user's catalog isn't opened and no edit is
+  written. High Efficiency NEFs: only the front is downloaded and the preset goes on the camera's full-size JPEG. Unlinking clears what waits.
+- Engine side (`apps/lightcraft-android/src/lib.rs`): `open_looks` (a library with the user's presets and profiles only), `preset_settings`, `try_preset`, `export_look`.
+- Files: `shutterkeep/Looks.kt`, `LookDesk.kt` (new, + `LookDeskTest`, 3), `Shutterkeep.kt`, `CloudLibrary.kt`, `AndroidManifest.xml`, `src/lib.rs`, `src/tests.rs` (+2),
+  `LibraryPhotosTest.kt` (+1: the provider from end to end), `docs/shutterkeep.md`, `lightcraft-cloud/` (sync).
+- Tests run / results: `lctest.sh` (app unit tests, instrumented tests compiled) and the Rust tests pass; real Z 6 and Z 8 NEFs developed with "Warm Film" and looked at.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zzp.
+
 ### 2026-12-25 — Shared library: rolling client albums (Claude, no build)
 - What and why: copied from storage-distributor (36b1626, Shutterkeep dev-132): client album records have an optional part `rolling`, and
   `rolled` on photos. LightCraft keeps to its part (`made`) and doesn't use them. No level change.

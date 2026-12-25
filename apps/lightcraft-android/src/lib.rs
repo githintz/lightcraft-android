@@ -544,6 +544,32 @@ impl MobileSession {
     }
 
     /// Run a look variant's thumbnail job (presets, profiles) as background work.
+    /// Export photo `id` developed as `look` makes of its own settings, which stay as they are.
+    fn export_as(
+        &self,
+        id: u64,
+        options_json: &str,
+        look: impl FnOnce(&lightcraft_engine::develop::DevelopSettings) -> Result<lightcraft_engine::develop::DevelopSettings, MobileError>,
+    ) -> Result<ExportedFile, MobileError> {
+        let o = export_options(options_json)?;
+        let prepared = {
+            let mut s = self.lock();
+            let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+            let look = look(&d)?;
+            s.with_develop(PhotoId(id), look, |s| export::prepare_export(s, PhotoId(id), &o, 1))
+                .map_err(|e| MobileError::Command(e.to_string()))?
+                .map_err(MobileError::Render)?
+        };
+        let out = prepared.run().map_err(MobileError::Render)?;
+        Ok(ExportedFile {
+            mime_type: mime_type(&out.file_name).into(),
+            file_name: out.file_name,
+            bytes: out.bytes,
+            width: u32::try_from(out.width).unwrap_or(u32::MAX),
+            height: u32::try_from(out.height).unwrap_or(u32::MAX),
+        })
+    }
+
     fn run_variant(&self, id: u64, job: RenderJob) -> Result<RenderedImage, MobileError> {
         let r = memory::in_background(|| job.run());
         self.lock().accept(&r);
@@ -598,6 +624,27 @@ impl MobileSession {
         let mut s = Session::new().with_fs().with_system_clock();
         s.open_library(&dir, seed_demo).map_err(|e| MobileError::Library(e.to_string()))?;
         Ok(Arc::new(Self::wrap(s)))
+    }
+
+    /// An empty library in `dir` that has the presets of the library in folder `library`, and the
+    /// imported profiles they use: for developing photos beside the user's library, without opening
+    /// it. Without one there yet only LightCraft's own presets are in it.
+    #[uniffi::constructor]
+    pub fn open_looks(dir: String, library: String) -> Result<Arc<Self>, MobileError> {
+        let (to, from) = (std::path::Path::new(&dir), std::path::Path::new(&library));
+        let fail = |e: std::io::Error| MobileError::Library(e.to_string());
+        std::fs::create_dir_all(to).map_err(fail)?;
+        if from.join("presets.json").is_file() {
+            std::fs::copy(from.join("presets.json"), to.join("presets.json")).map_err(fail)?;
+        }
+        // of the preferences only the profiles: the user's import settings aren't for these photos
+        let prefs = std::fs::read(from.join("prefs.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        if let Some(prefs) = prefs {
+            let kept: serde_json::Map<String, Value> =
+                ["lutProfiles", "dcpProfiles"].into_iter().filter_map(|k| Some((k.to_string(), prefs.get(k)?.clone()))).collect();
+            std::fs::write(to.join("prefs.json"), Value::Object(kept).to_string()).map_err(fail)?;
+        }
+        Self::open(dir, false)
     }
 
     /// Run command `command` with JSON parameters (`""` = none) and return its JSON result: the
@@ -785,14 +832,26 @@ impl MobileSession {
         Ok(())
     }
 
+    /// The settings preset `preset` names, as JSON: all [`Self::export_look`] needs of it.
+    pub fn preset_settings(&self, preset: String) -> Result<String, MobileError> {
+        let s = self.lock();
+        let p = s.presets.iter().find(|p| p.id == preset).ok_or_else(|| MobileError::Command(format!("unknown preset `{preset}`")))?;
+        Ok(p.settings.to_string())
+    }
+
     /// Photo `id` with preset `preset` applied on top of its edits, as the desktop's preset browser
     /// previews it: long edge `edge` (16–512), cached by look. Blocks.
     pub fn render_preset_thumbnail(&self, id: u64, preset: String, edge: u32) -> Result<RenderedImage, MobileError> {
+        self.try_preset(id, preset, 100.0, edge)
+    }
+
+    /// [`Self::render_preset_thumbnail`] at `amount` percent (0–200; 100 = as made).
+    pub fn try_preset(&self, id: u64, preset: String, amount: f64, edge: u32) -> Result<RenderedImage, MobileError> {
         let job = {
             let mut s = self.lock();
             let pr = s.presets.iter().find(|p| p.id == preset).cloned().ok_or_else(|| MobileError::Command(format!("unknown preset `{preset}`")))?;
             let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
-            let look = pr.apply(&d, 1.0);
+            let look = pr.apply(&d, percent(amount));
             s.variant_job(PhotoId(id), &look, edge as usize).ok_or(MobileError::NoPhoto(id))?
         };
         self.run_variant(id, job)
@@ -1640,24 +1699,22 @@ impl MobileSession {
     /// [`Self::export`] of photo `id` developed as `settings_json` (a variant's whole develop
     /// settings) in place of its own, which stay as they are.
     pub fn export_settings(&self, id: u64, options_json: String, settings_json: String) -> Result<ExportedFile, MobileError> {
-        let o = export_options(&options_json)?;
-        let v: serde_json::Value = serde_json::from_str(&settings_json).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
-        let prepared = {
-            let mut s = self.lock();
-            let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
-            let look = d.merged(&v).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
-            s.with_develop(PhotoId(id), look, |s| export::prepare_export(s, PhotoId(id), &o, 1))
-                .map_err(|e| MobileError::Command(e.to_string()))?
-                .map_err(MobileError::Render)?
-        };
-        let out = prepared.run().map_err(MobileError::Render)?;
-        Ok(ExportedFile {
-            mime_type: mime_type(&out.file_name).into(),
-            file_name: out.file_name,
-            bytes: out.bytes,
-            width: u32::try_from(out.width).unwrap_or(u32::MAX),
-            height: u32::try_from(out.height).unwrap_or(u32::MAX),
-        })
+        let v: Value = serde_json::from_str(&settings_json).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+        self.export_as(id, &options_json, |d| d.merged(&v).map_err(|e| MobileError::Command(format!("settings: {e}"))))
+    }
+
+    /// [`Self::export`] of photo `id` with the look of a preset applied on top of its edits, which
+    /// stay as they are: `look_json` is the preset's settings ([`Self::preset_settings`]), `amount`
+    /// its strength in percent (0–200; 100 = as made).
+    pub fn export_look(&self, id: u64, options_json: String, look_json: String, amount: f64) -> Result<ExportedFile, MobileError> {
+        let settings: Value = serde_json::from_str(&look_json).map_err(|e| MobileError::Command(format!("look: {e}")))?;
+        if !settings.is_object() {
+            return Err(MobileError::Command("look: the settings are not a JSON object".into()));
+        }
+        // (`Preset::apply` keeps the photo as it is when the settings can't be read: say so instead)
+        lightcraft_engine::develop::DevelopSettings::default().merged(&settings).map_err(|e| MobileError::Command(format!("look: {e}")))?;
+        let look = lightcraft_engine::develop::Preset { id: String::new(), name: String::new(), group: String::new(), settings, favorite: false, builtin: false };
+        self.export_as(id, &options_json, |d| Ok(look.apply(d, percent(amount))))
     }
 
     /// The size photo `id` exports at with `options_json` (as [`Self::export`] reads it), its crop
@@ -1678,6 +1735,11 @@ impl MobileSession {
 }
 
 /// Export options from their JSON (`""` = full-size JPEG, quality 90).
+/// A preset's strength in percent as the engine counts it (1 = as made).
+fn percent(amount: f64) -> f64 {
+    if amount.is_finite() { amount.clamp(0.0, 200.0) / 100.0 } else { 1.0 }
+}
+
 fn export_options(options_json: &str) -> Result<export::ExportOptions, MobileError> {
     let options = if options_json.trim().is_empty() {
         json!({})

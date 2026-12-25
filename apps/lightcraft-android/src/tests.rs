@@ -896,3 +896,76 @@ fn listed_photos_have_their_own_settings_hash() {
         assert!(hashes.recent.len() <= SettingsHashes::KEPT);
     }
 }
+
+/// Photos are developed with a preset beside the user's library: its presets and nothing else of it.
+#[test]
+fn a_library_for_looks_has_the_presets_and_exports_with_one() {
+    let dir = temp_dir("looks");
+    let lib = dir.join("library").to_string_lossy().to_string();
+    let looks = dir.join("looks").to_string_lossy().to_string();
+    // before there is a library: LightCraft's own
+    let own = MobileSession::open_looks(dir.join("none").to_string_lossy().into(), lib.clone()).unwrap();
+    assert!(own.presets().iter().any(|p| p.builtin) && own.photos().is_empty());
+
+    let s = MobileSession::open(lib.clone(), true).unwrap();
+    let id = s.photos()[0].id;
+    s.open_photo(id).unwrap();
+    s.execute("preset.favorite".into(), json!({"id": "lc.warm-film", "favorite": true}).to_string()).unwrap();
+    s.execute("develop.set".into(), json!({"control": "light.exposure", "value": 1.5}).to_string()).unwrap();
+    let mine = s.execute("preset.create".into(), json!({"name": "Mine", "group": "Shoots"}).to_string()).unwrap();
+    let mine: Value = serde_json::from_str(&mine).unwrap();
+    let photo = s.export(id, r#"{"format":"jpeg","quality":90,"longEdge":400}"#.into()).unwrap();
+    let file = dir.join("photo.jpg");
+    std::fs::write(&file, photo.bytes).unwrap();
+    // (the user's library stays open meanwhile)
+    let l = MobileSession::open_looks(looks, lib).unwrap();
+    assert!(l.photos().is_empty());
+    let film = l.presets().into_iter().find(|p| p.id == "lc.warm-film").unwrap();
+    assert!(film.favorite && film.builtin);
+    let user = l.presets().into_iter().find(|p| p.name == "Mine").unwrap_or_else(|| panic!("{mine}"));
+    assert!(!user.builtin && user.group == "Shoots");
+    let settings = l.preset_settings(user.id).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&settings).unwrap()["light"]["exposure"], json!(1.5));
+    assert!(l.preset_settings("no such".into()).is_err());
+
+    let id = l.import(vec![file.to_string_lossy().into()], false, true).unwrap().imported[0];
+    let opts = || r#"{"format":"jpeg","quality":90,"longEdge":200}"#.to_string();
+    let plain = l.export(id, opts()).unwrap();
+    let full = l.export_look(id, opts(), settings.clone(), 100.0).unwrap();
+    let half = l.export_look(id, opts(), settings.clone(), 50.0).unwrap();
+    let none = l.export_look(id, opts(), settings, 0.0).unwrap();
+    assert_eq!(full.width.max(full.height), 200);
+    assert_ne!(full.bytes, plain.bytes);
+    assert_ne!(full.bytes, half.bytes);
+    assert_eq!(none.bytes, plain.bytes);
+    // the photo itself stays as it was
+    assert_eq!(l.export(id, opts()).unwrap().bytes, plain.bytes);
+    assert!(l.export_look(id, opts(), "[1]".into(), 100.0).is_err());
+    let (a, b) = (l.try_preset(id, film.id.clone(), 100.0, 128).unwrap(), l.try_preset(id, film.id, 20.0, 128).unwrap());
+    assert!(a.rgba != b.rgba && a.width.max(a.height) <= 128);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real NEFs with a look, by hand: `LOOK_NEFS=dir OUT=dir cargo test --release -p lightcraft-android real_nefs -- --nocapture`.
+#[test]
+fn real_nefs_are_developed_with_a_look() {
+    let (Some(nefs), Some(out)) = (std::env::var_os("LOOK_NEFS"), std::env::var_os("OUT")) else { return };
+    let dir = temp_dir("look-nefs");
+    for f in std::fs::read_dir(nefs).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "NEF")) {
+        let t = std::time::Instant::now();
+        let work = dir.join(f.file_stem().unwrap());
+        let l = MobileSession::open_looks(work.to_string_lossy().into(), "/nowhere".into()).unwrap();
+        let r = l.import(vec![f.to_string_lossy().into()], false, true).unwrap();
+        let Some(&id) = r.imported.first() else { println!("{f:?}: {:?}", r.failed); continue };
+        let look = l.preset_settings("lc.warm-film".into()).unwrap();
+        match l.export_look(id, std::env::var("OPT").unwrap_or_else(|_| r#"{"format":"jpeg","quality":92,"longEdge":2048}"#.into()), look, 100.0) {
+            Ok(e) => {
+                println!("{f:?}: {}x{} {} bytes, {:?}", e.width, e.height, e.bytes.len(), t.elapsed());
+                std::fs::write(std::path::Path::new(&out).join(f.file_stem().unwrap()).with_extension("jpg"), e.bytes).unwrap();
+            }
+            Err(e) => println!("{f:?}: {e}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -20,6 +20,11 @@ import com.githin.nikontransfer.cloud.Key
 import com.githin.nikontransfer.cloud.LinkCode
 import com.githin.nikontransfer.cloud.Links
 import com.githin.nikontransfer.cloud.Listed
+import com.githin.nikontransfer.cloud.LookAnswer
+import com.githin.nikontransfer.cloud.LookJob
+import com.githin.nikontransfer.cloud.LookQuestion
+import com.githin.nikontransfer.cloud.LookRecipe
+import com.githin.nikontransfer.cloud.LookTalk
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.Provider
 import com.githin.nikontransfer.cloud.StorageManagerApi
@@ -382,5 +387,65 @@ class LibraryPhotosTest {
         assertNotNull(album.problem(album.wanted[1]))
         engine.command { deletePermanently(CloudLibrary.records(context).all().values.map { it.photo.toULong() }) }
         Unit
+    }
+
+    /**
+     * Shutterkeep asks for the presets, how a picture looks with one, and a library photo developed
+     * with it, through the provider any app can call: only one with the library's key is answered.
+     */
+    @Test
+    fun shutterkeepGetsPresetsAndPhotosDevelopedWithOne() = runBlocking {
+        val (manager, code) = library()
+        val shot = jpeg(900, 600, Color.rgb(120, 120, 120))
+        val sent = manager.upload(PhotoFile("DSC_0009.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 9)), UploadOptions())
+        manager.save()
+        val uri = android.net.Uri.parse("content://" + context.packageName + LookTalk.AUTHORITY)
+        fun call(key: Key, q: LookQuestion): Pair<LookAnswer?, android.os.Bundle> {
+            val question = LookTalk.ask(key, q)
+            val b = context.contentResolver.call(uri, LookTalk.METHOD, null, android.os.Bundle().apply { putByteArray(LookTalk.QUESTION, question) })!!
+            return b.getByteArray(LookTalk.ANSWER)?.let { LookTalk.read(key, question, it) } to b
+        }
+        val key = manager.fleet.dataKey
+        assertEquals(LookTalk.NOT_LINKED, call(key, LookQuestion.Names).second.getString(LookTalk.REFUSED))
+        Shutterkeep.link(context, code.encode()).getOrThrow()
+        val stranger = call(Key(Random.nextBytes(32)), LookQuestion.Names)
+        assertNull(stranger.first)
+        assertEquals(LookTalk.OTHER_LIBRARY, stranger.second.getString(LookTalk.REFUSED))
+
+        val names = call(key, LookQuestion.Names).first as LookAnswer.Names
+        assertTrue("LightCraft's own presets", names.looks.count { it.own } > 10)
+        val id = "lc.warm-film"
+        val look = (call(key, LookQuestion.Settings(id)).first as LookAnswer.Settings).look
+        assertEquals("Warm Film", look.name)
+        val tried = call(key, LookQuestion.Try(shot, listOf(id, "no such"), 200)).first as LookAnswer.Tried
+        assertEquals(setOf(id), tried.pictures.keys)
+        assertEquals(200, android.graphics.BitmapFactory.decodeByteArray(tried.pictures.getValue(id), 0, tried.pictures.getValue(id).size).width)
+
+        val job = LookJob(sent.entryId, 7, "print", sent.entryId)
+        val gone = LookJob("gone", 7, "print", "drive.gone")
+        assertEquals(LookAnswer.Fine, call(key, LookQuestion.Develop(listOf(gone, job), mapOf("print" to LookRecipe(look, 300, 85)), mobile = true)).first)
+        var done: Pair<LookAnswer?, android.os.Bundle>
+        withTimeout(120_000) {
+            while (true) {
+                done = call(key, LookQuestion.Get(job.photo, job.at, job.print))
+                if ((done.first as LookAnswer.Developed).state != LookAnswer.Developed.WORKING) break
+                delay(500)
+            }
+        }
+        assertEquals(done.first.toString(), LookAnswer.Developed.READY, (done.first as LookAnswer.Developed).state)
+        @Suppress("DEPRECATION")
+        val file = done.second.getParcelable<android.os.ParcelFileDescriptor>(LookTalk.FILE)!!
+        val bytes = android.os.ParcelFileDescriptor.AutoCloseInputStream(file).use { it.readBytes() }
+        assertEquals((done.first as LookAnswer.Developed).size, bytes.size.toLong())
+        val made = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        assertEquals(300 to 200, made.width to made.height)
+        assertTrue("it looks like the preset, warmer than the grey it was", made.getPixel(150, 100).let { Color.red(it) > Color.blue(it) + 3 })
+        assertEquals(LookAnswer.Developed.FAILED, (call(key, LookQuestion.Get("gone", 7, "print")).first as LookAnswer.Developed).state)
+
+        // off the list, and unlinked: nothing of it stays
+        assertEquals(LookAnswer.Fine, call(key, LookQuestion.Develop(emptyList(), emptyMap())).first)
+        assertEquals(LookAnswer.Developed.UNKNOWN, (call(key, LookQuestion.Get(job.photo, job.at, job.print)).first as LookAnswer.Developed).state)
+        Shutterkeep.unlink(context)
+        assertEquals(LookTalk.NOT_LINKED, call(key, LookQuestion.Names).second.getString(LookTalk.REFUSED))
     }
 }
