@@ -287,7 +287,7 @@ fn load_bytes_now(
 /// look stays the file's fit. Any other raw is edited relative to its as-shot look (6500 K / 0 means as shot).
 pub(crate) struct WbScaleOf {
     pub(super) own_matrix: bool,
-    pub(super) relative: bool,
+    pub(crate) relative: bool,
     /// Kelvin through the camera's measured matrices or presets: edited on the relative scale before those were used.
     pub(super) legacy_relative: bool,
     /// The as-shot white through the measured matrices or the presets, when that is where the scale comes from.
@@ -303,6 +303,9 @@ pub(crate) enum DngWhite {
     Matrices(Box<lightcraft_raw::ColorData>),
     /// The white the source's scale shows at As Shot.
     At(lightcraft_color::Xy),
+    /// The white the camera states, for a source on the relative scale: another temperature changes the DNG about as
+    /// much as it changes the source.
+    Stated(lightcraft_color::Xy),
 }
 
 impl WbScaleOf {

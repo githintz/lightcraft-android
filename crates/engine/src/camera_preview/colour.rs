@@ -2,6 +2,7 @@ use super::look_fit::{fit_dng_tone, fit_preview, look_proxies};
 use super::mono::{fit_dark_tone, monochrome_look};
 use super::proxy::LensGeometry;
 use super::{CameraLook, CameraTone, CameraTransform, ColorData, D50, D65, Mat3, ProfileLook, REC2020, RawFormat, RawImage, ToneCurve, Xy, bradford};
+use lightcraft_color::camera_matrix_of;
 
 /// Long edge of the sensor/JPEG proxy a single photo's look is fitted on (the acceptance gates
 /// below were set at this size).
@@ -134,7 +135,15 @@ pub(crate) fn starting_colour_tags(raw: &mut RawImage, bytes: &[u8]) -> Option<C
     }
     // the white the source shows, decided before `starting_colour` may fill in measured matrices
     let scale = crate::files::WbScaleOf::new(raw.format, &raw.color, raw.wb_multipliers, &raw.metadata);
-    let white = scale.dng_white(&raw.color, lightcraft_raw::color::as_shot_white_xy(raw));
+    let mut white = scale.dng_white(&raw.color, lightcraft_raw::color::as_shot_white_xy(raw));
+    // A raw on the relative scale shows 6500 K / 0 as shot, whatever the light was. A DNG is edited in Kelvin, so it
+    // declares the temperature the camera states, as the raw's own Kelvin edits are read (`SourceInfo::camera_white`):
+    // with 6500 K a preset's 4850 K turned every merge of Z 6 and Z 8 photos blue.
+    if scale.relative
+        && let Some((t, tint)) = crate::files::camera_white(bytes)
+    {
+        white = crate::files::DngWhite::Stated(lightcraft_color::cct::temp_tint_to_xy(t, tint));
+    }
     // (a merge frame arrives without its lens warp: `lightcraft_merge` removes it before calling)
     let (_, t, look) = starting_colour(raw, bytes, None, None);
     dng_colour(&raw.color, &white, &t, look.as_ref())
@@ -164,7 +173,10 @@ pub(crate) fn with_starting_colour(raw: &mut RawImage, bytes: &[u8]) {
 /// CC0 CR2s (EOS 550D, 40D) an HDR merge of three copies renders within mean CIE76 ΔE 1.07 and 0.47 of the photo
 /// (1.47 and 0.66 without the table; 26 and 23 with no colour tags at all).
 /// The colour matrices declare `declared`, the white balance the source shows ([`crate::files::WbScaleOf::dng_white`]),
-/// so the DNG opens at the source's As Shot temperature and tint and a white-balance edit starts from it. Matrices
+/// so the DNG opens at the source's As Shot temperature and tint and a white-balance edit starts from it. For a source
+/// on the relative scale they come from `forward` itself ([`camera_matrix_of`]), so that another temperature changes the
+/// DNG as it changes the source; the generic camera model overdid it (from 3040 K to 4850 K a Z 6 merge turned orange).
+/// Unscaled matrices
 /// derived from `forward` put the declared white wherever the look and the generic camera model took it: ARW merges
 /// opened at about 7000 K / +115 where the ARWs show 4800 K / +8, and any white-balance edit turned them green.
 /// `forward` is used only with the as-shot neutral, so the render at As Shot doesn't depend on them.
@@ -186,6 +198,7 @@ pub(crate) fn dng_colour(tags: &ColorData, declared: &crate::files::DngWhite, t:
         crate::files::DngWhite::Matrices(c) if lightcraft_raw::color::has_matrix(c) => (c.illuminant, c.color_matrix),
         crate::files::DngWhite::Matrices(_) => ([21, 0], [Some(declaring(t.white_xy, neutral)?), None]),
         crate::files::DngWhite::At(xy) => ([21, 0], [Some(declaring(*xy, neutral)?), None]),
+        crate::files::DngWhite::Stated(xy) => ([21, 0], [Some(camera_matrix_of(&forward, *xy, neutral)?), None]),
     };
     if !color_matrix.iter().flatten().all(|m| m.0.iter().flatten().all(|v| v.is_finite())) {
         return None;
@@ -213,12 +226,7 @@ pub(crate) fn dng_colour(tags: &ColorData, declared: &crate::files::DngWhite, t:
 /// An XYZ → camera colour matrix under which camera `neutral` is white `xy`: the generic camera model, scaled per
 /// channel. `None` when the model gives no positive neutral there.
 fn declaring(xy: Xy, neutral: [f64; 3]) -> Option<Mat3> {
-    let g = lightcraft_raw::color::xyz_to_camera(&ColorData::default(), xy);
-    let n = g.apply(xy.to_xyz());
-    if !n.iter().all(|v| v.is_finite() && *v > 1e-9) {
-        return None;
-    }
-    Some(Mat3::diag(neutral[0] / n[0], neutral[1] / n[1], neutral[2] / n[2]).mul(&g))
+    lightcraft_raw::color::xyz_to_camera(&ColorData::default(), xy).with_neutral(xy, neutral)
 }
 
 /// A camera tone curve as a DNG `ProfileToneCurve` (linear in, linear out, 1 = white): sampled densely over the

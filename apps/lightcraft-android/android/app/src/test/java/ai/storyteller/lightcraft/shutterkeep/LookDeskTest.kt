@@ -2,6 +2,7 @@ package ai.storyteller.lightcraft.shutterkeep
 
 import com.githin.nikontransfer.cloud.ClientLook
 import com.githin.nikontransfer.cloud.LookAnswer.Developed
+import com.githin.nikontransfer.cloud.LookFile
 import com.githin.nikontransfer.cloud.LookJob
 import com.githin.nikontransfer.cloud.LookName
 import com.githin.nikontransfer.cloud.LookQuestion
@@ -67,5 +68,26 @@ class LookDeskTest {
     fun `the size and quality go into the export`() {
         assertEquals("""{"format":"jpeg","quality":85,"longEdge":2048}""", Looks.options(look))
         assertEquals("""{"format":"jpeg","quality":92}""", Looks.options(LookRecipe(look.look, null, 92)))
+        // a merged photo: on top of the Auto settings, as the kind of file asked for
+        assertEquals("""{"format":"jpeg","hdr":true,"auto":true,"removeLocation":true,"quality":90}""", Looks.options(LookRecipe(look.look, null, 90, LookFile.HDR, auto = true, location = false)))
+        assertEquals("""{"format":"tiff","tiffCompression":"zip","auto":true,"quality":92,"longEdge":4000}""", Looks.options(LookRecipe(look.look, 4000, 92, LookFile.TIFF, auto = true)))
+    }
+
+    @Test
+    fun `a photo LightCraft is closed over again and again is counted, one that fails otherwise isn't`() {
+        val desk = LookDesk(temp.root.resolve("tries"))
+        desk.take(LookQuestion.Develop(listOf(job("a"), job("b")), mapOf("x" to look)))
+        assertEquals(0, desk.begin(job("a")))
+        desk.ended(job("a"), 0)
+        assertEquals(0, desk.begin(job("a")))
+        // closed: nothing ended it
+        assertEquals(1, desk.begin(job("a")))
+        assertEquals(2, desk.begin(job("a")))
+        assertEquals(0, desk.begin(job("b")))
+        desk.failed(job("a"), "too large")
+        assertEquals("b", desk.next().single().first.photo)
+        // asked for in another size it begins anew
+        desk.take(LookQuestion.Develop(listOf(job("a", print = "y")), mapOf("y" to look)))
+        assertEquals(0, desk.begin(job("a", print = "y")))
     }
 }

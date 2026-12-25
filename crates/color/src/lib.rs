@@ -18,6 +18,14 @@ pub mod transfer;
 
 use serde::{Deserialize, Serialize};
 
+/// The XYZ → camera matrix of a camera whose white-balanced RGB `forward` turns into XYZ (D50), for photos balanced
+/// for `shot`, where grey reads as `neutral`: under another light it sees grey as that light's colour, adapted from
+/// `shot`. A white balance set through it moves a photo as much as adapting the finished picture would, whatever mix
+/// of the channels `forward` is; the matrix of another camera can overdo it several times.
+pub fn camera_matrix_of(forward: &Mat3, shot: Xy, neutral: [f64; 3]) -> Option<Mat3> {
+    forward.inverse()?.mul(&bradford(shot, D50)).with_neutral(shot, neutral)
+}
+
 /// Row-major 3×3 matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mat3(pub [[f64; 3]; 3]);
@@ -48,6 +56,12 @@ impl Mat3 {
     pub fn apply_f32(&self, v: [f32; 3]) -> [f32; 3] {
         let r = self.apply([v[0] as f64, v[1] as f64, v[2] as f64]);
         [r[0] as f32, r[1] as f32, r[2] as f32]
+    }
+    /// This XYZ → camera matrix with each channel scaled so that light of the colour `white` reads as `neutral`.
+    /// `None` when a channel doesn't answer to it.
+    pub fn with_neutral(&self, white: Xy, neutral: [f64; 3]) -> Option<Mat3> {
+        let n = self.apply(white.to_xyz());
+        n.iter().all(|v| v.is_finite() && *v > 1e-9).then(|| Mat3::diag(neutral[0] / n[0], neutral[1] / n[1], neutral[2] / n[2]).mul(self))
     }
     pub fn determinant(&self) -> f64 {
         let m = &self.0;

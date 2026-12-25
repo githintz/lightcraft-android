@@ -1752,7 +1752,10 @@ impl MobileSession {
 
     /// [`Self::export`] of photo `id` with the look of a preset applied on top of its edits, which
     /// stay as they are: `look_json` is the preset's settings ([`Self::preset_settings`]), `amount`
-    /// its strength in percent (0–200; 100 = as made).
+    /// its strength in percent (0–200; 100 = as made). Two more options than [`Self::export`] has: with
+    /// `"auto": true` the preset goes on top of Auto Settings (a merged HDR photo is made to start from
+    /// them), and with `"hdr": true` the photo is edited in HDR, whatever the preset says: the bright parts
+    /// above white are kept in the file (a JPEG's own picture stays the one every screen can show).
     pub fn export_look(&self, id: u64, options_json: String, look_json: String, amount: f64) -> Result<ExportedFile, MobileError> {
         let settings: Value = serde_json::from_str(&look_json).map_err(|e| MobileError::Command(format!("look: {e}")))?;
         if !settings.is_object() {
@@ -1762,7 +1765,18 @@ impl MobileSession {
         lightcraft_engine::develop::DevelopSettings::default().merged(&settings).map_err(|e| MobileError::Command(format!("look: {e}")))?;
         let settings = self.lock().with_ai_selections(PhotoId(id), &settings).into_owned();
         let look = lightcraft_engine::develop::Preset { id: String::new(), name: String::new(), group: String::new(), settings, favorite: false, builtin: false };
-        self.export_as(id, &options_json, |d| Ok(look.apply(d, percent(amount))))
+        let asked: Value = serde_json::from_str(&options_json).unwrap_or_default();
+        let start = match asked["auto"].as_bool() {
+            Some(true) => Some(self.lock().auto_settings(PhotoId(id)).map_err(MobileError::Render)?.1),
+            _ => None,
+        };
+        self.export_as(id, &options_json, |d| {
+            let mut d = look.apply(start.as_ref().unwrap_or(d), percent(amount));
+            if asked["hdr"] == json!(true) {
+                d.hdr.enabled = true;
+            }
+            Ok(d)
+        })
     }
 
     /// The size photo `id` exports at with `options_json` (as [`Self::export`] reads it), its crop

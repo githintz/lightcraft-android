@@ -1364,6 +1364,12 @@ object CloudLibrary {
         }.onFailure { Log.i(TAG, "the merged file isn't kept here: $it") }
     }
 
+    /** The file of [entry] as [keepMade] left it here, while nobody has opened it. */
+    fun madeHere(context: Context, entry: String, name: String): File? =
+        staged(originalFile(Engine.libraryFolder(context.applicationContext), entry, name)).takeIf { f ->
+            f.isFile && runCatching { File(context.applicationContext.filesDir, "merged-here").readLines() }.getOrDefault(emptyList()).contains(f.path)
+        }
+
     private const val MADE_KEPT = 6
     private const val MADE_FREE = 4_000_000_000L
 

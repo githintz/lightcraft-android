@@ -40,6 +40,13 @@ object LibrarySettings {
         flow?.value = v
     }
 
+    /** Shutterkeep uses mobile data for its rolling client albums, so what they wait for (brackets to merge) may use it too, whatever [Values.mobileData] says. */
+    fun rollingMobile(context: Context): Boolean = prefs(context).getBoolean("rollingMobile", false)
+
+    fun setRollingMobile(context: Context, on: Boolean) {
+        if (on != rollingMobile(context)) prefs(context).edit().putBoolean("rollingMobile", on).apply()
+    }
+
     /** Whether the network now may be used for the library's pictures in bulk ([Values.mobileData] or not metered). */
     fun bulkAllowed(context: Context): Boolean =
         get(context).mobileData || !runCatching { context.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered }.getOrDefault(false)

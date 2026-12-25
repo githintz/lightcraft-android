@@ -175,4 +175,65 @@ class MergeSetsTest {
         // only a merge going on carries a time
         assertEquals(0, MergeRecord.decode(MergeRecord("s1", "dev-a", "Phone", set = set.copy(work = MergeWork.DONE)).encode())!!.set!!.workUntil)
     }
+
+    // ---- brackets merged without asking (rolling client albums)
+
+    private fun at(second: Int, ev: Double, name: String = "DSC_%04d.NEF".format(second), flag: Boolean? = null, bias: Double? = null, camera: String? = "Z 8") =
+        MergeShot(name, name, t0 + second * 1000L, Math.pow(2.0, ev) / 100, 8.0, 100, 24.0, "Z 24-70", camera, flag, bias)
+
+    private fun groups(vararg s: MergeShot) = MergeFinder.groups(s.toList()).map { g -> g.shots.map { it.id.takeLast(8).take(4) }.joinToString(" ") + (if (g.sure) "!" else "") + (if (g.closed) "" else " …") }
+
+    @Test
+    fun `brackets one after the other are told apart, and so is a burst`() {
+        val three = listOf(0.0, -2.0, 2.0)
+        assertEquals(listOf("0010 0011 0012!", "0013 0014 0015! …"), groups(*(0..5).map { at(10 + it, three[it % 3], bias = three[it % 3]) }.toTypedArray()))
+        assertEquals(listOf("0010", "0011", "0012 …"), groups(at(10, 0.0), at(11, 0.0), at(12, 0.0)))
+        // a pause ends a bracket too
+        assertEquals(listOf("0010 0011!", "0020 …"), groups(at(10, 0.0, bias = 0.0), at(11, -1.0, bias = -1.0), at(20, 1.0, bias = 1.0)))
+        // another camera at the same moment takes no part in it
+        assertEquals(
+            listOf("0010 0011 0012! …", "0110 0111 …").toSet(),
+            groups(at(10, 0.0, bias = 0.0), at(10, 0.0, "DSC_0110.NEF", camera = "Z 6"), at(11, -2.0, bias = -2.0), at(11, 0.7, "DSC_0111.NEF", camera = "Z 6"), at(12, 2.0, bias = 2.0)).toSet(),
+        )
+    }
+
+    @Test
+    fun `light that changes during a burst is no bracket`() {
+        // exposure compensation as it was all along: the camera only followed the light
+        assertEquals(listOf("0010 0011 0012 …"), groups(at(10, 0.0, bias = 0.3), at(11, 1.0, bias = 0.3), at(12, 2.0, bias = 0.3)))
+        assertEquals(listOf("0010 0011 …"), groups(at(10, 0.0, bias = 0.0, flag = false), at(11, 0.7, bias = 0.0, flag = false)))
+        // the camera said that it was bracketing, or the steps are a bracket's
+        assertEquals(listOf("0010 0011! …"), groups(at(10, 0.0, flag = true), at(11, 0.7, flag = true)))
+        assertEquals(listOf("0010 0011 0012! …"), groups(at(10, 0.0), at(11, -1.0), at(12, 1.0)))
+        // no steps at all
+        assertEquals(listOf("0010 0011 0012 …"), groups(at(10, 0.0, bias = 0.0), at(11, -3.0, bias = -1.0), at(12, 0.6, bias = 0.3)))
+        assertTrue(MergeFinder.groups(listOf(at(10, 0.0, flag = true))).single().bracketed)
+    }
+
+    @Test
+    fun `the middle shot is the one between the darker and the brighter ones`() {
+        assertEquals("a", MergeFinder.middle(listOf(at(1, 0.0, "a"), at(2, -2.0, "b"), at(3, 2.0, "c")))?.id)
+        assertEquals("b", MergeFinder.middle(listOf(at(1, 0.0, "a"), at(2, -2.0, "b")))?.id)
+        assertNull(MergeFinder.middle(emptyList()))
+    }
+
+    @Test
+    fun `a set a rolling album decided is left to the server for ten minutes, and the user's answer stays above it`() {
+        val auto = MergeSet(MergeKind.HDR, "alb", listOf("a", "b"), decision = MergeDecision.MERGE, decisionAt = t0, auto = AutoMerge(AutoMerge.HIGH, server = true))
+        val start = ServerStart("my-photos-1", "us-central1", "worker", "starter@my-photos-1.iam.gserviceaccount.com", byteArrayOf(1))
+        fun state(set: MergeSet, server: MergeServer) = MergeState.of(listOf(MergeRecord("k", "phone", "", set = set), MergeRecord(MergeServer.KEY, "srv", "", server = server)).map { MergeRecord.decode(it.encode())!! })
+        val s = state(auto, MergeServer(start, setAt = 1, awake = 0, sets = true))
+        val set = s.sets.getValue("k")
+        assertEquals(auto.auto, set.auto)
+        assertEquals("high", set.deghost)
+        assertEquals(MergeStep.MERGE, set.nextStep(null, charging = true))
+        assertEquals(t0 + SERVER_DEVELOP_WAIT_MS, s.serverHas(set))
+        // made on a phone, or by a server that doesn't know these yet: at once
+        assertEquals(0, s.serverHas(set.copy(auto = AutoMerge())))
+        assertEquals(0, state(auto, MergeServer(start, setAt = 1, awake = 0)).let { it.serverHas(it.sets.getValue("k")) })
+        // Undo merge, at the same moment even
+        val undone = MergeState.of(listOf(MergeRecord("k", "phone", "", set = auto), MergeRecord("k", "aa", "", set = auto.copy(auto = null, decision = MergeDecision.SKIP))))
+        assertEquals(MergeDecision.SKIP to null, undone.sets.getValue("k").let { it.decision to it.auto })
+        assertEquals("low", undone.sets.getValue("k").deghost)
+    }
 }

@@ -83,8 +83,33 @@ data class LookName(val id: String, val name: String, val group: String, val fav
 /** A photo to develop: [photo] and [at] of its [ClientPhoto], from library file [entry], or from [other] (the JPEG of its pair) when LightCraft can't read that. */
 data class LookJob(val photo: String, val at: Long, val print: String, val entry: String, val other: String? = null)
 
-/** How the photos known by a [ClientRolling.lookPrint] are developed. */
-data class LookRecipe(val look: ClientLook, val edge: Int?, val quality: Int)
+/** What a developed photo is stored as. */
+enum class LookFile(val tag: String, val extension: String, val mime: String) {
+    JPEG("jpeg", "jpg", "image/jpeg"),
+    /** A JPEG with a gain map: brighter highlights on screens that can show them, an ordinary picture elsewhere. */
+    HDR("hdr", "jpg", "image/jpeg"),
+    /** 16 bits a colour. */
+    TIFF("tiff", "tif", "image/tiff");
+
+    companion object {
+        fun of(tag: String?): LookFile? = entries.firstOrNull { it.tag == tag }
+    }
+}
+
+/** How the photos known by a [ClientRolling.lookPrint] (or [ClientRolling.hdrPrint]) are developed. */
+data class LookRecipe(
+    val look: ClientLook,
+    val edge: Int?,
+    val quality: Int,
+    val file: LookFile = LookFile.JPEG,
+    /** On top of LightCraft's Auto settings, as a merged photo opens. */
+    val auto: Boolean = false,
+    /** It may say where the photo was taken; false: that is left out. (A plain [LookFile.JPEG] is cleaned by whoever asked.) */
+    val location: Boolean = true,
+) {
+    /** As every LightCraft that takes photos to develop understands it. */
+    internal val simple: Boolean get() = file == LookFile.JPEG && !auto && location
+}
 
 sealed interface LookQuestion {
     /** The presets there are. */
@@ -118,8 +143,19 @@ sealed interface LookQuestion {
                 put("jobs", buildJsonArray {
                     for (j in q.jobs) add(buildJsonObject { put("photo", j.photo); put("at", j.at); put("print", j.print); put("entry", j.entry); j.other?.let { put("other", it) } })
                 })
-                put("recipes", buildJsonArray {
-                    for ((print, r) in q.recipes) add(buildJsonObject { put("print", print); put("look", r.look.toJson()); r.edge?.let { put("edge", it) }; put("quality", r.quality) })
+                // (the others apart: an older LightCraft would make something else of them, and so leaves them alone)
+                for ((name, simple) in listOf("recipes" to true, "recipesMerged" to false)) put(name, buildJsonArray {
+                    for ((print, r) in q.recipes) if (r.simple == simple) add(buildJsonObject {
+                        put("print", print)
+                        put("look", r.look.toJson())
+                        r.edge?.let { put("edge", it) }
+                        put("quality", r.quality)
+                        if (!simple) {
+                            put("file", r.file.tag)
+                            put("auto", r.auto)
+                            put("location", r.location)
+                        }
+                    })
                 })
                 if (q.mobile) put("mobile", true)
             }
@@ -135,9 +171,11 @@ sealed interface LookQuestion {
                 "try" -> Try(o.bytes("picture") ?: return null, (o["ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }, (o.int("edge") ?: 256).coerceIn(16, 512), (o.int("amount") ?: 100).coerceIn(0, 200))
                 "develop" -> Develop(
                     o.list("jobs").mapNotNull { j -> LookJob(j.text("photo") ?: return@mapNotNull null, j.long("at") ?: 0, j.text("print") ?: return@mapNotNull null, j.text("entry") ?: return@mapNotNull null, j.text("other")) },
-                    o.list("recipes").mapNotNull { r ->
+                    (o.list("recipes") + o.list("recipesMerged")).mapNotNull { r ->
                         val look = (r["look"] as? JsonObject)?.let(ClientLook::from) ?: return@mapNotNull null
-                        (r.text("print") ?: return@mapNotNull null) to LookRecipe(look, r.int("edge")?.takeIf { it > 0 }, (r.int("quality") ?: 92).coerceIn(1, 100))
+                        val file = r.text("file").let { t -> if (t == null) LookFile.JPEG else LookFile.of(t) ?: return@mapNotNull null }
+                        (r.text("print") ?: return@mapNotNull null) to
+                            LookRecipe(look, r.int("edge")?.takeIf { it > 0 }, (r.int("quality") ?: 92).coerceIn(1, 100), file, r.bool("auto"), (r["location"] as? JsonPrimitive)?.booleanOrNull ?: true)
                     }.toMap(),
                     o.bool("mobile"),
                 )
@@ -149,13 +187,13 @@ sealed interface LookQuestion {
 }
 
 sealed interface LookAnswer {
-    /** [more]: the user has so many presets besides (only the first are listed). */
-    data class Names(val looks: List<LookName>, val more: Int = 0) : LookAnswer
+    /** [more]: the user has so many presets besides (only the first are listed). [can]: what this LightCraft knows besides developing with a preset ([MERGED]). */
+    data class Names(val looks: List<LookName>, val more: Int = 0, val can: Set<String> = emptySet()) : LookAnswer
     data class Settings(val look: ClientLook) : LookAnswer
     class Tried(val pictures: Map<String, ByteArray>) : LookAnswer
 
-    /** Taken on. */
-    data object Fine : LookAnswer
+    /** Taken on. [can]: as in [Names]. */
+    data class Fine(val can: Set<String> = emptySet()) : LookAnswer
 
     /** Whether the photo is there. [sha]: of the JPEG handed over beside the answer (hex SHA-256), [size] its length. */
     data class Developed(val state: String, val size: Long = 0, val sha: String? = null, val error: String? = null) : LookAnswer {
@@ -179,22 +217,27 @@ sealed interface LookAnswer {
                     for (l in a.looks) add(buildJsonObject { put("id", l.id); put("name", l.name); put("group", l.group); if (l.favorite) put("favorite", true); if (l.own) put("own", true) })
                 })
                 if (a.more > 0) put("more", a.more)
+                if (a.can.isNotEmpty()) put("can", buildJsonArray { a.can.forEach { add(JsonPrimitive(it)) } })
             }
             is Settings -> { put("is", "settings"); put("look", a.look.toJson()) }
             is Tried -> { put("is", "tried"); put("pictures", buildJsonArray { for ((id, b) in a.pictures) add(buildJsonObject { put("id", id); put("jpeg", LookTalk.base64(b)) }) }) }
-            Fine -> put("is", "fine")
+            is Fine -> { put("is", "fine"); if (a.can.isNotEmpty()) put("can", buildJsonArray { a.can.forEach { add(JsonPrimitive(it)) } }) }
             is Developed -> { put("is", "developed"); put("state", a.state); if (a.size > 0) put("size", a.size); a.sha?.let { put("sha", it) }; a.error?.let { put("error", it) } }
             is Sorry -> { put("is", "sorry"); put("why", a.why) }
         }
     }
 
     companion object {
+        /** Merges the brackets of rolling albums ([AutoMerge]), and develops merged photos as their recipes say. */
+        const val MERGED = "merged"
+
         fun from(o: JsonObject): LookAnswer? = with(LookTalk) {
+            fun can() = (o["can"] as? JsonArray).orEmpty().mapNotNullTo(HashSet()) { (it as? JsonPrimitive)?.content }
             when (o.text("is")) {
-                "names" -> Names(o.list("looks").mapNotNull { l -> LookName(l.text("id") ?: return@mapNotNull null, l.text("name") ?: return@mapNotNull null, l.text("group").orEmpty(), l.bool("favorite"), l.bool("own")) }, o.int("more") ?: 0)
+                "names" -> Names(o.list("looks").mapNotNull { l -> LookName(l.text("id") ?: return@mapNotNull null, l.text("name") ?: return@mapNotNull null, l.text("group").orEmpty(), l.bool("favorite"), l.bool("own")) }, o.int("more") ?: 0, can())
                 "settings" -> Settings((o["look"] as? JsonObject)?.let(ClientLook::from) ?: return null)
                 "tried" -> Tried(o.list("pictures").mapNotNull { p -> (p.text("id") ?: return@mapNotNull null) to (p.bytes("jpeg") ?: return@mapNotNull null) }.toMap())
-                "fine" -> Fine
+                "fine" -> Fine(can())
                 "developed" -> Developed(o.text("state") ?: return null, o.long("size") ?: 0, o.text("sha"), o.text("error"))
                 "sorry" -> Sorry(o.text("why") ?: "It didn't work")
                 else -> null

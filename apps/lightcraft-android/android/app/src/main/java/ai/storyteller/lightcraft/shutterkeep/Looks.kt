@@ -3,6 +3,7 @@ package ai.storyteller.lightcraft.shutterkeep
 import ai.storyteller.lightcraft.ai.AiFeature
 import ai.storyteller.lightcraft.ai.AiModels
 import ai.storyteller.lightcraft.ai.AiSelect
+import com.githin.nikontransfer.cloud.LookFile
 import java.io.IOException
 import ai.storyteller.lightcraft.core.MobileSession
 import ai.storyteller.lightcraft.engine.AppLog
@@ -65,6 +66,8 @@ object Looks {
     private const val MAX_PICTURE = 2_000_000
     private const val MAX_TRIES = 12
     private const val IDLE_MS = 90_000L
+    /** What this version does beyond developing photos with a preset. */
+    private val CAN = setOf(LookAnswer.MERGED)
 
     @Volatile private var desk: LookDesk? = null
     fun desk(context: Context): LookDesk = desk ?: synchronized(this) { desk ?: LookDesk(File(Shutterkeep.dir(context), "looks")).also { desk = it } }
@@ -89,9 +92,10 @@ object Looks {
             is LookQuestion.Settings -> settings(context, q.id) to null
             is LookQuestion.Try -> tried(context, q) to null
             is LookQuestion.Develop -> {
+                LibrarySettings.setRollingMobile(context, q.mobile)
                 desk(context).take(q)
                 if (q.jobs.isEmpty()) LookWorker.cancel(context) else LookWorker.schedule(context)
-                LookAnswer.Fine to null
+                LookAnswer.Fine(CAN) to null
             }
             is LookQuestion.Get -> desk(context).state(q)
         }
@@ -147,7 +151,7 @@ object Looks {
         // LightCraft's own always fit: they are few, and everybody has them
         val own = all.count { it.own && !it.favorite }
         val kept = sorted.filter { it.favorite || !it.own }.take((max - own).coerceAtLeast(0)) + sorted.filter { it.own && !it.favorite }
-        return LookAnswer.Names(kept, all.size - kept.size)
+        return LookAnswer.Names(kept, all.size - kept.size, CAN)
     }
 
     private fun settings(context: Context, id: String): LookAnswer = withTrial(context) { t ->
@@ -199,7 +203,7 @@ object Looks {
         }
     }
 
-    /** [original] with [recipe]'s look, in its size: a JPEG. [work] is a folder for nothing else. */
+    /** [original] with [recipe]'s look, in its size: a JPEG, or the kind of file it asks for. [work] is a folder for nothing else. */
     suspend fun develop(context: Context, original: File, recipe: LookRecipe, work: File): ByteArray {
         val dir = File(work, "library")
         val session = open(context, dir)
@@ -219,7 +223,11 @@ object Looks {
     }
 
     internal fun options(r: LookRecipe): String = buildJsonObject {
-        put("format", "jpeg")
+        put("format", if (r.file == LookFile.TIFF) "tiff" else "jpeg")
+        if (r.file == LookFile.TIFF) put("tiffCompression", "zip")
+        if (r.file == LookFile.HDR) put("hdr", true)
+        if (r.auto) put("auto", true)
+        if (!r.location) put("removeLocation", true)
         put("quality", r.quality)
         r.edge?.let { put("longEdge", it) }
     }.toString()
@@ -307,7 +315,9 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 val file = (ahead?.takeIf { it.first == job }?.second ?: async { runCatching { download(job, dir) } }.also { ahead?.second?.cancel() }).await()
                 ahead = then?.let { (next, _) -> next to async { runCatching { download(next, dir) } } }
                 val got = System.currentTimeMillis()
+                val before = desk.begin(job)
                 val e = try {
+                    check(before < MAX_CUTS) { "Android closed it $before times for the memory it took. Choose a smaller size" }
                     // never beside a merge: each holds full-size photos in memory
                     val jpeg = MergeWorker.runs.withLock { make(file.getOrThrow(), job, recipe, dir) }
                     desk.done(job, jpeg)
@@ -322,6 +332,7 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 } catch (e: OutOfMemoryError) {
                     IllegalStateException("it is too large for this phone")
                 } finally {
+                    desk.ended(job, before)
                     file.getOrNull()?.parentFile?.deleteRecursively()
                 }
                 if (e != null) {
@@ -342,6 +353,8 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private suspend fun fetch(entry: String, dir: File): File {
         val name = CloudLibrary.nameOf(app, entry) ?: throw CloudException.NotFound(entry)
         val f = File(File(dir, "in/" + System.nanoTime().toString(36)), name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").ifBlank { "photo" })
+        // (a bracket merged on this phone a moment ago is still here)
+        CloudLibrary.madeHere(app, entry, name)?.let { made -> if (runCatching { made.copyTo(f, overwrite = true) }.isSuccess) return f }
         CloudLibrary.downloadForMerge(app, entry, f)
         return f
     }
@@ -365,6 +378,8 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val TAG = "ShutterkeepLooks"
         private const val WORK = "shutterkeep-looks"
         private const val NOTIFICATION = 5109
+        /** Closed so often during one photo, it is given up. */
+        private const val MAX_CUTS = 2
         private const val TITLE = "Developing photos for a client album"
         private val SHUTTERKEEP_PACKAGES = listOf("com.githin.shutterkeep")
         private val gate = Any()

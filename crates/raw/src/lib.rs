@@ -428,6 +428,15 @@ pub fn white_facts(bytes: &[u8]) -> Option<WhiteFacts> {
     }
 }
 
+/// The colour temperature (K) the camera says it balanced this photo for, read from a raw file or from the Exif data of
+/// a picture the camera made (Nikon's maker note). `None` when the file doesn't say.
+pub fn stated_kelvin(bytes: &[u8]) -> Option<f64> {
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        return vendor::nef::white_facts(&lightcraft_meta::embedded(bytes).exif?)?.stated_kelvin;
+    }
+    white_facts(bytes)?.stated_kelvin
+}
+
 /// How much of a file a decoder reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

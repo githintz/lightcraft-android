@@ -104,9 +104,9 @@ class ClientAlbumsTest {
         val a = album(*photos.toTypedArray()).copy(rolling = r)
         assertEquals(a, ClientAlbum.decode(a.encode()))
         assertEquals(listOf("b", "a"), a.toDevelop(50).map { it.id })
-        assertEquals(LookRecipe(look, 2048, 80), a.recipe)
-        assertEquals(95, a.copy(rolling = r.copy(mark = true)).recipe!!.quality, "made once more on the phone, to write on it")
-        assertEquals(ClientRolling.QUALITY, a.copy(rolling = r.copy(quality = null)).recipe!!.quality)
+        assertEquals(LookRecipe(look, 2048, 80), a.recipes.values.single())
+        assertEquals(95, a.copy(rolling = r.copy(mark = true)).recipes.values.single().quality, "made once more on the phone, to write on it")
+        assertEquals(ClientRolling.QUALITY, a.copy(rolling = r.copy(quality = null)).recipes.values.single().quality)
         assertEquals(p, r.copy(server = false).lookPrint, "whoever makes it, it is the same picture")
         // paused, stopped, ended, over: nothing; only turned off: what came in before still goes
         assertTrue(a.copy(rolling = r.copy(paused = true)).toDevelop(50).isEmpty())
@@ -114,7 +114,7 @@ class ClientAlbumsTest {
         assertTrue(a.copy(status = ClientStatus(ClientState.ENDED, 60)).toDevelop(70).isEmpty())
         assertTrue(a.copy(settings = settings.copy(end = 50)).toDevelop(50).isEmpty())
         assertEquals(2, a.copy(rolling = r.copy(on = false, paused = true)).toDevelop(50).size)
-        assertTrue(a.copy(rolling = null).toDevelop(50).isEmpty() && a.copy(rolling = null).recipe == null)
+        assertTrue(a.copy(rolling = null).toDevelop(50).isEmpty() && a.copy(rolling = null).recipes.isEmpty())
     }
 
     @Test

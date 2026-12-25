@@ -51,6 +51,11 @@ data class MergeShot(
     val iso: Int?,
     val focalMm: Double?,
     val lens: String?,
+    val camera: String? = null,
+    /** The camera says that it was bracketing exposures; null: it says nothing about it. */
+    val bracketed: Boolean? = null,
+    /** Exposure compensation (EV), which holds a Nikon's bracketing step too. */
+    val bias: Double? = null,
 ) {
     /** Light let in, in stops (higher: brighter picture of the same scene); null without a shutter time. */
     val ev: Double? get() {
@@ -90,8 +95,7 @@ object MergeFinder {
     }
 
     fun find(shots: Collection<MergeShot>, hdr: Boolean = true, panoramas: Boolean = true): List<FoundSet> {
-        val sorted = shots.filter { !isMergeResult(it.name) }.distinctBy { it.id }
-            .sortedWith(compareBy<MergeShot>({ it.taken / 1000 }, { natural(it.name) }, { it.name }))
+        val sorted = shots.filter { !isMergeResult(it.name) }.distinctBy { it.id }.sortedWith(ORDER)
         val out = ArrayList<FoundSet>()
         val used = HashSet<String>()
         // bracket runs
@@ -140,6 +144,58 @@ object MergeFinder {
         }
         return out.sortedBy { set -> sorted.indexOfFirst { it.id == set.photos.first() } }
     }
+
+    /** Shots one after another that could be one bracket: one alone, or several of different exposures. */
+    data class Group(val shots: List<MergeShot>, /** Another photo of this camera was taken after them. */ val closed: Boolean) {
+        /** The camera was bracketing: more shots may belong to it. */
+        val bracketed: Boolean get() = shots.any { it.bracketed == true }
+
+        /**
+         * Surely a bracket the photographer took, so that it may be merged without asking: the camera
+         * says so, or its shots differ by even steps of exposure compensation, or of exposure in an order
+         * light that changes by itself hardly takes.
+         */
+        val sure: Boolean get() {
+            if (shots.size !in 2..MAX_BRACKET) return false
+            val evs = shots.map { it.ev ?: return false }
+            if (evs.max() - evs.min() < 0.5) return false
+            if (shots.all { it.bracketed == true }) return true
+            val bias = shots.mapNotNull { it.bias }
+            if (bias.size == shots.size && even(bias, least = 0.3)) return true
+            return shots.size >= 3 && even(evs, least = 0.6) && evs != evs.sorted() && evs != evs.sortedDescending()
+        }
+
+        private fun even(of: List<Double>, least: Double): Boolean {
+            val steps = of.sorted().zipWithNext { a, b -> b - a }
+            return steps.min() >= least && steps.max() - steps.min() <= 0.2
+        }
+    }
+
+    /**
+     * [shots] as the camera took them, in order, cut into [Group]s: at a pause, and where an exposure
+     * comes again, which begins the next bracket (or is a burst at one exposure: groups of one). Shots
+     * of several cameras are told apart.
+     */
+    fun groups(shots: Collection<MergeShot>): List<Group> {
+        val out = ArrayList<Pair<MutableList<MergeShot>, Boolean>>()
+        for ((_, own) in shots.filter { !isMergeResult(it.name) }.distinctBy { it.id }.groupBy { it.camera }) {
+            val mine = ArrayList<MutableList<MergeShot>>()
+            for (s in own.sortedWith(ORDER)) {
+                val now = mine.lastOrNull()
+                val last = now?.last()
+                val fits = last?.exposure != null && last.ev != null && s.ev != null && now.size < MAX_BRACKET && (s.taken - last.taken) / 1000.0 <= ceil(last.exposure) + 1.0 &&
+                    now.none { abs(it.ev!! - s.ev!!) < 0.2 }
+                if (fits) now!!.add(s) else mine.add(mutableListOf(s))
+            }
+            mine.mapIndexedTo(out) { i, g -> g to (i < mine.size - 1) }
+        }
+        return out.map { (g, closed) -> Group(g, closed) }.sortedWith(compareBy(ORDER) { it.shots.first() })
+    }
+
+    /** The one of a bracket nearest the middle of its exposures. */
+    fun middle(shots: List<MergeShot>): MergeShot? = shots.sortedBy { it.ev ?: 0.0 }.let { it.getOrNull((it.size - 1) / 2) }
+
+    private val ORDER = compareBy<MergeShot>({ it.taken / 1000 }, { natural(it.name) }, { it.name })
 
     private fun sameFocal(a: Double?, b: Double?): Boolean =
         if (a == null || b == null) a == b else abs(a - b) <= 0.03 * maxOf(a, b)
@@ -214,6 +270,7 @@ data class MergeRecord(
                 put("setAt", s.setAt)
                 if (s.seenAt > 0) put("seenAt", s.seenAt)
                 s.awake?.let { put("awake", it) }
+                if (s.sets) put("sets", true)
             }
             if (s.useAt > 0) {
                 put("use", s.use)
@@ -232,6 +289,7 @@ data class MergeRecord(
             if (s.leaveOut.isNotEmpty()) put("leaveOut", buildJsonArray { s.leaveOut.forEach { add(JsonPrimitive(it)) } })
             s.shape?.let { put("shape", it) }
             if (s.again) put("again", true)
+            s.auto?.let { put("auto", buildJsonObject { put("deghost", it.deghost); if (it.server) put("server", true) }) }
             s.work?.let { put("work", it.tag) }
             if (s.workAt > 0) put("workAt", s.workAt)
             if (s.workUntil > 0 && s.work == MergeWork.MERGING) put("workUntil", s.workUntil)
@@ -281,6 +339,7 @@ data class MergeRecord(
                         leaveOut = o.texts("leaveOut"),
                         shape = o.text("shape"),
                         again = (o["again"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                        auto = (o["auto"] as? JsonObject)?.let { AutoMerge(it.text("deghost") ?: AutoMerge.LOW, it.bool("server") ?: false) },
                         work = MergeWork.of(o.text("work")),
                         workAt = o.long("workAt") ?: 0,
                         workUntil = o.long("workUntil") ?: 0,
@@ -304,6 +363,7 @@ data class MergeRecord(
                         setAt = o.long("setAt") ?: 0,
                         seenAt = o.long("seenAt") ?: 0,
                         awake = o.long("awake"),
+                        sets = o.bool("sets") ?: false,
                         use = o.bool("use") ?: true,
                         useAt = o.long("useAt") ?: 0,
                         device = device,
@@ -352,7 +412,25 @@ enum class MergeWork(val tag: String) {
 }
 
 /**
- * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape], [again]) are
+ * A bracket of a rolling client album ([ClientRolling.hdr]): merged without a question, so it doesn't wait for
+ * the charger. Part of its decision: an answer of the user's takes its place.
+ */
+data class AutoMerge(
+    /** How much of what moved between the shots is removed: [NONE], [LOW] or [HIGH]. */
+    val deghost: String = LOW,
+    /** Left to the owner's server first; false: made on a phone. */
+    val server: Boolean = false,
+) {
+    companion object {
+        const val NONE = "none"
+        const val LOW = "low"
+        const val HIGH = "high"
+        val ALL = listOf(NONE, LOW, HIGH)
+    }
+}
+
+/**
+ * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape], [again], [auto]) are
  * the user's; work fields ([work] … [picture]) are the merging app's.
  */
 data class MergeSet(
@@ -372,6 +450,8 @@ data class MergeSet(
     val shape: String? = null,
     /** Merged already, and asked for once more at [decisionAt] (its files are in the trash). */
     val again: Boolean = false,
+    /** Decided by a rolling client album; null: by the user, or not at all. */
+    val auto: AutoMerge? = null,
     val work: MergeWork? = null,
     val workAt: Long = 0,
     /** While [MergeWork.MERGING]: until when other devices leave this set to the one merging it ([freed]). */
@@ -396,13 +476,16 @@ data class MergeSet(
     /** The photos to merge: those found, less those left out. */
     val used: List<String> get() = photos.filter { it !in leaveOut }
 
+    /** How much of what moved is removed from it, as LightCraft calls it. */
+    val deghost: String get() = auto?.deghost?.takeIf { it in AutoMerge.ALL } ?: AutoMerge.LOW
+
     /** No preview of [used] yet: none made, dropped since, or made of other photos. */
     val needsPreview: Boolean get() = work == null || work == MergeWork.FOUND ||
         work == MergeWork.PREVIEWED && (preview == null || previewOf.isNotEmpty() && previewOf != used)
 
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
         bracket == other.bracket && decision == other.decision && decisionAt == other.decisionAt && leaveOut == other.leaveOut &&
-        shape == other.shape && again == other.again && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
+        shape == other.shape && again == other.again && auto == other.auto && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
         (preview?.contentEquals(other.preview ?: ByteArray(0)) ?: (other.preview == null)) && previewOf == other.previewOf &&
         note == other.note && result == other.result && picture == other.picture
 
@@ -457,12 +540,13 @@ class MergeState(
             for ((key, rs) in records.filter { it.set != null }.groupBy { it.key }) {
                 val all = rs.map { it.set!! }
                 val base = all.maxBy { it.foundAt }
-                val decided = all.filter { it.decisionAt > 0 }.maxWithOrNull(compareBy<MergeSet>({ it.decisionAt }, { it.workDevice }))
+                // (the user's own answer wins over a rolling album's of the same time)
+                val decided = all.filter { it.decisionAt > 0 }.maxWithOrNull(compareBy<MergeSet>({ it.decisionAt }, { it.auto == null }, { it.workDevice }))
                 // "found" is no work: a device that finds the set again never undoes a preview or a merge
                 val worked = all.filter { it.workAt > 0 }
                     .maxWithOrNull(compareBy<MergeSet>({ it.work != null && it.work != MergeWork.FOUND }, { it.workAt }, { it.workDevice }))
                 var s = base
-                if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape, again = decided.again)
+                if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape, again = decided.again, auto = decided.auto)
                 if (worked != null) s = s.copy(
                     work = worked.work, workAt = worked.workAt, workUntil = worked.workUntil, progress = worked.progress, error = worked.error, preview = worked.preview,
                     previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture,

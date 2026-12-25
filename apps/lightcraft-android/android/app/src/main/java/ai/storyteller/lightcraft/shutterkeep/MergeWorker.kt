@@ -20,9 +20,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.githin.nikontransfer.cloud.AutoMerge
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.FileSource
 import com.githin.nikontransfer.cloud.MergeBook
+import com.githin.nikontransfer.cloud.MergeDecision
 import com.githin.nikontransfer.cloud.MergeKind
 import com.githin.nikontransfer.cloud.MergeSet
 import com.githin.nikontransfer.cloud.MergeStep
@@ -79,8 +81,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val soon = !inputData.getBoolean(CHARGING, false)
         if (soon) going = true
         try {
-            // the run waiting for the charger and the usual one never make the same set twice
-            return runs.withLock { work() }
+            return work()
         } finally {
             if (soon) going = false
         }
@@ -89,19 +90,25 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     private suspend fun work(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext
         if (!Shutterkeep.linked(app) || Shutterkeep.state(app).value.readOnly) return@withContext Result.success()
-        if (!LibrarySettings.bulkAllowed(app)) {
+        // (brackets of a rolling client album follow Shutterkeep's own setting)
+        fun bulk() = LibrarySettings.bulkAllowed(app)
+        if (!bulk() && !LibrarySettings.rollingMobile(app)) {
             log("nothing made: on mobile data, and \"Use mobile data\" is off")
             return@withContext Result.success()
         }
-        cleanCache(app)
+        runs.withLock { cleanCache(app) }
         try {
             var done = 0
             var waitingForCharger = false
+            var waitingForWifi = false
             var serverUntil = 0L
-            while (done < MAX_PER_RUN && !isStopped) {
+            // each set chosen and made in one turn: the run waiting for the charger and the usual one never
+            // make the same one, and photos for a client are developed in between
+            while (done < MAX_PER_RUN && !isStopped && runs.withLock {
                 // looked at again before each set: the phone may have been plugged in, or run low
                 val power = power(app)
                 val anyTime = !LibrarySettings.get(app).mergeCharging
+                val bulk = bulk()
                 val next = CloudLibrary.withLibrary(app) { sync ->
                     if (!sync.writable) return@withLibrary null
                     val b = book(sync)
@@ -118,7 +125,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
                         // merged already and only to be saved: that doesn't wait for the charger
                         val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s.used, s.shape) != null
-                        val may = made || mayMerge(power, anyTime || settings?.whileCharging == false)
+                        // a client waits for those of a rolling album
+                        val may = made || mayMerge(power, anyTime || s.auto != null || settings?.whileCharging == false)
                         val step = s.nextStep(settings?.copy(whileCharging = true), may)
                         // the owner's own server was asked for it: this phone makes it when the server doesn't
                         val left = if (made || step == MergeStep.FORGET_PREVIEW) 0 else state.serverHas(s)
@@ -127,14 +135,18 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                             return@mapNotNull null
                         }
                         if (step == null && !may && s.nextStep(settings, charging = true) == MergeStep.MERGE) waitingForCharger = true
+                        if (step != null && !bulk && s.auto == null) {
+                            waitingForWifi = true
+                            return@mapNotNull null
+                        }
                         step?.let { Triple(key, s, it) }
                     }
                     // what the user asked for first, then forgetting, then previews (oldest found first)
                     val order = listOf(MergeStep.MERGE, MergeStep.FORGET_PREVIEW, MergeStep.PREVIEW)
                     // (the full-size files last of all: each takes minutes to upload, and what the
                     // user waits to see is there sooner)
-                    steps.minWithOrNull(compareBy({ Made.pictured(File(cacheDir(app), it.first)) }, { order.indexOf(it.third) }, { it.second.foundAt }))
-                } ?: break
+                    steps.minWithOrNull(compareBy({ it.second.auto == null && Made.pictured(File(cacheDir(app), it.first)) }, { order.indexOf(it.third) }, { it.second.foundAt }))
+                } ?: return@withLock false
                 if (done == 0) runCatching { setForeground(getForegroundInfo()) }.onFailure {
                     if (it is CancellationException) throw it
                     // (started while LightCraft wasn't on screen: Android may stop the run after 10 minutes)
@@ -148,12 +160,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     MergeStep.MERGE -> merge(app, key, set)
                 }
                 done++
-            }
+                true
+            }) Unit
             if (done >= MAX_PER_RUN) schedule(app)
             if (waitingForCharger) {
                 log("sets to merge wait for the charger (battery at ${power(app).percent} %)")
                 scheduleCharging(app)
             }
+            if (waitingForWifi) scheduleWifi(app)
             if (serverUntil > 0) {
                 log("sets left to your server; looked at again in ${(serverUntil - now()) / 60_000 + 1} min")
                 // (last: when this is that later look itself, the new one takes its place)
@@ -240,12 +254,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         notify(app, "Merging $name")
         val began = now()
         Made.read(File(cacheDir(app), key), used, set.shape)?.takeIf { it.picture != null }?.let { made ->
-            saving(app, key, name) { saveFullSize(app, key, set, name, used, made, began) }
+            saving(app, key, name, set.auto != null) { saveFullSize(app, key, set, name, used, made, began) }
             return
         }
         log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
         write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + MERGING_MS, progress = 0.0, error = null, picture = null, result = null) }
-        saving(app, key, name) {
+        saving(app, key, name, set.auto != null) {
             val made = Made.read(File(cacheDir(app), key), used, set.shape) ?: run {
                 val files = originals(app, key, used)
                 // what an earlier try left beside them
@@ -260,6 +274,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 }
             }
             currentCoroutineContext().ensureActive()
+            if (!wanted(app, key, name)) return@saving
             log("full size: $name merged after ${(now() - began) / 1000} s, ${made.dng.length() / 1_000_000} MB DNG, ${made.memory ?: "?"} MB of memory at most; saving")
             val picture = CloudLibrary.withLibrary(app) { sync ->
                 val r = sync.uploadEdited(used.first(), PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options)
@@ -276,6 +291,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     /** The second turn of [merge]: [made]'s DNG into the library. */
     private suspend fun saveFullSize(app: Context, key: String, set: MergeSet, name: String, used: List<String>, made: Made, began: Long) {
         val mb = made.dng.length() / 1_000_000
+        if (!wanted(app, key, name)) return
         notify(app, "Saving the full-size file of $name ($mb MB)")
         val (result, saved) = CloudLibrary.withLibrary(app) { sync ->
             val r = sync.uploadMerged(used.first(), PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options)
@@ -292,6 +308,22 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         log("full size: $name: its $mb MB DNG is saved after $seconds s (${"%.1f".format(java.util.Locale.ROOT, mb.toDouble() / seconds)} MB/s)")
         CloudLibrary.keepMade(app, result, saved, made.dng)
         File(cacheDir(app), key).deleteRecursively()
+        if (set.auto != null) tell(app)
+    }
+
+    /** Shutterkeep goes on with the client album that waits for a set. */
+    private fun tell(app: Context) {
+        for (p in SHUTTERKEEP_PACKAGES) runCatching { app.sendBroadcast(Intent(ClientEditsWorker.DONE).setPackage(p)) }
+    }
+
+    /** Whether the merge of [key] is still asked for: it may have been undone, or a bracket turned out larger, while it was made. */
+    private suspend fun wanted(app: Context, key: String, name: String): Boolean {
+        val s = CloudLibrary.withLibrary(app) { sync -> book(sync).state().sets[key] }
+        if (s?.decision == MergeDecision.MERGE) return true
+        log("full size: $name isn't wanted any more")
+        File(cacheDir(app), key).deleteRecursively()
+        if (s != null) waitAgain(app, key)
+        return false
     }
 
     /** What was just uploaded gets its thumbnails, and comes out of the trash if an undone merge left it there. */
@@ -301,7 +333,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     }
 
     /** [block], with what it couldn't do noted in the set's record. */
-    private suspend fun saving(app: Context, key: String, name: String, block: suspend () -> Unit) {
+    private suspend fun saving(app: Context, key: String, name: String, auto: Boolean, block: suspend () -> Unit) {
         val began = now()
         try {
             block()
@@ -318,6 +350,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             Log.w(TAG, "merge of $key failed", e)
             log("full size: $name failed after ${(now() - began) / 1000} s: ${plain(e.message)}")
             write(app, key) { it.copy(work = MergeWork.FAILED, workAt = now(), progress = null, error = plain(e.message)) }
+            if (auto) tell(app)
         }
     }
 
@@ -349,7 +382,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     private fun params(set: MergeSet, ids: List<Long>, preview: File?, maxEdge: Int? = null, careful: Boolean = false): JsonObject = buildJsonObject {
         put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
         put("autoSettings", true)
-        put("deghost", "low")
+        put("deghost", if (preview != null) AutoMerge.LOW else set.deghost)
         maxEdge?.let { put("maxEdge", it) }
         if (careful) put("careful", true)
         if (set.kind == MergeKind.PANORAMA) {
@@ -401,7 +434,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             val base = b.state().sets[key] ?: return@withLibrary
             // this device's record: the set as found, with this device's work (another's answer is never copied)
             val own = b.own(key)?.set
-            val mine = base.copy(decision = own?.decision, decisionAt = own?.decisionAt ?: 0, leaveOut = own?.leaveOut ?: emptyList(), shape = own?.shape)
+            val mine = base.copy(decision = own?.decision, decisionAt = own?.decisionAt ?: 0, leaveOut = own?.leaveOut ?: emptyList(), shape = own?.shape, again = own?.again ?: false, auto = own?.auto)
             b.writeSet(key, change(mine))
             sync.save()
         }
@@ -412,6 +445,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private const val WORK = "shutterkeep-merges"
         private const val WORK_CHARGING = "shutterkeep-merges-charging"
         private const val WORK_LATER = "shutterkeep-merges-later"
+        private const val WORK_WIFI = "shutterkeep-merges-wifi"
+        private val SHUTTERKEEP_PACKAGES = listOf("com.githin.shutterkeep")
         private const val NOTIFICATION = 5107
         private const val CHARGING = "charging"
         private const val MAX_PER_RUN = 12
@@ -567,7 +602,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         private fun constraints(context: Context, charging: Boolean): Constraints =
             Constraints.Builder()
-                .setRequiredNetworkType(if (LibrarySettings.get(context).mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED)
+                .setRequiredNetworkType(if (LibrarySettings.get(context).mobileData || LibrarySettings.rollingMobile(context)) NetworkType.CONNECTED else NetworkType.UNMETERED)
                 .setRequiresCharging(charging)
                 .build()
 
@@ -592,6 +627,13 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(WORK_CHARGING, ExistingWorkPolicy.REPLACE, request)
         }
 
+        /** The other sets, when only those of a rolling album may use mobile data. */
+        private fun scheduleWifi(context: Context) {
+            val request = OneTimeWorkRequestBuilder<MergeWorker>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+                .setInputData(workDataOf(CHARGING to true)).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_WIFI, ExistingWorkPolicy.REPLACE, request)
+        }
+
         /** Look again once the owner's server had its time. */
         private fun scheduleLater(context: Context, delayMs: Long) {
             val request = OneTimeWorkRequestBuilder<MergeWorker>().setConstraints(constraints(context, charging = false))
@@ -602,6 +644,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_LATER)
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_WIFI)
             WorkManager.getInstance(context).cancelUniqueWork(WORK)
             WorkManager.getInstance(context).cancelUniqueWork(WORK_CHARGING)
         }

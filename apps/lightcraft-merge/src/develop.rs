@@ -7,7 +7,10 @@
 //! ```
 //!
 //! `look` is the preset's settings, `amount` its strength in percent; without `longEdge` the JPEG is
-//! as large as the photo. When the look has masks for the photo's subject, its background or the
+//! as large as the photo. `kind` "hdr" makes a JPEG that also holds the bright parts above white, for
+//! screens that can show them, and "tiff" a 16-bit TIFF; `auto` puts the look on top of LightCraft's
+//! Auto Settings (for a merged HDR photo), and `removeLocation` leaves out where it was taken. `jpeg`
+//! is where the result goes, whichever it is. When the look has masks for the photo's subject, its background or the
 //! sky, `models` says where the model is that finds it ([`crate::select`]); without it the job is
 //! refused, rather than developed with a guess. `{"command": "develop.selects", "look": …}` answers
 //! which are needed: `{"selects": ["subject"]}`.
@@ -33,6 +36,16 @@ pub fn selects(job: &Value) -> Result<Value, String> {
     Ok(json!({ "selects": kinds }))
 }
 
+/// The export options of the file asked for.
+fn kind(job: &Value) -> Result<Value, String> {
+    match job["kind"].as_str() {
+        None | Some("jpeg") => Ok(json!({"format": "jpeg"})),
+        Some("hdr") => Ok(json!({"format": "jpeg", "hdr": true})),
+        Some("tiff") => Ok(json!({"format": "tiff", "tiffCompression": "zip"})),
+        Some(other) => Err(format!("`{other}` is no kind of file this program makes")),
+    }
+}
+
 pub fn develop(job: &Value) -> Result<Value, String> {
     let look = look(job)?.to_string();
     let jpeg = text(job, "jpeg")?;
@@ -49,7 +62,15 @@ pub fn develop(job: &Value) -> Result<Value, String> {
             session.set_selection(id, kind.clone(), seg).map_err(|e| e.to_string())?;
         }
     }
-    let mut options = json!({"format": "jpeg", "quality": job["quality"].as_u64().unwrap_or(92).clamp(1, 100)});
+    let mut options = json!({"quality": job["quality"].as_u64().unwrap_or(92).clamp(1, 100)});
+    for (k, v) in kind(job)?.as_object().into_iter().flatten() {
+        options[k] = v.clone();
+    }
+    for k in ["auto", "removeLocation"] {
+        if job[k] == json!(true) {
+            options[k] = json!(true);
+        }
+    }
     if let Some(edge) = job["longEdge"].as_u64() {
         options["longEdge"] = json!(edge);
     }
@@ -124,6 +145,29 @@ mod tests {
         let job = json!({"command": "develop", "file": d.path("a.bmp"), "look": look, "work": d.path("work"), "jpeg": d.path("a.jpg")});
         assert!(develop(&job).unwrap_err().contains("model for `subject`"));
         assert!(!d.0.join("a.jpg").exists());
+    }
+
+    #[test]
+    fn each_kind_of_file_is_what_it_says() {
+        let d = Dir::new("kinds");
+        photo(&d.path("a.bmp"));
+        let make = |more: Value, out: &str| {
+            let mut job = json!({"command": "develop", "file": d.path("a.bmp"), "look": {}, "work": d.path("work"), "jpeg": d.path(out)});
+            for (k, v) in more.as_object().unwrap() {
+                job[k] = v.clone();
+            }
+            develop(&job).map(|_| std::fs::read(d.path(out)).unwrap())
+        };
+        let has = |b: &[u8], what: &str| b.windows(what.len()).any(|w| w == what.as_bytes());
+        let plain = make(json!({}), "plain.jpg").unwrap();
+        let hdr = make(json!({"kind": "hdr", "auto": true, "removeLocation": true}), "hdr.jpg").unwrap();
+        assert!(hdr.starts_with(&[0xff, 0xd8]) && has(&hdr, "hdrgm:") && !has(&plain, "hdrgm:"));
+        let tiff = make(json!({"kind": "tiff", "longEdge": 30}), "a.tif").unwrap();
+        assert!(tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"));
+        // Auto Settings change a flat grey picture; without them it stays as it is
+        assert_ne!(plain, make(json!({"auto": true}), "auto.jpg").unwrap());
+        assert_eq!(plain, make(json!({"kind": "jpeg", "auto": false}), "same.jpg").unwrap());
+        assert!(make(json!({"kind": "gif"}), "a.gif").unwrap_err().contains("gif"));
     }
 
     #[test]

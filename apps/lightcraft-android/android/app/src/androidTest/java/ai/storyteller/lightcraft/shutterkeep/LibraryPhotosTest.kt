@@ -12,6 +12,7 @@ import com.githin.nikontransfer.cloud.AccountSecret
 import com.githin.nikontransfer.cloud.AccountSettings
 import com.githin.nikontransfer.cloud.ByteArraySource
 import com.githin.nikontransfer.cloud.ClientAlbum
+import com.githin.nikontransfer.cloud.ClientLook
 import com.githin.nikontransfer.cloud.ClientPhoto
 import com.githin.nikontransfer.cloud.ClientSettings
 import com.githin.nikontransfer.cloud.DriveSync
@@ -21,6 +22,7 @@ import com.githin.nikontransfer.cloud.LinkCode
 import com.githin.nikontransfer.cloud.Links
 import com.githin.nikontransfer.cloud.Listed
 import com.githin.nikontransfer.cloud.LookAnswer
+import com.githin.nikontransfer.cloud.LookFile
 import com.githin.nikontransfer.cloud.LookJob
 import com.githin.nikontransfer.cloud.LookQuestion
 import com.githin.nikontransfer.cloud.LookRecipe
@@ -423,7 +425,10 @@ class LibraryPhotosTest {
 
         val job = LookJob(sent.entryId, 7, "print", sent.entryId)
         val gone = LookJob("gone", 7, "print", "drive.gone")
-        assertEquals(LookAnswer.Fine, call(key, LookQuestion.Develop(listOf(gone, job), mapOf("print" to LookRecipe(look, 300, 85)), mobile = true)).first)
+        // (the merged photo of a bracket: on top of the Auto settings, and bright parts kept for screens that show them)
+        val merged = LookJob(sent.entryId, 8, "merged", sent.entryId)
+        val recipes = mapOf("print" to LookRecipe(look, 300, 85), "merged" to LookRecipe(ClientLook("", "{}"), 300, 85, LookFile.HDR, auto = true, location = false))
+        assertEquals(LookAnswer.Fine(setOf(LookAnswer.MERGED)), call(key, LookQuestion.Develop(listOf(gone, job, merged), recipes, mobile = true)).first)
         var done: Pair<LookAnswer?, android.os.Bundle>
         withTimeout(120_000) {
             while (true) {
@@ -442,8 +447,13 @@ class LibraryPhotosTest {
         assertTrue("it looks like the preset, warmer than the grey it was", made.getPixel(150, 100).let { Color.red(it) > Color.blue(it) + 3 })
         assertEquals(LookAnswer.Developed.FAILED, (call(key, LookQuestion.Get("gone", 7, "print")).first as LookAnswer.Developed).state)
 
+        withTimeout(120_000) { while ((call(key, LookQuestion.Get(merged.photo, merged.at, merged.print)).first as LookAnswer.Developed).state == LookAnswer.Developed.WORKING) delay(500) }
+        @Suppress("DEPRECATION")
+        val hdr = call(key, LookQuestion.Get(merged.photo, merged.at, merged.print)).second.getParcelable<android.os.ParcelFileDescriptor>(LookTalk.FILE)!!
+        assertTrue("a JPEG with its gain map", String(android.os.ParcelFileDescriptor.AutoCloseInputStream(hdr).use { it.readBytes() }, Charsets.ISO_8859_1).contains("hdrgm:"))
+
         // off the list, and unlinked: nothing of it stays
-        assertEquals(LookAnswer.Fine, call(key, LookQuestion.Develop(emptyList(), emptyMap())).first)
+        assertTrue(call(key, LookQuestion.Develop(emptyList(), emptyMap())).first is LookAnswer.Fine)
         assertEquals(LookAnswer.Developed.UNKNOWN, (call(key, LookQuestion.Get(job.photo, job.at, job.print)).first as LookAnswer.Developed).state)
         Shutterkeep.unlink(context)
         assertEquals(LookTalk.NOT_LINKED, call(key, LookQuestion.Names).second.getString(LookTalk.REFUSED))

@@ -51,6 +51,20 @@ class LookDesk(private val dir: File) {
         file(job, DONE).writeText(sha(jpeg))
     }
 
+    /** [job] is begun: how often LightCraft was closed while it was developed (there may be no memory for it). */
+    @Synchronized
+    fun begin(job: LookJob): Int {
+        val before = runCatching { file(job, TRIES).readText().trim().toInt() }.getOrDefault(0)
+        if (dir.isDirectory) file(job, TRIES).writeText("${before + 1}")
+        return before
+    }
+
+    /** LightCraft is still here after [begin], whatever came of the photo: that time doesn't count. */
+    @Synchronized
+    fun ended(job: LookJob, before: Int) {
+        if (dir.isDirectory) file(job, TRIES).writeText("$before")
+    }
+
     @Synchronized
     fun failed(job: LookJob, why: String) {
         if (dir.isDirectory) file(job, ERROR).writeText(why)
@@ -79,6 +93,7 @@ class LookDesk(private val dir: File) {
         private const val JPEG = ".jpg"
         private const val DONE = ".sha"
         private const val ERROR = ".error"
+        private const val TRIES = ".tries"
 
         private fun name(photo: String, at: Long, print: String) = sha("$photo\n$at\n$print".encodeToByteArray()).take(32)
 

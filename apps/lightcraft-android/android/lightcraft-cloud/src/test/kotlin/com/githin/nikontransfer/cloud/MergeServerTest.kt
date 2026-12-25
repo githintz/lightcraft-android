@@ -148,4 +148,15 @@ class MergeServerTest {
         assertEquals(0, a.serverHas(photo.copy(asked = now + 24L * 3600 * 1000), server, now))
         assertEquals(now - 50 * 60_000 + wait, a.serverHas(photo.copy(asked = null), server, now))
     }
+
+    @Test
+    fun `a merged photo is left only to a server that develops those`() {
+        val server = MergeServer(start, setAt = 1, awake = 0)
+        val r = ClientRolling("d", true, 5, server = true, hdr = ClientHdr())
+        val a = ClientAlbum("k", 1, ClientSettings("n"), rolling = r)
+        val p = ClientPhoto("m", 1_000_000, "dng", preset = a.hdrPrint, set = "s1")
+        assertEquals(0, a.serverHas(p, server, 1_000_001))
+        assertEquals(1_000_000 + SERVER_DEVELOP_WAIT_MS, a.serverHas(p, server.copy(sets = true), 1_000_001))
+        assertEquals(1_000_000 + SERVER_DEVELOP_WAIT_MS, a.serverHas(p.copy(set = null), server, 1_000_001))
+    }
 }

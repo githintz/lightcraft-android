@@ -1020,6 +1020,15 @@ mod tests {
         assert_eq!(white(&nef_with_note(34713, 14, vec![vec![0; 64]], 8, 8, 8, Some(note(0)))), Some((None, None)));
         assert_eq!(white(&nef(34713, 14, vec![vec![0; 64]], 8, 8, 8)), Some((None, None)));
         assert_eq!(white(b"not a raw"), None);
+        // and from the Exif data of a JPEG the camera made
+        let exif = nef_with_note(34713, 14, vec![vec![0; 64]], 8, 8, 8, Some(note(5470)));
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        jpeg.extend(((exif.len() + 8) as u16).to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(&exif);
+        jpeg.extend([0xff, 0xd9]);
+        assert_eq!((crate::stated_kelvin(&jpeg), crate::stated_kelvin(&bytes)), (Some(5470.0), Some(5040.0)));
+        assert_eq!((crate::stated_kelvin(&[0xff, 0xd8, 0xff, 0xd9]), crate::stated_kelvin(b"nothing")), (None, None));
     }
 
     #[test]

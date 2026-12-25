@@ -1,7 +1,7 @@
 //! Merge inputs: scene-linear frames decoded from raw files (camera RGB, before white balance) or
 //! standard images (linear light in the file's primaries), with their exposure from EXIF.
 
-use lightcraft_color::Mat3;
+use lightcraft_color::{Mat3, Xy};
 use lightcraft_geom::Orientation;
 use lightcraft_meta::Metadata;
 use lightcraft_raster::Rgb32f;
@@ -15,8 +15,9 @@ use crate::{MergeError, Result};
 pub enum FrameColor {
     /// Camera RGB of a raw file (not white balanced): the DNG colour tags of the source.
     Camera(Box<ColorData>),
-    /// Linear RGB with these primaries: linear RGB → XYZ (D50-adapted, ICC PCS).
-    Linear { to_xyz_d50: Mat3 },
+    /// Linear RGB with these primaries: linear RGB → XYZ (D50-adapted, ICC PCS). `white`: what the camera balanced the
+    /// picture for, when the file says it; its grey stands for that light.
+    Linear { to_xyz_d50: Mat3, white: Option<Xy> },
 }
 
 impl FrameColor {
@@ -71,7 +72,7 @@ impl Frame {
             clip,
             exposure,
             raw: false,
-            color: FrameColor::Linear { to_xyz_d50 },
+            color: FrameColor::Linear { to_xyz_d50, white: None },
             orientation: Orientation::Normal,
             metadata: Metadata::default(),
             baseline_exposure: 0.0,
@@ -185,7 +186,7 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
     } else {
         lightcraft_codecs::decode(bytes, opts).map_err(|e| MergeError::Decode(e.to_string()))?
     };
-    Ok(picture_frame(d, raw_orientation, metadata, exposure, max_edge, orient))
+    Ok(picture_frame(d, bytes, raw_orientation, metadata, exposure, max_edge, orient))
 }
 
 /// A raw as the picture the camera put in it for its own screen, for a merge's small preview: the smallest embedded
@@ -201,12 +202,13 @@ pub fn load_camera_picture(bytes: &[u8], max_edge: Option<usize>, orient: bool) 
     };
     let d = camera_jpeg(bytes, |b| lightcraft_raw::embedded_preview_covering(b, MIN_CAMERA_JPEG), opts)?;
     let orientation = metadata.orientation;
-    Some(picture_frame(d, orientation, metadata, exposure, max_edge, orient))
+    Some(picture_frame(d, bytes, orientation, metadata, exposure, max_edge, orient))
 }
 
-/// A decoded picture as a frame; `raw_orientation`: that of the raw it was in, for a picture that names none.
+/// A picture decoded from `bytes` as a frame; `raw_orientation`: that of the raw it was in, for a picture that names none.
 fn picture_frame(
     d: lightcraft_codecs::Decoded,
+    bytes: &[u8],
     raw_orientation: Option<Orientation>,
     metadata: Metadata,
     exposure: Option<f64>,
@@ -229,7 +231,10 @@ fn picture_frame(
         clip,
         exposure,
         raw: false,
-        color: FrameColor::Linear { to_xyz_d50: d.space.to_xyz_d50 },
+        color: FrameColor::Linear {
+            to_xyz_d50: d.space.to_xyz_d50,
+            white: lightcraft_raw::stated_kelvin(bytes).map(|k| lightcraft_color::cct::temp_tint_to_xy(k, 0.0)),
+        },
         orientation,
         metadata,
         baseline_exposure: 0.0,

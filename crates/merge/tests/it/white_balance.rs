@@ -21,6 +21,7 @@ type Multipliers = Option<[f32; 3]>;
 fn camera_without_white_balance() -> ColorData {
     let srgb = FrameColor::Linear {
         to_xyz_d50: lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50).mul(&lightcraft_color::SRGB.to_xyz()),
+        white: None,
     };
     ColorData { as_shot_neutral: None, ..color_data(&srgb) }
 }

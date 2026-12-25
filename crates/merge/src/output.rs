@@ -8,11 +8,12 @@
 //!   RGB. A raw with its white balance only in vendor multipliers (CR2, NEF…) has none of its own: the
 //!   result's `AsShotNeutral` comes from the frames' multipliers ([`FrameColor::set_as_shot_multipliers`]).
 //! - Other sources: the "camera" is the file's linear RGB space; `ColorMatrix1` = XYZ(D65) → RGB,
-//!   `ForwardMatrix1` = RGB → XYZ(D50), `AsShotNeutral` = (1, 1, 1).
+//!   `ForwardMatrix1` = RGB → XYZ(D50), `AsShotNeutral` = (1, 1, 1). When the camera says what white it balanced the
+//!   picture for, `ColorMatrix1` is scaled so that this neutral reads as that white.
 //! - Lens corrections (an HDR merge's: the reference frame's, [`crate::Frame::lens`]) go in `OpcodeList3`, where the
 //!   develop settings' profile corrections find them as they do in the sources.
 
-use lightcraft_color::{D50, D65, Mat3, bradford};
+use lightcraft_color::{D50, D65, Mat3, bradford, camera_matrix_of};
 use lightcraft_geom::Orientation;
 use lightcraft_meta::Metadata;
 use lightcraft_raster::Rgb32f;
@@ -42,9 +43,13 @@ pub fn color_data(color: &FrameColor) -> ColorData {
             c.profile.gain_table_map = None;
             c
         }
-        FrameColor::Linear { to_xyz_d50 } => {
+        FrameColor::Linear { to_xyz_d50, white } => {
             let to_xyz_d65 = bradford(D50, D65).mul(to_xyz_d50);
             let cm = to_xyz_d65.inverse().unwrap_or(Mat3::IDENTITY);
+            // the picture's grey is the light the camera balanced it for: the DNG opens at that temperature, so one
+            // set in Kelvin (a preset's 4850 K) is a change from there, not from D65, and adapts as the eye does.
+            // Shown as shot, it looks the same.
+            let cm = white.and_then(|w| camera_matrix_of(to_xyz_d50, w, [1.0; 3])).unwrap_or(cm);
             ColorData {
                 illuminant: [21, 0],
                 color_matrix: [Some(cm), None],
@@ -128,7 +133,7 @@ mod tests {
     #[test]
     fn linear_dng_round_trips_through_the_raw_decoder() {
         let img = Rgb32f::from_fn(80, 60, |x, y| [x as f32 / 20.0, y as f32 / 30.0, 0.3]);
-        let color = FrameColor::Linear { to_xyz_d50: bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz()) };
+        let color = FrameColor::Linear { to_xyz_d50: bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz()), white: None };
         let bytes = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::Half, &[]).unwrap();
         let raw = lightcraft_raw::decode(&bytes).unwrap();
         assert_eq!((raw.width, raw.height, raw.cpp), (80, 60, 3));
@@ -154,5 +159,26 @@ mod tests {
         }
         let u16 = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::U16, &[]).unwrap();
         assert!(lightcraft_raw::decode(&u16).is_ok());
+    }
+
+    #[test]
+    fn a_picture_whose_white_is_known_opens_at_it_and_looks_the_same() {
+        use lightcraft_raw::color::{as_shot_white_xy, camera_transform};
+        let to_xyz_d50 = bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz());
+        let img = Rgb32f::from_fn(80, 60, |x, y| [x as f32 / 80.0, y as f32 / 60.0, 0.3]);
+        let open = |white| {
+            let color = FrameColor::Linear { to_xyz_d50, white };
+            let bytes = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::Half, &[]).unwrap();
+            let raw = lightcraft_raw::decode(&bytes).unwrap();
+            let xy = as_shot_white_xy(&raw);
+            (xy, camera_transform(&raw, xy))
+        };
+        let shot = lightcraft_color::cct::temp_tint_to_xy(5470.0, 0.0);
+        let ((unknown, plain), (known, same)) = (open(None), open(Some(shot)));
+        assert!((unknown.x - D65.x).abs() < 1e-3 && (unknown.y - D65.y).abs() < 1e-3, "{unknown:?}");
+        assert!((known.x - shot.x).abs() < 1e-4 && (known.y - shot.y).abs() < 1e-4, "{known:?} vs {shot:?}");
+        let (a, b) = (plain.matrix.apply([0.4, 0.2, 0.7]), same.matrix.apply([0.4, 0.2, 0.7]));
+        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3), "{a:?} vs {b:?}");
+        assert!(plain.wb.iter().zip(same.wb).all(|(a, b)| (a - b).abs() < 1e-4), "{:?} vs {:?}", plain.wb, same.wb);
     }
 }

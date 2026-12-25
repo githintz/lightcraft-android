@@ -57,13 +57,24 @@ data class ClientAlbum(
 
     /** The photos to be developed with its look now, in order: none while it is paused, was stopped by trouble, or once its link ended. */
     fun toDevelop(now: Long): List<ClientPhoto> {
-        val print = rolling?.lookPrint
-        if (print == null || !active || rolls && rolling?.paused == true || trouble != null || settings.end?.let { it <= now } == true) return emptyList()
-        return wanted.filter { it.preset == print && it.source != null && developing(it) }
+        if (rolling == null || !active || rolls && rolling.paused || trouble != null || settings.end?.let { it <= now } == true) return emptyList()
+        return wanted.filter { it.preset != null && it.preset == printOf(it) && it.source != null && developing(it) }
     }
 
-    /** How [p] is developed ([toDevelop]); null: with no look. */
-    val recipe: LookRecipe? get() = rolling?.let { r -> r.look?.let { LookRecipe(it, r.edge, if (r.mark) 95 else r.quality ?: ClientRolling.QUALITY) } }
+    /** What a photo developed for this album now is known by ([ClientPhoto.preset]); a merged one has a look, a file type and a size of its own. Null: it goes as it is. */
+    fun printOf(p: ClientPhoto): String? = if (p.set != null) hdrPrint else rolling?.lookPrint
+
+    val hdrPrint: String? get() = rolling?.hdrPrint(settings.keepLocation)
+
+    /** How the photos of [toDevelop] are developed, by their print. */
+    val recipes: Map<String, LookRecipe> get() = buildMap {
+        val r = rolling ?: return@buildMap
+        r.look?.let { put(r.lookPrint!!, LookRecipe(it, r.edge, if (r.mark) 95 else r.quality ?: ClientRolling.QUALITY)) }
+        r.hdr?.let { h ->
+            val file = r.hdrFile!!
+            put(hdrPrint!!, LookRecipe(h.look ?: ClientLook("", "{}"), h.edge, if (r.mark) 95 else h.quality ?: ClientRolling.QUALITY, file = file, auto = true, location = settings.keepLocation || file == LookFile.JPEG))
+        }
+    }
 
     /** Waiting for LightCraft to save [p]'s edit as a file. */
     fun waiting(p: ClientPhoto): Boolean = p.source == null && (made[p.id]?.at ?: -1) < p.at
@@ -202,10 +213,20 @@ data class ClientRolling(
     val redo: Long? = null,
     /** The owner's own server ([MergeServer]) develops the photos, as long as it is in use and answers; false: a phone. */
     val server: Boolean = false,
+    /** Bracketed shots are merged without a question, and sent as this says; null: each goes as a photo of its own. */
+    val hdr: ClientHdr? = null,
     val at: Long = since,
 ) {
     /** What a photo developed for it is known by: another look, strength or size gives another one; null: no look. */
     val lookPrint: String? get() = look?.let { l -> hex(sha256(listOf(l.settings, l.amount, edge, quality, mark).joinToString("\n").encodeToByteArray())).take(16) }
+
+    /** The file a merged photo goes as: with "PREVIEW" across it always a JPEG, the others can't be written on. */
+    val hdrFile: LookFile? get() = hdr?.let { if (mark) LookFile.JPEG else it.file }
+
+    /** As [lookPrint], for merged photos ([location]: what is handed over may say where they were taken). */
+    fun hdrPrint(location: Boolean): String? = hdr?.let { h ->
+        hex(sha256(listOf("hdr", h.look?.settings, h.look?.amount, hdrFile!!.tag, h.edge, h.quality, mark, location).joinToString("\n").encodeToByteArray())).take(16)
+    }
 
     fun offAfter(last: Long): Long = maxOf(maxOf(since, last) + days * DAY, until ?: 0)
 
@@ -224,6 +245,7 @@ data class ClientRolling(
         look?.let { put("look", it.toJson()) }
         redo?.let { put("redo", it) }
         if (server) put("server", true)
+        hdr?.let { put("hdr", it.toJson()) }
         put("at", at)
     }
 
@@ -238,7 +260,58 @@ data class ClientRolling(
             ClientRolling(
                 o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
                 (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
-                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, o.long("at") ?: since,
+                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, (o["hdr"] as? JsonObject)?.let(ClientHdr::from), o.long("at") ?: since,
+            )
+        }
+    }
+}
+
+/** What a client gets of the shots of a bracket that was merged. */
+enum class HdrShots(val tag: String) {
+    /** Only the merged photo. */
+    NONE("none"),
+    /** The shot at the middle exposure too. */
+    MIDDLE("middle"),
+    ALL("all");
+
+    companion object {
+        fun of(tag: String?): HdrShots = entries.firstOrNull { it.tag == tag } ?: NONE
+    }
+}
+
+/** Automatic HDR in a rolling client album. */
+data class ClientHdr(
+    /** The preset merged photos are developed with, on top of LightCraft's Auto settings; null: those alone. */
+    val look: ClientLook? = null,
+    val file: LookFile = LookFile.JPEG,
+    /** The longest side in pixels; null: as large as it is. */
+    val edge: Int? = null,
+    val quality: Int? = null,
+    val shots: HdrShots = HdrShots.NONE,
+    /** How much of what moved between the shots is removed ([AutoMerge.deghost]). */
+    val deghost: String = AutoMerge.LOW,
+    /** Only brackets that came in from then on are merged: it was turned on later than the album. */
+    val from: Long = 0,
+    /** As [ClientRolling.redo], for merged photos. */
+    val redo: Long? = null,
+) {
+    internal fun toJson() = buildJsonObject {
+        look?.let { put("look", it.toJson()) }
+        put("file", file.tag)
+        edge?.let { put("edge", it) }
+        quality?.let { put("quality", it) }
+        put("shots", shots.tag)
+        put("deghost", deghost)
+        if (from > 0) put("from", from)
+        redo?.let { put("redo", it) }
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientHdr = with(ClientAlbum) {
+            ClientHdr(
+                (o["look"] as? JsonObject)?.let(ClientLook::from), LookFile.of(o.text("file")) ?: LookFile.JPEG, o.long("edge")?.toInt()?.takeIf { it > 0 },
+                o.long("quality")?.toInt()?.coerceIn(1, 100), HdrShots.of(o.text("shots")), o.text("deghost")?.takeIf { it in AutoMerge.ALL } ?: AutoMerge.LOW,
+                o.long("from") ?: 0, o.long("redo"),
             )
         }
     }
@@ -392,6 +465,8 @@ data class ClientPhoto(
     val preset: String? = null,
     /** When a phone put it on the list to be developed, which can be long after [at]: from then on its server has time for it. */
     val asked: Long? = null,
+    /** The bracket this is the merged photo of ([MergeSet.keyOf]), by itself; null: it was taken so. */
+    val set: String? = null,
 ) {
     /** The library entry of the photo. */
     val photo: String get() = of ?: id
@@ -411,11 +486,12 @@ data class ClientPhoto(
         rolled?.let { put("rolled", it) }
         preset?.let { put("preset", it) }
         asked?.let { put("asked", it) }
+        set?.let { put("set", it) }
     }
 
     companion object {
         internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
-            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"), o.text("preset"), o.long("asked"))
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"), o.text("preset"), o.long("asked"), o.text("set"))
         }
     }
 }

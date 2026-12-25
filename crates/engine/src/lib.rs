@@ -981,6 +981,24 @@ impl Session {
         self.catalog.photo(id).map(|p| p.develop.clone())
     }
 
+    /// What Auto Settings makes of photo `id`: the values it chose, and the photo's settings with them (not applied).
+    pub fn auto_settings(&mut self, id: PhotoId) -> std::result::Result<(lightcraft_pipeline::auto::AutoTone, DevelopSettings), String> {
+        let src = self.source_now(id, SourceLevel::Thumb)?;
+        let info = self.source_info(id);
+        let d = self.develop_of(id).unwrap_or_default();
+        let a = lightcraft_pipeline::auto::auto_tone(&src, &info, &d);
+        let mut nd = (*d).clone();
+        nd.light.exposure = a.exposure;
+        nd.light.contrast = a.contrast;
+        nd.light.highlights = a.highlights;
+        nd.light.shadows = a.shadows;
+        nd.light.whites = a.whites;
+        nd.light.blacks = a.blacks;
+        nd.color.vibrance = a.vibrance;
+        nd.color.saturation = a.saturation;
+        Ok((a, nd))
+    }
+
     /// Change a photo's develop settings. During an interaction the change is previewed without an
     /// undo step; otherwise it is committed with a history entry.
     pub fn set_develop(&mut self, id: PhotoId, settings: DevelopSettings, label: &str) -> Result<()> {

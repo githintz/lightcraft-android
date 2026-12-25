@@ -174,6 +174,19 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Brackets merged and developed for client albums; a merged DNG keeps the camera's white (Claude, CI dev-71)
+- What and why: part 4 of Shutterkeep's rolling client albums, automatic HDR. (1) Sets with `auto` in the shared library's merge records are merged without the charger (on battery from 20 %, over
+  mobile data when Shutterkeep may use it), with the ghost removal asked for; Shutterkeep hears of each one at once (`MergeWorker.tell`). `MergeWorker` locks one set at a time now, so presets
+  for client albums are developed between merges. (2) `Looks` develops merged photos as asked: on top of the Auto settings, as JPEG, HDR JPEG (gain map) or TIFF, without the
+  location; from the DNG still on this phone when there is one; a photo too large for the memory is tried smaller twice. (3) A merged DNG said its white was 6500 K, so a preset's fixed white
+  balance (4850 K) turned it blue. It says the camera's white now (`ColorMatrix1` scaled so that its neutral reads as that white; shown as shot it looks the same), also
+  for merges made from the camera's JPEGs. DNGs merged before stay as they are. (4) `lightcraft-merge develop` takes `kind`, `auto` and `removeLocation`.
+- Files: `crates/color/src/lib.rs`, `crates/raw/src/lib.rs`, `vendor/nef.rs`, `crates/merge/src/{frame,output,synth}.rs`, `crates/engine/src/files/load.rs`, `camera_preview/colour.rs`, `lib.rs`,
+  `apps/lightcraft-android/src/lib.rs` (`export_look`), `apps/lightcraft-merge/src/develop.rs`, `shutterkeep/MergeWorker.kt`, `Looks.kt`, `LookDesk.kt`, `CloudLibrary.kt`, `LibrarySettings.kt`, `lightcraft-cloud/` (copy).
+  Tests: `crates/merge/tests/it/white_balance.rs`, `camera_preview/tests.rs`, `develop.rs`, `LookDeskTest.kt`, `LibraryPhotosTest.kt`.
+- Tests run / results: the engine, merge, raw and colour crates' tests (about 2,450) and the app's unit tests pass; the instrumented tests compile. Merges of real Z 6 and Z 8 NEFs open with the colours of the RAW, as shot and at 4850 K; the HDR JPEG's ordinary picture is the plain JPEG's.
+- Not yet checked: on a phone, with a bracket from the owner's camera (Shutterkeep's ROADMAP 0zzu).
+
 ### 2026-12-25 — The merge program also develops a photo with a preset (Claude, CI dev-70)
 - What and why: for Shutterkeep's worker, part 3 of its rolling client albums (the owner's own server makes the JPEGs). `apps/lightcraft-merge` got two commands: `develop.selects`
   (what a preset's masks need found: `subject`, `sky`) and `develop` (one photo, a preset's settings, its strength, size and quality; the answer is a JPEG), through the same

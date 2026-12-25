@@ -1225,6 +1225,36 @@ fn dng_colour_declares_the_white_balance_the_source_shows() {
     renders_as_shot(&dng);
 }
 
+/// A source on the relative scale (a Z 6 or Z 8 NEF) whose camera states its white: the merged DNG opens at that
+/// temperature, renders as the source does as shot, and another temperature changes it about as much as the source.
+#[test]
+fn dng_colour_of_a_stated_white_follows_kelvin_as_the_source_does() {
+    use crate::files::DngWhite;
+    use lightcraft_color::cct::temp_tint_to_xy;
+    use lightcraft_raw::color::{as_shot_white_of, camera_transform_of, rebalance};
+    let tags = ColorData::default();
+    let t = camera_transform_of(&tags, as_shot_white_of(&tags, Some([1.6, 1.0, 1.9])));
+    let mut look = dro_test_look(&std::array::from_fn(|i| 0.005 * 1.2f32.powi(i as i32)), &|x| 0.95 * x / (x + 0.1));
+    look.matrix = Mat3([[1.75, -0.45, -0.3], [-0.2, 1.4, -0.2], [0.05, -0.45, 1.4]]);
+    for (shot, set) in [(3040.0, 4850.0), (5040.0, 4850.0), (5470.0, 7500.0), (6000.0, 3800.0)] {
+        let shot_xy = temp_tint_to_xy(shot, 0.0);
+        let dng = dng_colour(&tags, &DngWhite::Stated(shot_xy), &t, Some(&look)).unwrap();
+        let back = as_shot_white_of(&dng, None);
+        assert!((back.x - shot_xy.x).abs() < 1e-6 && (back.y - shot_xy.y).abs() < 1e-6, "as shot {back:?}, stated {shot_xy:?}");
+        let grey = |m: Mat3| {
+            let g = m.apply([1.0; 3]);
+            [g[0] / g[1], g[2] / g[1]]
+        };
+        let merged = grey(rebalance(&dng, back, temp_tint_to_xy(set, 0.0)).unwrap());
+        let adapt = |xy| lightcraft_color::cct::wb_matrix(&lightcraft_color::REC2020, xy);
+        let source = grey(adapt(temp_tint_to_xy(set, 0.0)).mul(&adapt(shot_xy).inverse().unwrap()));
+        for i in 0..2 {
+            let off = (merged[i] / source[i]).log2().abs();
+            assert!(off < 0.35, "{shot} K to {set} K: grey turns {merged:?}, the source's {source:?}");
+        }
+    }
+}
+
 /// Photo Merge gives a panorama the white balance of its frames' vendor multipliers (issue #1144). A raw without
 /// colour matrices (CR2, NEF…) is merged with the tags above, whose neutral is that white balance already: taking
 /// it from the multipliers again leaves the merged DNG rendering as the tags do.

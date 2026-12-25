@@ -24,6 +24,8 @@ data class MergeServer(
     val seenAt: Long = 0,
     /** It is at work, and looks at the library once more before it ends; until then at most (it says so again as it goes on). 0: it isn't. Null: it never said, being a worker from before it developed photos. */
     val awake: Long? = null,
+    /** Its program knows the brackets of rolling client albums ([AutoMerge]) and develops merged photos with their own look. */
+    val sets: Boolean = false,
     val use: Boolean = true,
     val useAt: Long = 0,
     /** The server's own device id. */
@@ -125,13 +127,16 @@ const val SERVER_DEVELOP_WAIT_MS = 10L * 60 * 1000
 /** Whether it says at [now] that it is at work (no further ahead than it ever says: its clock may be wrong). */
 fun MergeServer.awakeAt(now: Long): Boolean = on && (awake ?: 0) > now && awake!! <= now + 2 * SERVER_AWAKE_MS
 
+/** The owner's [server] can develop [p]: one that develops merged photos is newer. */
+private fun MergeServer.takes(p: ClientPhoto): Boolean = develops && (p.set == null || sets)
+
 /**
  * Until when (ms) photo [p] of this album is left to the owner's [server]: [SERVER_DEVELOP_WAIT_MS]
  * after it was asked for, and as long as the server is at work, 6 hours at most. 0: not at all.
  */
 fun ClientAlbum.serverHas(p: ClientPhoto, server: MergeServer?, now: Long): Long {
     val r = rolling?.takeIf { it.server } ?: return 0
-    if (server?.on != true || !server.develops) return 0
+    if (server?.on != true || !server.takes(p)) return 0
     // (paused, or given to the server only now: it couldn't begin before)
     val asked = maxOf(p.asked ?: 0, p.at, r.at)
     // a time far from here yet is a wrong clock's: not waited for
@@ -146,12 +151,16 @@ const val SERVER_WAIT_MS = 20L * 60 * 1000
 /**
  * Until when (ms) a phone leaves [set] to the owner's server: [SERVER_WAIT_MS] after it was asked
  * for, or after the server last did something (it may have others to make first). 0: not at all.
+ * A client waits for the bracket of a rolling album: that is left to it for [SERVER_DEVELOP_WAIT_MS], and
+ * only when the album is developed there.
  */
 fun MergeState.serverHas(set: MergeSet): Long {
     val s = server?.takeIf { it.on } ?: return 0
+    if (set.auto != null && (!set.auto.server || !s.sets)) return 0
+    val wait = if (set.auto != null) SERVER_DEVELOP_WAIT_MS else SERVER_WAIT_MS
     val asked = if (set.decision == MergeDecision.MERGE) set.decisionAt else maxOf(set.foundAt, set.decisionAt)
     val alive = sets.values.filter { it.workDevice == s.device }.maxOfOrNull { it.workAt } ?: 0
-    return minOf(maxOf(asked, alive, s.seenAt) + SERVER_WAIT_MS, asked + MERGE_LEASE_MS)
+    return minOf(maxOf(asked, alive, s.seenAt) + wait, asked + MERGE_LEASE_MS)
 }
 
 /**
