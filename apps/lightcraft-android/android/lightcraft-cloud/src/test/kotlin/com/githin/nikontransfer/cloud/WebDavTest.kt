@@ -33,6 +33,10 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
     /** Answer hrefs as full URLs. */
     var fullHrefs = false
     var password = "pw"
+    /** The next N folder lists stop half-way. */
+    var cutLists = 0
+    /** A path listed with an error of its own (its properties couldn't be read). */
+    var unreadable: String? = null
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val url get() = "http://127.0.0.1:${server.address.port}$root"
 
@@ -111,7 +115,7 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
                 val depth = ex.requestHeaders.getFirst("Depth")
                 val xml = StringBuilder("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">""")
                 fun href(p: String) = (if (fullHrefs) "http://127.0.0.1:${server.address.port}" else "") + p.replace(" ", "%20")
-                fun file(p: String, size: Int) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>$size</d:getcontentlength><d:getetag>&quot;${files[p]?.contentHashCode()}-$size&quot;</d:getetag></d:prop></d:propstat></d:response>")
+                fun file(p: String, size: Int) = if (p == unreadable) xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:getcontentlength/></d:prop><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:propstat></d:response>") else xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>$size</d:getcontentlength><d:getetag>&quot;${files[p]?.contentHashCode()}-$size&quot;</d:getetag></d:prop></d:propstat></d:response>")
                 fun dir(p: String) = xml.append("<d:response><d:href>${href(p)}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>")
                 val asDir = if (path.endsWith("/")) path else "$path/"
                 when {
@@ -128,7 +132,7 @@ class FakeDav(private val root: String = "/dav/LightCraft/") : AutoCloseable {
                     files.containsKey(path) -> file(path, files[path]!!.size)
                     else -> return ex.sendResponseHeaders(404, -1)
                 }
-                xml.append("</d:multistatus>")
+                if (cutLists > 0) cutLists-- else xml.append("</d:multistatus>")
                 val bytes = xml.toString().toByteArray()
                 ex.sendResponseHeaders(207, bytes.size.toLong())
                 ex.responseBody.write(bytes)
@@ -320,6 +324,35 @@ class WebDavTest {
         } finally {
             servers.values.forEach { it.close() }
         }
+    }
+
+    @Test
+    fun `a folder list cut short is asked for again, and never taken for a shorter one`() {
+        val p = provider()
+        p.putPlain(listOf("Photos", "a.jpg"), ByteArraySource(ByteArray(10) { 1 }))
+        p.put(ObjectName.VAULT, ByteArraySource(ByteArray(10) { 2 }))
+        dav.cutLists = 2
+        assertEquals(listOf("a.jpg"), p.listPlain(listOf("Photos")).map { it.name })
+        dav.cutLists = 1
+        assertEquals(1, p.list("").size)
+        dav.cutLists = 100
+        assertFailsWith<CloudException.Transient> { p.listPlain(listOf("Photos")) }
+        assertFailsWith<CloudException.Transient> { p.list("") }
+    }
+
+    @Test
+    fun `a file the server can't describe is listed as not known`() {
+        val p = provider()
+        for (n in listOf("a.jpg", "b.jpg")) p.putPlain(listOf("Photos", n), ByteArraySource(ByteArray(10) { 1 }))
+        dav.unreadable = "/dav/Photos/a.jpg"
+        assertEquals(mapOf("a.jpg" to false, "b.jpg" to true), p.listPlain(listOf("Photos")).associate { it.name to it.known })
+    }
+
+    @Test
+    fun `plain files never go into the app's own folder`() {
+        val p = provider()
+        assertFailsWith<CloudException.Denied> { p.putPlain(listOf("LightCraft", "blobs", "x.jpg"), ByteArraySource(ByteArray(10) { 1 })) }
+        assertTrue(dav.files.isEmpty())
     }
 
     @Test

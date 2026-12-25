@@ -112,6 +112,17 @@ class Fleet(
     }
 
     /**
+     * Whether [e]'s copy on [account] is a file of the user's own, which the library only reads
+     * where it is ([PlainKey.isOwnFile]): in a folder read in place, or moved out of one. Not so for
+     * a backup copy the library itself made of a file it reads on another account.
+     */
+    fun ownFile(e: Entry, account: String): Boolean {
+        val k = e.replicas[account] ?: return false
+        if (!PlainKey.isOwnFile(k)) return false
+        return inPlace(e, account) || e.replicas.keys.none { it != account && inPlace(e, it) }
+    }
+
+    /**
      * Folders the library reads in place without [PlacementRules.sources] naming them (the rules
      * were written over): found from the files taken in there ([DriveSync.adoptPlain] gives each
      * an id made from its account and place, so a backup copy elsewhere isn't mistaken for one).
@@ -169,7 +180,8 @@ class Fleet(
      * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose. Rebalancing
      * doesn't move it.
      */
-    fun keptWhereItIs(e: Entry, account: String): Boolean = ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e) || archived(e)
+    fun keptWhereItIs(e: Entry, account: String): Boolean =
+        ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e) || archived(e) || ownFile(e, account)
 
     /**
      * Whether [e] is in an archived folder ([PlacementRules.archivedFolders], or below one) while
@@ -274,16 +286,33 @@ class Fleet(
         }
     }
 
-    /** The provider key of [content] already stored on [account] by some entry, if any (identical files share one blob). */
-    private fun storedBlob(content: ContentId, account: String): String? =
-        manifest.entries().mapNotNull { e -> if (e.content == content) e.replicas[account]?.takeUnless { PlainKey.isPlain(it) } else null }.firstOrNull()
+    /**
+     * The provider key of [content] ([size] bytes) already stored on [account] by some entry, if any
+     * (identical files share one blob), after looking that the blob is there, to its end: a copy
+     * another file is about to lose its own for isn't taken from the record alone.
+     */
+    private fun storedBlob(content: ContentId, account: String, size: Long): String? {
+        val key = manifest.entries().mapNotNull { e -> if (e.content == content) e.replicas[account]?.takeUnless { PlainKey.isPlain(it) } else null }.firstOrNull() ?: return null
+        return key.takeIf { runCatching { account(account)!!.provider.getRange(RemoteRef(it), size, 1).size == 1 }.getOrDefault(false) }
+    }
+
+    /** Tells whether a provider really read (sent) the data, or kept a blob it had. */
+    private class SentSource(private val source: ByteSource) : ByteSource by source {
+        @Volatile var sent = false
+        override fun read(position: Long, dst: ByteArray, off: Int, len: Int) {
+            sent = true
+            source.read(position, dst, off, len)
+        }
+    }
 
     /**
      * Store [data] (with content id [content], from a first pass over it) as the file [entry] with
      * [copies] copies: placed, encrypted while it's sent, and recorded. A new entry is kept only
      * when an account took the file. Returns the accounts it is now on.
      * [plain]: keep it as a plain copy at that path (folder names, then the file's) on accounts
-     * that can ([Provider.plainFiles]); others get an encrypted copy.
+     * that can ([Provider.plainFiles]); others get an encrypted copy. [onStored] is told each copy
+     * and whether it was really sent now (not `fresh`: the account had that blob already, maybe
+     * another file's, so it isn't the caller's to delete).
      */
     fun storeFile(
         entry: Entry,
@@ -291,22 +320,26 @@ class Fleet(
         data: ByteSource,
         content: ContentId,
         onProgress: (Long) -> Unit = {},
-        onStored: (account: String, key: String) -> Unit = { _, _ -> },
+        onStored: (account: String, key: String, fresh: Boolean) -> Unit = { _, _, _ -> },
         plain: List<String>? = null,
     ): List<String> {
         val existing = manifest.get(entry.id)
-        val created = existing == null || existing.content != content || existing.trashed
+        val replacing = existing != null && existing.content != content
         when {
             existing == null -> record(OpKind.Create(entry.copy(content = content, size = data.size, replicas = emptyMap(), trashed = false)))
-            existing.content != content -> {
-                record(OpKind.SetContent(entry.id, content, data.size))
-                for (a in existing.replicas.keys) record(OpKind.RemoveReplica(entry.id, a))
-                if (existing.trashed) record(OpKind.SetTrashed(entry.id, false))
-                record(OpKind.SetAvailability(entry.id, entry.availability))
-            }
-            existing.trashed -> record(OpKind.SetTrashed(entry.id, false))
+            !replacing && existing.trashed -> record(OpKind.SetTrashed(entry.id, false))
         }
-        val holding = manifest.get(entry.id)!!.replicas.keys.filter { account(it) != null }
+        // new content for an entry is recorded once a copy of it is stored: until then the entry keeps the old one
+        var replaced = false
+        fun replace() {
+            if (!replacing || replaced) return
+            replaced = true
+            record(OpKind.SetContent(entry.id, content, data.size))
+            for (a in existing!!.replicas.keys) record(OpKind.RemoveReplica(entry.id, a))
+            if (existing.trashed) record(OpKind.SetTrashed(entry.id, false))
+            record(OpKind.SetAvailability(entry.id, entry.availability))
+        }
+        val holding = if (replacing) emptyList() else manifest.get(entry.id)!!.replicas.keys.filter { account(it) != null }
         val wanted = copies.coerceIn(1, Placement.MAX_COPIES)
         if (holding.size >= wanted) return holding
         val targets = try {
@@ -321,19 +354,22 @@ class Fleet(
         for (id in targets) {
             val a = account(id) ?: continue
             try {
+                var fresh = true
                 val key = if (plain != null && a.provider.plainFiles) {
                     PlainKey.of(a.provider.putPlain(plain, data, onProgress)).also {
                         a.quota = a.quota?.let { q -> q.copy(used = q.used + data.size) }
                     }
-                } else storedBlob(content, id) ?: run {
-                    val cipher = EncryptingSource(dataKey, data, rng)
+                } else storedBlob(content, id, data.size)?.also { fresh = false } ?: run {
+                    val cipher = SentSource(EncryptingSource(dataKey, data, rng))
                     a.provider.put(name, cipher, onProgress).key.also {
-                        a.quota = a.quota?.let { q -> q.copy(used = q.used + cipher.size) }
+                        fresh = cipher.sent
+                        if (fresh) a.quota = a.quota?.let { q -> q.copy(used = q.used + cipher.size) }
                     }
                 }
                 a.note(true)
+                replace()
                 record(OpKind.AddReplica(entry.id, id, key))
-                onStored(id, key)
+                onStored(id, key, fresh)
                 stored += id
             } catch (e: CloudException) {
                 a.note(false)
@@ -341,7 +377,7 @@ class Fleet(
             }
         }
         if (stored.isEmpty() && holding.isEmpty()) {
-            if (existing == null && created) record(OpKind.Delete(entry.id))
+            if (existing == null) record(OpKind.Delete(entry.id))
             throw firstError ?: CloudException.QuotaExceeded()
         }
         return holding + stored
@@ -349,8 +385,11 @@ class Fleet(
 
     /**
      * Store small [data] as [id] on every account that accepts uploads (LightCraft's "everywhere"
-     * items, like the drive's `meta.drive`); with [only], on those of [only]. Returns the previous
-     * content's copies, now unused.
+     * items, like the drive's `meta.drive`), or on every account when none does: the library's own
+     * records always have a home; with [only], on those of [only] that do. It is stored first and
+     * recorded after: when no account takes it this throws, and the entry keeps the content and
+     * copies it had. Returns the previous content's copies, now unused: delete them only once a
+     * manifest without them is saved.
      */
     fun storeEverywhere(
         id: String,
@@ -363,8 +402,21 @@ class Fleet(
         val existing = manifest.get(id)
         val same = existing != null && existing.content == content && !existing.trashed
         val open = accounts.filter { it.settings.acceptsUploads && (only == null || it.id in only) }
+            .ifEmpty { if (only == null) accounts else emptyList() }
         val holding = if (same) existing!!.replicas.keys.filter { account(it) != null } else emptyList()
-        if (same && open.all { it.id in holding }) return emptyList()
+        if (same && holding.isNotEmpty() && open.all { it.id in holding }) return emptyList()
+        val bytes = ByteArraySource(data)
+        val stored = ArrayList<Pair<String, String>>()
+        var firstError: Exception? = null
+        for (a in open) {
+            if (a.id in holding) continue
+            try {
+                stored += a.id to a.provider.put(ObjectName.blob(content), EncryptingSource(dataKey, bytes, rng)).key
+            } catch (e: CloudException) {
+                firstError = firstError ?: e
+            }
+        }
+        if (stored.isEmpty() && holding.isEmpty()) throw firstError ?: CloudException.QuotaExceeded("no storage account can take the library's own records")
         var gone = emptyList<Triple<String, String, ContentId>>()
         if (!same) {
             if (existing == null) {
@@ -379,25 +431,12 @@ class Fleet(
             }
             record(OpKind.SetAvailability(id, level))
         }
-        val bytes = ByteArraySource(data)
-        var stored = 0
-        var firstError: Exception? = null
-        for (a in open) {
-            if (a.id in holding) continue
-            try {
-                val key = a.provider.put(ObjectName.blob(content), EncryptingSource(dataKey, bytes, rng)).key
-                record(OpKind.AddReplica(id, a.id, key))
-                stored++
-            } catch (e: CloudException) {
-                firstError = firstError ?: e
-            }
-        }
-        if (stored == 0 && holding.isEmpty() && firstError != null) throw firstError
+        for ((a, key) in stored) record(OpKind.AddReplica(id, a, key))
         return gone
     }
 
     /**
-     * Move [entry]'s copy off the account [from] to another one placement picks (not [from]; at a
+     * Move [entry]'s copy off the account [from] to another one placement picks (not [from], nor one of [avoid]; at a
      * slower level when no account is fast enough for the one asked):
      * read from [from] a segment at a time, checked (each segment, then the content id), and
      * encrypted afresh while it's sent. The new copy is recorded and the one on [from] dropped
@@ -405,7 +444,7 @@ class Fleet(
      * is on now and the new copy's key. A copy that doesn't read back as its content is [CloudException.Corrupt], and
      * nothing is recorded.
      */
-    fun moveReplica(entry: Entry, from: String, onProgress: (Long) -> Unit = {}): Pair<String, String> {
+    fun moveReplica(entry: Entry, from: String, avoid: Collection<String> = emptySet(), onProgress: (Long) -> Unit = {}): Pair<String, String> {
         val content = entry.content ?: throw CloudException.Corrupt("${entry.id} has no content")
         val key = entry.replicas[from] ?: throw CloudException.NotFound("${entry.id} has no copy on $from")
         val source = account(from) ?: throw CloudException.NotFound("no account $from")
@@ -415,7 +454,7 @@ class Fleet(
         var lastError: CloudException? = null
         while (target == null && level != null) {
             try {
-                target = targets(entry.size, level, 1, listOf(from)).first()
+                target = targets(entry.size, level, 1, avoid + from).first()
             } catch (e: CloudException.QuotaExceeded) {
                 lastError = e
                 level = level.slower()
@@ -454,7 +493,7 @@ class Fleet(
             throw CloudException.Denied("${entry.name} already has a copy on $target; remove it first")
         }
         if (!checked && !asPlain) throw CloudException.Denied("${entry.name} must be read whole once before it can be encrypted")
-        val newKey = (if (asPlain) null else storedBlob(content, target)) ?: run {
+        val newKey = (if (asPlain) null else storedBlob(content, target, entry.size)) ?: run {
             val reader = source.provider.openStored(dataKey, key, entry.size)
             val data = if (checked) VerifyingSource(reader, content) else reader
             val sent: Long
@@ -474,7 +513,8 @@ class Fleet(
             try {
                 (data as? VerifyingSource)?.verify()
             } catch (e: SourceChangedException) {
-                runCatching { a.provider.deleteStored(stored) }
+                // what was just sent isn't the file: it goes, unless another file has the same blob there
+                deleteUnused(listOf(Triple(target, stored, content)))
                 throw CloudException.Corrupt("${entry.name}: the copy on $from doesn't read back as its content")
             }
             a.quota = a.quota?.let { q -> q.copy(used = q.used + sent) }
@@ -485,8 +525,14 @@ class Fleet(
         return newKey
     }
 
-    /** Delete copies of content no entry uses any more on that account (identical files share a blob). */
-    fun deleteUnused(gone: List<Triple<String, String, ContentId>>) {
+    /**
+     * Delete copies of content no entry uses any more on that account (identical files share a
+     * blob). The last guard of the user's own files: one the library only reads where it is
+     * ([PlainKey.isOwnFile], an archive read in place) is never deleted, whoever asks, unless it is
+     * named in [own] (account and key): the user asked for that very file to be deleted on the
+     * drive, or it is a copy the library made itself.
+     */
+    fun deleteUnused(gone: List<Triple<String, String, ContentId>>, own: Set<Pair<String, String>> = emptySet()) {
         if (gone.isEmpty()) return
         // a blob is shared by every entry with its content; a plain copy belongs to the one entry naming it
         val used = HashSet<Pair<String, ContentId>>()
@@ -498,6 +544,7 @@ class Fleet(
         for ((account, key, content) in gone) {
             val inUse = if (PlainKey.isPlain(key)) (account to PlainKey.remote(key).key) in plainUsed else (account to content) in used
             if (inUse) continue
+            if (PlainKey.isOwnFile(key) && (account to key) !in own) continue
             runCatching { account(account)?.provider?.deleteStored(key) }
         }
     }
@@ -697,13 +744,25 @@ class Fleet(
         val highest = listings.values.filterNotNull().flatten()
             .mapNotNull { ObjectName.snapshotClock(it.name) ?: ObjectName.indexClock(it.name) }
             .maxWithOrNull { x, y -> java.lang.Long.compareUnsigned(x, y) }
-        if (highest != null && java.lang.Long.compareUnsigned(manifest.clock, highest) <= 0) manifest.advanceClock(highest + 1)
+        manifest.advanceClock(ownClock(maxOf(manifest.clock, (highest ?: 0) + 1)))
         return if (writeParts) saveParts(listings) else saveSnapshot()
     }
 
+    /**
+     * The first clock from [from] on that is this device's to name a manifest with: every device
+     * takes its own of each [CLOCK_STEP] numbers, so two that save at the same moment don't
+     * write the same name (one's changes would stay unseen until it saved again). Any app reads
+     * them: a clock only has to go up.
+     */
+    private fun ownClock(from: Long): Long {
+        val mine = sha256(device.toByteArray(Charsets.UTF_8)).let { ((it[0].toLong() and 0xff) shl 8) or (it[1].toLong() and 0xff) }
+        return from + Math.floorMod(mine - from, CLOCK_STEP)
+    }
+
     private fun saveSnapshot(): List<Pair<String, Exception>> {
-        val cipher = BlobCrypto.encrypt(dataKey, manifest.toSnapshot(), rng)
-        val name = ObjectName.snapshot(manifest.clock)
+        val (clock, json) = manifest.snapshotNow()
+        val cipher = BlobCrypto.encrypt(dataKey, json, rng)
+        val name = ObjectName.snapshot(clock)
         val errors = ArrayList<Pair<String, Exception>>()
         var saved = 0
         for (a in accounts) {
@@ -724,11 +783,10 @@ class Fleet(
     }
 
     private fun saveParts(listings: Map<Account, List<Listed>?>): List<Pair<String, Exception>> {
-        val clock = manifest.clock
-        var list = parts.parts(manifest)
+        var (clock, list) = parts.partsNow(manifest)
         if (list.any { parts.stored(it.id) == null }) {
             parts.reset()
-            list = parts.parts(manifest)
+            parts.partsNow(manifest).let { clock = it.first; list = it.second }
         }
         val index = parts.index(clock, list)
         val name = ObjectName.index(clock)
@@ -814,7 +872,9 @@ class Fleet(
     /** An entry's content from any account holding it, decrypted and checked against its id. */
     fun restore(entry: Entry): ByteArray {
         val content = entry.content ?: throw CloudException.Corrupt("${entry.id} has no content")
-        var last: Exception = CloudException.NotFound()
+        var last: CloudException = CloudException.NotFound()
+        /** An account that couldn't be read for now: said before one that doesn't have it. */
+        var later: CloudException? = null
         for ((accountId, key) in readOrder(entry)) {
             val a = account(accountId) ?: continue
             try {
@@ -833,13 +893,16 @@ class Fleet(
                 last = CloudException.Corrupt("${entry.id} came back as other content")
             } catch (e: CloudException) {
                 a.note(false)
-                last = e
+                if (e is CloudException.NotFound || e is CloudException.Corrupt) last = e else later = later ?: e
             }
         }
-        throw last
+        throw later ?: last
     }
 
     companion object {
+        /** How many devices can name a manifest at the same moment without two taking the same name ([ownClock]). */
+        private const val CLOCK_STEP = 1L shl 16
+
         const val KEEP_SNAPSHOTS = 2
         /** Indexes kept on each account ([ManifestParts]). */
         const val KEEP_INDEXES = 4

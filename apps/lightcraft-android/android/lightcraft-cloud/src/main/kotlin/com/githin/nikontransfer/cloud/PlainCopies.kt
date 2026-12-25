@@ -27,6 +27,13 @@ object PlainKey {
     /** Whether the copy's content was checked against the entry's content id. */
     fun isChecked(key: String): Boolean = key.startsWith(PREFIX)
 
+    /**
+     * Whether the copy is to be taken for a file of the user's own, which the library only reads
+     * where it is and never wrote (a folder of photos taken in, [DriveSync.adoptPlain]): not the
+     * library's to delete. [Fleet.ownFile] tells more surely, given the whole entry.
+     */
+    fun isOwnFile(key: String): Boolean = key.startsWith(UNCHECKED) && key.startsWith("/", UNCHECKED.length)
+
     fun of(ref: RemoteRef, checked: Boolean = true): String = (if (checked) PREFIX else UNCHECKED) + ref.key
 
     /** The provider's reference of a copy's key (plain or not). */

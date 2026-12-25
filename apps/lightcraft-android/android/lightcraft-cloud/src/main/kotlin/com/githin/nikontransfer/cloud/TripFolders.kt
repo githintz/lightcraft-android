@@ -123,9 +123,9 @@ object TripFolders {
         folders.merge(read(sync))
         val fleet = sync.fleet
         val gone = fleet.storeEverywhere(AlbumFolders.ID, AlbumFolders.NAME, Availability.INSTANT, folders.toJson())
-        fleet.saveManifest()
+        val missed = fleet.saveManifest()
         // only now that the saved manifest no longer refers to them
-        fleet.deleteUnused(gone)
+        if (missed.isEmpty()) fleet.deleteUnused(gone)
     }
 
     /**

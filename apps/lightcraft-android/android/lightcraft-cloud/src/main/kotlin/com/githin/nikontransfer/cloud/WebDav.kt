@@ -118,9 +118,8 @@ class WebDavProvider(
         if (path.isNotEmpty()) PlainPath.check(path)
         if (path.firstOrNull() == appFolder) throw CloudException.Denied("that is the library's own folder")
         val dir = plainBase + path.joinToString("") { enc(it) + "/" }
-        val r = call("list", "PROPFIND", dir, listOf("Depth" to "1", XML), ByteArraySource(PROPFIND_PLAIN.toByteArray()), maxResponse = LIST_MAX)
+        val r = listing(dir, PROPFIND_PLAIN)
         if (r.status == 404) throw CloudException.NotFound(path.joinToString("/"))
-        if (r.status != 207) throw error("list", r)
         val base = decode(plainBase) ?: throw CloudException.Corrupt("bad server path")
         val here = base + path.joinToString("") { "$it/" }
         val out = ArrayList<PlainListed>()
@@ -138,7 +137,7 @@ class WebDavProvider(
             val size = elements(resp, "getcontentlength").firstOrNull()?.trim()?.toLongOrNull() ?: 0
             val stamp = elements(resp, "getetag").firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 ?: elements(resp, "getlastmodified").firstOrNull()?.trim().orEmpty()
-            out += PlainListed(name, folder, if (folder) 0 else size, stamp, RemoteRef("/" + (path + name).joinToString("/")))
+            out += PlainListed(name, folder, if (folder) 0 else size, stamp, RemoteRef("/" + (path + name).joinToString("/")), known = told(resp))
             if (out.size >= MAX_LISTED) throw CloudException.Transient("more than $MAX_LISTED files in one folder on \"$label\"")
         }
         return out.sortedBy { it.name }
@@ -192,6 +191,7 @@ class WebDavProvider(
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
         config.maxFileSize?.let { if (data.size > it) throw CloudException.TooLarge(data.size, it) }
         PlainPath.check(path)
+        if (path.firstOrNull() == appFolder) throw CloudException.Denied("that is the library's own folder")
         var dir = plainBase
         for (seg in path.dropLast(1)) {
             dir += enc(seg) + "/"
@@ -371,9 +371,9 @@ class WebDavProvider(
             val dir = queue.removeFirst()
             if (!visited.add(dir) || dir.count { it == '/' } >= ObjectName.MAX_DEPTH) continue
             if (visited.size > MAX_FOLDERS) throw CloudException.Transient("more than $MAX_FOLDERS folders on \"$label\"")
-            val r = call("list", "PROPFIND", dir, listOf("Depth" to "1", XML), ByteArraySource(PROPFIND_LIST.toByteArray()), maxResponse = LIST_MAX)
+            val r = listing(dir, PROPFIND_LIST)
             if (r.status == 404 && dir == start) return emptyList()
-            if (r.status != 207) throw error("list", r)
+            if (r.status == 404) throw error("list", r)
             knownDirs += dir
             for (resp in responses(r.text)) {
                 val href = elements(resp, "href").firstOrNull()?.trim() ?: continue
@@ -390,6 +390,31 @@ class WebDavProvider(
             }
         }
         return out.sortedBy { it.name.value }
+    }
+
+    /**
+     * The server's list of the folder [dir] (HTTP 207, or 404 when there is none), once it is seen to
+     * end as it should: one cut short on the way would pass for a folder with fewer files. Asked
+     * for again a few times first.
+     */
+    private fun listing(dir: String, props: String): HttpResponse {
+        var attempt = 0
+        while (true) {
+            val r = call("list", "PROPFIND", dir, listOf("Depth" to "1", XML), ByteArraySource(props.toByteArray()), maxResponse = LIST_MAX)
+            if (r.status == 404) return r
+            if (r.status != 207) throw error("list", r)
+            if (END.containsMatchIn(r.text)) return r
+            if (attempt >= LIST_RETRIES) throw CloudException.Transient("\"$label\" sent only part of a folder's list")
+            backoff(attempt++, null)
+        }
+    }
+
+    /** Whether the server could say what the listed [resp] is: no error for it, nor for all its properties. */
+    private fun told(resp: String): Boolean {
+        fun ok(status: String) = status.trim().split(' ').getOrNull(1)?.startsWith("2") ?: true
+        val props = PROPSTAT.findAll(resp).map { elements(it.value, "status").firstOrNull() }.toList()
+        val own = elements(PROPSTAT.replace(resp, ""), "status").firstOrNull()
+        return (own == null || ok(own)) && (props.isEmpty() || props.any { it == null || ok(it) })
     }
 
     /** The object name below the base for an `href` from a PROPFIND reply (a path or a full URL), null when outside it. */
@@ -422,6 +447,9 @@ class WebDavProvider(
         private const val NS = "(?:[A-Za-z_][\\w.-]*:)?"
         private val RESPONSE = Regex("<${NS}response\\b[^>]*>(.*?)</${NS}response\\s*>", RegexOption.DOT_MATCHES_ALL)
         private val COLLECTION = Regex("<${NS}collection\\b")
+        private val PROPSTAT = Regex("<${NS}propstat\\b[^>]*>.*?</${NS}propstat\\s*>", RegexOption.DOT_MATCHES_ALL)
+        private val END = Regex("</${NS}multistatus\\s*>|<${NS}multistatus\\b[^>]*/>")
+        private const val LIST_RETRIES = 2
         private val ENTITY = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);")
 
         internal fun responses(xml: String): List<String> = RESPONSE.findAll(xml).map { it.groupValues[1] }.toList()

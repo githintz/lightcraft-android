@@ -455,6 +455,10 @@ class Manifest {
         return names.asReversed()
     }
 
+    /** The snapshot and the clock it was taken at, as one. */
+    @Synchronized
+    fun snapshotNow(): Pair<Long, ByteArray> = clock to toSnapshot()
+
     @Synchronized
     fun toSnapshot(): ByteArray = buildJsonObject {
         put("format", JsonPrimitive(FORMAT))

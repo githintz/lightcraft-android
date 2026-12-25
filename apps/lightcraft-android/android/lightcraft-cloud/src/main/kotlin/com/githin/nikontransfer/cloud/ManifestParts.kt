@@ -55,14 +55,19 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
      * The parts that make up [manifest] now, each kept in [store] (encrypted). Only the parts
      * with a record changed since the last call are written again.
      */
+    fun parts(manifest: Manifest): List<Part> = partsNow(manifest).second
+
+    /** [parts], and the manifest's clock at that very moment (none of their records is newer). */
     @Synchronized
-    fun parts(manifest: Manifest): List<Part> {
+    fun partsNow(manifest: Manifest): Pair<Long, List<Part>> {
+        var clock = 0L
         if (manifest !== last) {
             last = manifest
             shards = 0
         }
         val dirty = HashSet<Int>()
         val copies = manifest.withRecords { records ->
+            clock = manifest.clock
             val n = shardCount(records.size)
             if (n != shards) {
                 shards = n
@@ -96,7 +101,7 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
             if (!store.has(id)) store.put(id, BlobCrypto.encrypt(dataKey, gzip(json), rng))
             ids[s] = Part(id, recs.size)
         }
-        return ids.filterNotNull().also { list -> noteMerged(manifest, list.map { it.id }) }
+        return clock to ids.filterNotNull().also { list -> noteMerged(manifest, list.map { it.id }) }
     }
 
     /**
@@ -381,11 +386,10 @@ object LocalManifest {
         dir.mkdirs()
         // what the manifest took in so far, noted before its parts are made: all of it is in them
         val merged = parts.mergedKeys(manifest)
-        val clock = manifest.clock
-        var list = parts.parts(manifest)
+        var (clock, list) = parts.partsNow(manifest)
         if (list.any { parts.stored(it.id) == null }) {
             parts.reset()
-            list = parts.parts(manifest)
+            parts.partsNow(manifest).let { clock = it.first; list = it.second }
         }
         val index = File(dir, INDEX_FILE)
         val previous = index.takeIf { it.isFile }?.readBytes()

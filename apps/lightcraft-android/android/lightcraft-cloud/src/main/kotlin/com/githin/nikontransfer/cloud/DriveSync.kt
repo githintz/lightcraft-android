@@ -30,9 +30,10 @@ data class PhotoFile(val name: String, val source: ByteSource, val captured: Loc
 /**
  * What moving an account's copies elsewhere did: [moved] copied to another account, [dropped]
  * (another account already had a copy), what [failed] (name and why), and how many copies are
- * [left] on it.
+ * [left] on it. [stays]: files of the user's own read in place there, which left the library and
+ * stay on the drive as they are.
  */
-data class DrainResult(val moved: Int, val dropped: Int, val failed: List<Pair<String, String>>, val left: Int)
+data class DrainResult(val moved: Int, val dropped: Int, val failed: List<Pair<String, String>>, val left: Int, val stays: Int = 0)
 
 sealed class UploadResult {
     abstract val entryId: String
@@ -73,6 +74,12 @@ class DriveSync private constructor(
     @Volatile private var pulled = false
     /** Stored copies of files deleted forever, deleted once a manifest without them is saved. */
     private val purge = ArrayList<Triple<String, String, ContentId>>()
+    /** Of [purge], the copies (account and key) that may go though they look like the user's own files ([Fleet.deleteUnused]). */
+    private val purgeOwn = HashSet<Pair<String, String>>()
+    /** Of [purge], copies of the library's own records that were replaced (its settings, dates…). */
+    private val purgeRecords = HashSet<Pair<String, String>>()
+    /** The last save didn't reach every account: what waits in [purge] is deleted after one that does. */
+    @Volatile private var purgeHeld = false
     /** Organising changes one at a time (an upload's own changes go on meanwhile: the manifest is thread-safe). */
     private val edits = Any()
     private var settingsContent: ContentId? = null
@@ -85,6 +92,10 @@ class DriveSync private constructor(
     /** Placement rules changed here and not saved yet. */
     @Volatile
     private var rulesChange: PlacementRules? = null
+    /** Files read in place that were deleted from the library only ([LeftOut]). */
+    private val leftOut = LeftOut()
+    private var leftOutContent: ContentId? = null
+    @Volatile private var leftOutChanged = false
 
     val manifest: Manifest get() = fleet.manifest
 
@@ -102,32 +113,81 @@ class DriveSync private constructor(
         fleet.loadManifest(fleet.manifest)
         if (!pulled) fleet.refreshQuotas()
         pulled = true
-        // read again only when another device saved new metadata (what was read is merged in already)
-        manifest.get(DriveMeta.ID)?.takeIf { it.content != null && it.content != metaContent }?.let { e ->
-            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
-                runCatching { DriveMeta.fromJson(bytes) }.getOrNull()?.let { m ->
-                    synchronized(meta) { meta.merge(m) }
-                    metaContent = e.content
-                }
-            }
-        }
+        // (one that can't be read for now stays unread: nothing is written over it, and what needs it waits)
+        unreadMeta()?.let { e -> later { readMeta(e) } }
         manifest.get(CloudSettingsEntry.ID)?.takeIf { it.content != settingsContent }?.let { e ->
-            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
-                val settings = CloudSettingsEntry.accounts(bytes)
-                for (a in fleet.accounts) settings[a.id]?.let { a.settings = it }
+            later {
+                val bytes = readRecord(e, "the library's account settings")
+                if (bytes != null) CloudSettingsEntry.accounts(bytes).let { s -> for (a in fleet.accounts) s[a.id]?.let { a.settings = it } }
                 settingsContent = e.content
                 settingsBytes = bytes
             }
         }
         synchronized(settingsChanges) { for ((id, s) in settingsChanges) if (s != null) fleet.account(id)?.settings = s }
-        manifest.get(PlacementRules.ID)?.takeIf { !it.trashed && it.content != rulesContent }?.let { e ->
-            runCatching { fleet.restore(e) }.getOrNull()?.let { bytes ->
-                runCatching { PlacementRules.fromJson(bytes) }.getOrNull()?.let { fleet.rules = it }
-                rulesContent = e.content
-            }
-        }
+        unreadRules()?.let { e -> later { readRules(e) } }
         rulesChange?.let { fleet.rules = it }
+        unreadLeftOut()?.let { e -> later { readLeftOut(e) } }
         persist()
+    }
+
+    /** Read a library record now if it can be; if not, it is tried again with the next [pull]. */
+    private fun later(read: () -> Unit) {
+        try {
+            read()
+        } catch (_: CloudException) {
+        }
+    }
+
+    /**
+     * The library's own record [e] (its rules, settings, dates and stars), null when it is lost: no
+     * copy of it is left on any account. [CloudException.Transient] when it can't be read for now.
+     */
+    private fun readRecord(e: Entry, what: String): ByteArray? = try {
+        fleet.restore(e)
+    } catch (x: CloudException) {
+        val lost = (x is CloudException.NotFound || x is CloudException.Corrupt) && e.replicas.keys.all { fleet.account(it) != null }
+        if (lost) null else throw CloudException.Transient("$what couldn't be read (${x.message})", x)
+    }
+
+    private fun unread(id: String, read: ContentId?): Entry? = manifest.get(id)?.takeIf { !it.trashed && it.content != null && it.content != read }
+
+    /** The record of dates and stars when it holds what this copy hasn't read, else null. */
+    private fun unreadMeta(): Entry? = unread(DriveMeta.ID, metaContent)
+
+    private fun readMeta(e: Entry) {
+        val m = readRecord(e, "the library's dates and stars")?.let { runCatching { DriveMeta.fromJson(it) }.getOrElse { throw CloudException.Corrupt("the library's dates and stars can't be read") } }
+        if (m != null) synchronized(meta) { meta.merge(m) }
+        metaContent = e.content
+    }
+
+    /** The placement rules as the library has them, from now on (kept on the phone too). */
+    private fun readRules(e: Entry) {
+        val bytes = readRecord(e, "the library's storage rules")
+        if (bytes != null) fleet.rules = PlacementRules.fromJson(bytes)
+        // lost: the ones this device read last are written again
+        else if (fleet.rules != PlacementRules()) { rulesChange = fleet.rules; changed() }
+        rulesContent = e.content
+    }
+
+    /**
+     * Before anything that moves, copies or places files by the rules: they have been read, now or
+     * before. Never by guesses: without its rules the library doesn't know its backup accounts, or
+     * which files it only reads.
+     */
+    private fun needRules() {
+        val e = unreadRules() ?: return
+        try {
+            readRules(e)
+        } catch (x: CloudException.Corrupt) {
+            throw CloudException.Transient("the library's storage rules can't be read", x)
+        }
+    }
+
+    private fun unreadLeftOut(): Entry? = unread(LeftOut.ID, leftOutContent)
+
+    private fun readLeftOut(e: Entry) {
+        readRecord(e, "the list of files left out")?.let { leftOut.merge(LeftOut.fromJson(it)) }
+        leftOutContent = e.content
     }
 
     /** The placement rules changed here and not saved yet, null when none. */
@@ -185,7 +245,7 @@ class DriveSync private constructor(
             val indexId = tier.indexId(fleet.device)
             // the index's last copies go once a manifest without them is saved
             val gone = fleet.storeEverywhere(indexId, indexId, Availability.STANDARD, ownThumbs(tier).toJson(), only = on)
-            if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+            purgeLater(gone)
             thumbIndexDirty -= tier
         }
         changed()
@@ -216,7 +276,7 @@ class DriveSync private constructor(
 
     /** The library's `cloud.placement` entry when it holds rules this copy hasn't read (nor changed itself), else null. */
     private fun unreadRules(): Entry? =
-        if (rulesChange != null) null else manifest.get(PlacementRules.ID)?.takeIf { !it.trashed && it.content != null && it.content != rulesContent }
+        if (rulesChange != null) null else unread(PlacementRules.ID, rulesContent)
 
     /**
      * Change the placement rules with [change], given the ones in force: the library's are read
@@ -225,10 +285,7 @@ class DriveSync private constructor(
      */
     @StorageManagerApi
     fun editPlacementRules(change: (PlacementRules) -> PlacementRules) = synchronized(edits) {
-        unreadRules()?.let { e ->
-            fleet.rules = PlacementRules.fromJson(fleet.restore(e))
-            rulesContent = e.content
-        }
+        unreadRules()?.let(::readRules)
         val next = change(fleet.rules)
         if (next != fleet.rules) setPlacementRules(next)
     }
@@ -274,11 +331,15 @@ class DriveSync private constructor(
 
     /**
      * Move every copy off [account], which stops taking new files first: a file another account
-     * (of this library, the phone's or not) has a copy of loses the one there; any other file is
+     * has a copy of (looked at: it is there, whole) loses the one there; any other file is
      * copied to an account placement picks, checked as it is read. The copies on [account] are
      * deleted once a manifest without them is saved. [afterEach] runs after each file (to save
      * now and then); [stop] ends it between files. A file that can't be moved (no room, a damaged
      * copy, the account unreachable) is listed and keeps its copy there.
+     *
+     * Files read in place there ([Fleet.ownFile], a photo archive) are the user's: they are never
+     * copied off nor deleted. Once everything else has gone they leave the library, with the
+     * rules' folders on that account, and stay on the drive as they are ([DrainResult.stays]).
      */
     @StorageManagerApi
     fun drain(
@@ -290,9 +351,10 @@ class DriveSync private constructor(
         checkWritable()
         check(pulled) { "pull() first" }
         val a = fleet.account(account) ?: throw CloudException.NotFound("no account $account on this device")
+        needRules()
         if (a.settings.acceptsUploads) setAccountSettings(account, a.settings.copy(acceptsUploads = false))
-        val known = fleet.accounts.map { it.id }.toSet() + skipped.map { it.first.id }
-        val todo = copiesOn(account)
+        val todo = copiesOn(account).filter { !fleet.ownFile(it, account) }
+        val look = Looker()
         var moved = 0
         var dropped = 0
         val failed = ArrayList<Pair<String, String>>()
@@ -304,23 +366,133 @@ class DriveSync private constructor(
             val total = BlobCrypto.encryptedLen(e.size)
             onProgress(i, todo.size, e.name, 0, total)
             try {
-                if (e.replicas.keys.any { it != account && it in known }) {
+                val others = (e.replicas - account).mapValues { (other, k) -> look.look(e, other, k) }
+                if (others.values.any { it == Seen.THERE }) {
                     fleet.record(OpKind.RemoveReplica(e.id, account))
                     dropped++
                 } else {
-                    val (to, newKey) = fleet.moveReplica(e, account) { onProgress(i, todo.size, e.name, it, total) }
+                    // copies the record names that aren't there (or are cut short) make room for a whole one
+                    for (other in others.filterValues { it == Seen.NOT }.keys) {
+                        fleet.record(OpKind.RemoveReplica(e.id, other))
+                        purgeLater(e, other, e.replicas.getValue(other), content)
+                    }
+                    val now = manifest.get(e.id) ?: continue
+                    val (to, newKey) = fleet.moveReplica(now, account, avoid = others.filterValues { it == Seen.UNKNOWN }.keys) { onProgress(i, todo.size, e.name, it, total) }
                     // deleted for good meanwhile: the new copy goes too
                     if (manifest.get(e.id) == null) fleet.deleteUnused(listOf(Triple(to, newKey, content)))
                     moved++
                 }
-                synchronized(purge) { purge += Triple(account, key, content) }
+                purgeLater(e, account, key, content)
                 changed()
             } catch (ex: CloudException) {
-                failed += e.name to (ex.message ?: ex.javaClass.simpleName)
+                val unseen = (e.replicas - account).keys.filter { fleet.account(it) != null }
+                failed += e.name to if (ex is CloudException.QuotaExceeded && unseen.isNotEmpty()) {
+                    "its other copy on ${unseen.joinToString { fleet.account(it)!!.provider.info.label }} couldn't be checked now"
+                } else ex.message ?: ex.javaClass.simpleName
             }
             afterEach()
         }
-        return DrainResult(moved, dropped, failed, copiesOn(account).size)
+        val left = copiesOn(account).count { !fleet.ownFile(it, account) }
+        val stays = if (left == 0 && !stop()) letGo(account) else 0
+        return DrainResult(moved, dropped, failed, left, stays)
+    }
+
+    /**
+     * The files read in place on [account] leave the library (with the folders left empty by it)
+     * and stay on the drive: only the record of them changes. How many.
+     */
+    @StorageManagerApi
+    private fun letGo(account: String): Int = synchronized(edits) {
+        val own = copiesOn(account).filter { fleet.ownFile(it, account) }
+        val emptied = HashSet<String>()
+        for (e in own) {
+            fleet.record(OpKind.RemoveReplica(e.id, account))
+            if (e.replicas.size > 1) continue
+            manifest.effectiveParent(e.id)?.let { emptied += it }
+            fleet.record(OpKind.Delete(e.id))
+            synchronized(meta) { meta.items.remove(e.id) }
+        }
+        // folders that only held these files, from the deepest up
+        val inside = HashMap<String, Int>()
+        for (e in manifest.entries()) manifest.effectiveParent(e.id)?.let { inside.merge(it, 1, Int::plus) }
+        val queue = ArrayDeque(emptied)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            if ((inside[id] ?: 0) > 0 || !id.startsWith(PREFIX) || manifest.get(id) == null) continue
+            val up = manifest.effectiveParent(id)
+            fleet.record(OpKind.Delete(id))
+            synchronized(meta) { meta.items.remove(id) }
+            if (up != null) { inside.merge(up, -1, Int::plus); queue += up }
+        }
+        editPlacementRules { r -> if (r.sources.any { it.account == account }) r.copy(sources = r.sources.filter { it.account != account }) else r }
+        if (own.isNotEmpty()) changed()
+        own.size
+    }
+
+    /** Files of the user's own that the library reads in place on [account] ([Fleet.ownFile]). */
+    fun ownFilesOn(account: String): Int = copiesOn(account).count { fleet.ownFile(it, account) }
+
+    /** [e]'s copy [key] on [account], dropped from the manifest, is deleted once that is saved. */
+    private fun purgeLater(e: Entry, account: String, key: String, content: ContentId, asked: Boolean = false) = synchronized(purge) {
+        purge += Triple(account, key, content)
+        // one that only looks like a file of the user's own: a copy the library made itself, or one they asked to delete
+        if (PlainKey.isOwnFile(key) && (asked || !fleet.ownFile(e, account))) purgeOwn += account to key
+    }
+
+    /** The copies [gone] of a record of the library's own, replaced by a newer one, are deleted once that is saved. */
+    private fun purgeLater(gone: List<Triple<String, String, ContentId>>) {
+        if (gone.isNotEmpty()) synchronized(purge) { purge += gone; for ((a, k) in gone) purgeRecords += a to k }
+    }
+
+    /** What a look at a stored copy found. */
+    private enum class Seen { THERE, NOT, UNKNOWN }
+
+    /**
+     * Looks whether a file's other copies are really there before one of them goes: each account's
+     * blobs and each folder of plain files listed once.
+     */
+    private inner class Looker {
+        private val blobs = HashMap<String, Map<String, Long>?>()
+        /** Null: can't be listed now. */
+        private val folders = HashMap<Pair<String, List<String>>, List<PlainListed>?>()
+
+        fun there(e: Entry, account: String, key: String): Boolean = look(e, account, key) == Seen.THERE
+
+        /** [e]'s copy [key] on [account]: there, as large as it should be; not (or damaged); or its account can't be asked now. */
+        fun look(e: Entry, account: String, key: String): Seen {
+            val a = fleet.account(account) ?: return Seen.UNKNOWN
+            val ref = PlainKey.remote(key)
+            fun seen(yes: Boolean) = if (yes) Seen.THERE else Seen.NOT
+            return try {
+                when {
+                    !PlainKey.isPlain(key) -> {
+                        val listed = blobs.getOrPut(account) { runCatching { a.provider.list("blobs/").associate { it.remote.key to it.size } }.getOrNull() } ?: return Seen.UNKNOWN
+                        val size = listed[key] ?: return Seen.NOT
+                        // (a listing without sizes: its end is read instead)
+                        if (size > 0) seen(size > e.size && size <= BlobCrypto.encryptedLen(e.size, BlobCrypto.MIN_SEGMENT))
+                        else seen(a.provider.getRange(ref, e.size, 1).size == 1)
+                    }
+                    ref.key.startsWith("/") -> {
+                        val path = ref.key.trim('/').split('/')
+                        val at = account to path.dropLast(1)
+                        if (at !in folders) folders[at] = try {
+                            a.provider.listPlain(path.dropLast(1))
+                        } catch (_: CloudException.NotFound) {
+                            emptyList()
+                        } catch (_: CloudException) {
+                            null
+                        }
+                        val f = (folders[at] ?: return Seen.UNKNOWN).firstOrNull { !it.folder && it.name == path.last() } ?: return Seen.NOT
+                        if (!f.known) Seen.UNKNOWN else seen(f.size == 0L || f.size == e.size)
+                    }
+                    else -> seen(e.size == 0L || a.provider.getRange(ref, e.size - 1, 1).size == 1)
+                }
+            } catch (_: CloudException.NotFound) {
+                Seen.NOT
+            } catch (_: CloudException) {
+                Seen.UNKNOWN
+            }
+        }
     }
 
     /** How far the main accounts are from the split rules' targets, and what has no backup copy. */
@@ -342,6 +514,7 @@ class DriveSync private constructor(
     ): StorageRunResult {
         checkWritable()
         check(pulled) { "pull() first" }
+        needRules()
         val moves = fleet.planMoves(maxBytes)
         var files = 0
         var bytes = 0L
@@ -351,7 +524,7 @@ class DriveSync private constructor(
             if (stop()) break
             val e = manifest.get(m.id)
             val content = e?.content
-            if (e == null || content == null || e.trashed || m.from !in e.replicas || m.to in e.replicas) { i++; continue }
+            if (e == null || content == null || e.trashed || m.from !in e.replicas || m.to in e.replicas || fleet.ownFile(e, m.from)) { i++; continue }
             val key = e.replicas[m.from]!!
             val total = BlobCrypto.encryptedLen(e.size)
             onProgress(i, moves.size, e.name, 0, total)
@@ -359,7 +532,7 @@ class DriveSync private constructor(
                 val newKey = fleet.copyReplica(e, m.from, m.to) { onProgress(i, moves.size, e.name, it, total) }
                 fleet.record(OpKind.RemoveReplica(e.id, m.from))
                 if (manifest.get(e.id) == null) fleet.deleteUnused(listOf(Triple(m.to, newKey, content)))
-                synchronized(purge) { purge += Triple(m.from, key, content) }
+                purgeLater(e, m.from, key, content)
                 files++
                 bytes += e.size
                 changed()
@@ -385,33 +558,11 @@ class DriveSync private constructor(
     ): StorageRunResult {
         checkWritable()
         check(pulled) { "pull() first" }
+        needRules()
         if (!fleet.rules.archiveSubs || fleet.rules.archivedFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
         val todo = manifest.entries().filter { fleet.archiveDrops(it).isNotEmpty() }.toList()
         if (todo.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
-        val blobs = HashMap<String, Set<String>?>()
-        val folders = HashMap<Pair<String, List<String>>, Map<String, Long>?>()
-        fun there(e: Entry, account: String, key: String): Boolean {
-            val a = fleet.account(account) ?: return false
-            val ref = PlainKey.remote(key)
-            return try {
-                when {
-                    !PlainKey.isPlain(key) -> blobs.getOrPut(account) {
-                        runCatching { a.provider.list("blobs/").map { it.remote.key }.toHashSet() }.getOrNull()
-                    }?.contains(key) == true
-                    ref.key.startsWith("/") -> {
-                        val path = ref.key.trim('/').split('/')
-                        val listed = folders.getOrPut(account to path.dropLast(1)) {
-                            runCatching { a.provider.listPlain(path.dropLast(1)).filter { !it.folder }.associate { it.name to it.size } }.getOrNull()
-                        } ?: return false
-                        val size = listed[path.last()] ?: return false
-                        size == 0L || size == e.size
-                    }
-                    else -> a.provider.getRange(ref, 0, 1).size == 1 || e.size == 0L
-                }
-            } catch (ex: CloudException) {
-                false
-            }
-        }
+        val look = Looker()
         var files = 0
         var bytes = 0L
         val failed = ArrayList<Pair<String, String>>()
@@ -423,7 +574,7 @@ class DriveSync private constructor(
             val e = manifest.get(first.id) ?: continue
             val drops = fleet.archiveDrops(e)
             if (drops.isEmpty()) continue
-            val keep = fleet.archiveKeeps(e).firstOrNull { k -> there(e, k, e.replicas[k]!!) }
+            val keep = fleet.archiveKeeps(e).firstOrNull { k -> look.there(e, k, e.replicas[k]!!) }
             if (keep == null) {
                 failed += e.name to "its archive copy couldn't be found, so its other copies stay"
                 continue
@@ -432,9 +583,9 @@ class DriveSync private constructor(
             for (from in drops) {
                 val key = e.replicas[from] ?: continue
                 // never a copy read in place (archiveDrops leaves them out; checked again here)
-                if (fleet.inPlace(e, from)) continue
+                if (fleet.inPlace(e, from) || fleet.ownFile(e, from)) continue
                 fleet.record(OpKind.RemoveReplica(e.id, from))
-                synchronized(purge) { purge += Triple(from, key, content) }
+                purgeLater(e, from, key, content)
             }
             files++
             bytes += e.size * drops.size
@@ -458,6 +609,7 @@ class DriveSync private constructor(
     ): StorageRunResult {
         checkWritable()
         check(pulled) { "pull() first" }
+        needRules()
         val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
         if (backups.isEmpty() && fleet.rules.backupFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
         fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !ThumbPacks.isThumbs(e.id) &&
@@ -517,6 +669,7 @@ class DriveSync private constructor(
     fun checkBackups(): Int {
         checkWritable()
         check(pulled) { "pull() first" }
+        needRules()
         var missing = 0
         for (a in fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }) {
             val listed = try {
@@ -784,6 +937,7 @@ class DriveSync private constructor(
         drive: Boolean = false,
         encrypt: Boolean? = null,
     ): UploadResult {
+        needRules() // where it goes, and in which form
         val name = cleanName(file.name) ?: "file"
         val size = file.source.size
         val id = derivedId("file", parent ?: "root", name, content.hex)
@@ -804,11 +958,12 @@ class DriveSync private constructor(
         }
         val total = BlobCrypto.encryptedLen(size)
         val source = VerifyingSource(file.source, content)
+        // the copies this upload sent itself: only these are its to take back
         val keys = ArrayList<Pair<String, String>>()
         val on = try {
             fleet.storeFile(
                 entry, copies, source, content, { onProgress("Uploading", it, total) },
-                onStored = { a, k -> synchronized(keys) { keys += a to k } },
+                onStored = { a, k, fresh -> if (fresh) synchronized(keys) { keys += a to k } },
                 plain = plainPath(entry, encrypt),
             ).also { source.verify() }
         } catch (e: SourceChangedException) {
@@ -846,7 +1001,7 @@ class DriveSync private constructor(
         return runCatching { PlainPath.check(folders + entry.name) }.getOrNull()
     }
 
-    /** Take back what was stored for [id] since [before]: the copies made (their blobs too) and the entry if it was new. */
+    /** Take back what was stored for [id] since [before]: the copies made (the blobs in [keys], sent just now, too) and the entry if it was new. */
     private fun undo(id: String, before: Entry?, content: ContentId, keys: List<Pair<String, String>>): Unit = synchronized(edits) {
         val e = manifest.get(id)
         if (e == null) {
@@ -857,12 +1012,17 @@ class DriveSync private constructor(
         val added = e.replicas.filterKeys { before?.replicas?.containsKey(it) != true }
         for (a in added.keys) fleet.record(OpKind.RemoveReplica(id, a))
         if (before == null) fleet.record(OpKind.Delete(id))
-        fleet.deleteUnused(added.map { (a, k) -> Triple(a, k, content) })
+        val sent = synchronized(keys) { keys.toSet() }
+        fleet.deleteUnused(added.filter { (a, k) -> (a to k) in sent }.map { (a, k) -> Triple(a, k, content) })
     }
 
     /**
-     * Save changes to the accounts: merged with their newest manifest first, then the drive
-     * metadata and the manifest; then the stored copies of files deleted forever are deleted.
+     * Save changes to the accounts: merged with their newest manifest first, then the library's own
+     * records (settings, rules, drive metadata) and the manifest; then the stored copies nothing
+     * refers to any more (replaced records, files deleted forever) are deleted. Those wait for the
+     * next save when an account didn't take the manifest: what it still has refers to them; only
+     * for an account that is full do deleted files go all the same, or it would stay full. A
+     * record that can't be read for now isn't written over: [CloudException.Transient], nothing saved.
      */
     fun save() {
         val upTo = changes
@@ -871,15 +1031,26 @@ class DriveSync private constructor(
         pull() // another device may have saved meanwhile
         saveSettings()
         saveRules()
-        val gone = fleet.storeEverywhere(DriveMeta.ID, DriveMeta.FILE, Availability.INSTANT, metaJson())
-        fleet.deleteUnused(gone)
-        fleet.saveManifest()
+        saveLeftOut()
+        unreadMeta()?.let(::readMeta)
+        val dates = metaJson()
+        purgeLater(fleet.storeEverywhere(DriveMeta.ID, DriveMeta.FILE, Availability.INSTANT, dates))
+        metaContent = ContentId.of(dates)
+        // (taken now: what is dropped while the manifest is being saved may still be named in it)
+        val (waiting, own, records) = synchronized(edits) { synchronized(purge) { Triple(purge.toList(), purgeOwn.toSet(), purgeRecords.toSet()) } }
+        val missed = fleet.saveManifest()
         // only now that no saved manifest refers to them (unless the same content is still used)
-        val purging = synchronized(purge) { purge.toList() }
-        if (purging.isNotEmpty()) {
-            fleet.deleteUnused(purging)
-            synchronized(purge) { purge.removeAll(purging.toSet()) }
+        val purging = when {
+            missed.isEmpty() -> waiting
+            missed.all { it.second is CloudException.QuotaExceeded } -> waiting.filter { (a, k) -> (a to k) !in records }
+            else -> emptyList()
         }
+        if (purging.isNotEmpty()) {
+            fleet.deleteUnused(purging, own)
+            val done = purging.mapTo(HashSet()) { (a, k) -> a to k }
+            synchronized(purge) { purge.removeAll(purging.toSet()); purgeOwn.removeAll(done); purgeRecords.removeAll(done) }
+        }
+        purgeHeld = missed.isNotEmpty()
         saved = upTo
         persist()
     }
@@ -955,7 +1126,7 @@ class DriveSync private constructor(
             fleet.storeFile(Entry.file(id, name, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
             old
         }
-        if (gone.isNotEmpty()) synchronized(purge) { purge += gone }
+        purgeLater(gone)
         changed()
     }
 
@@ -963,9 +1134,24 @@ class DriveSync private constructor(
     private fun saveRules() {
         val r = rulesChange ?: return
         val bytes = r.toJson()
-        fleet.deleteUnused(fleet.storeEverywhere(PlacementRules.ID, PlacementRules.NAME, Availability.INSTANT, bytes))
+        purgeLater(fleet.storeEverywhere(PlacementRules.ID, PlacementRules.NAME, Availability.INSTANT, bytes))
         rulesContent = ContentId.of(bytes)
         if (rulesChange === r) rulesChange = null
+    }
+
+    /** The files left out here ([LeftOut]), merged with what other devices left out. */
+    private fun saveLeftOut() {
+        if (!leftOutChanged) return
+        unreadLeftOut()?.let(::readLeftOut)
+        leftOutChanged = false
+        try {
+            val bytes = leftOut.toJson()
+            purgeLater(fleet.storeEverywhere(LeftOut.ID, LeftOut.NAME, Availability.INSTANT, bytes))
+            leftOutContent = ContentId.of(bytes)
+        } catch (e: CloudException) {
+            leftOutChanged = true
+            throw e
+        }
     }
 
     /** The account settings changed here, written over the newest `cloud.settings` read. */
@@ -976,13 +1162,14 @@ class DriveSync private constructor(
         // not written over a copy that couldn't be read (LightCraft's other settings are in it)
         if (e != null && !e.trashed && e.content != settingsContent) throw CloudException.Transient("couldn't read the library's account settings")
         val bytes = CloudSettingsEntry.withAccounts(settingsBytes.takeIf { e != null && !e.trashed }, pending)
-        fleet.deleteUnused(fleet.storeEverywhere(CloudSettingsEntry.ID, CloudSettingsEntry.NAME, Availability.INSTANT, bytes))
+        purgeLater(fleet.storeEverywhere(CloudSettingsEntry.ID, CloudSettingsEntry.NAME, Availability.INSTANT, bytes))
         settingsBytes = bytes
         settingsContent = ContentId.of(bytes)
         synchronized(settingsChanges) { for ((id, s) in pending) if (settingsChanges[id] == s) settingsChanges.remove(id) }
     }
 
-    val unsaved: Boolean get() = changes != saved || synchronized(purge) { purge.isNotEmpty() }
+    /** Changes to save, or stored copies to delete (not those waiting for an account that can't be reached: they go with the next save). */
+    val unsaved: Boolean get() = changes != saved || (!purgeHeld && synchronized(purge) { purge.isNotEmpty() })
 
     /** Reading a plain folder in place ([adoptPlain]), which writes the phone's copy itself now and then. */
     @Volatile private var adopting = false
@@ -1012,6 +1199,10 @@ class DriveSync private constructor(
 
     /** The drive metadata as it is now, for this device's other view of the library. */
     fun metaNow(): DriveMeta = synchronized(meta) { meta.copy() }
+
+    /** The rules, and the state of [leftOut], last written to the phone's copy. */
+    private var rulesKept: ContentId? = null
+    private var leftOutKept: String = "-"
 
     /** The metadata last written to the phone's copy: written again only when it differs. */
     private var metaSaved: DriveMeta? = null
@@ -1077,12 +1268,14 @@ class DriveSync private constructor(
     }
 
     /** Read every remembered plain folder ([PlacementRules.sources]) again; each one's result or why it failed. */
-    fun rescanSources(onProgress: (PlainSource, Int) -> Unit = { _, _ -> }, stop: () -> Boolean = { false }): List<Pair<PlainSource, Result<AdoptResult>>> =
-        fleet.rules.sources.filter { fleet.account(it.account) != null }.map { src ->
+    fun rescanSources(onProgress: (PlainSource, Int) -> Unit = { _, _ -> }, stop: () -> Boolean = { false }): List<Pair<PlainSource, Result<AdoptResult>>> {
+        needRules()
+        return fleet.rules.sources.filter { fleet.account(it.account) != null }.map { src ->
             src to runCatching { adoptPlain(src.account, src.path, { onProgress(src, it) }, stop) }.onFailure {
                 if (it !is CloudException) throw it
             }
         }
+    }
 
     /** What [adoptPlain] did. */
     data class AdoptResult(val folders: Int, val added: Int, val changed: Int, val gone: Int, val stopped: Boolean)
@@ -1111,6 +1304,9 @@ class DriveSync private constructor(
         PlainPath.check(top)
         val account = fleet.account(accountId) ?: throw CloudException.NotFound(accountId)
         if (!account.provider.plainFiles) throw CloudException.Unsupported("${account.provider.info.label} can't keep plain files")
+        unreadLeftOut()?.let(::readLeftOut) // files deleted from the library only aren't taken in again
+        // files about to be deleted on the drive (deleted forever, not saved yet) aren't new ones either
+        val going = synchronized(purge) { purge.filter { it.first == accountId && PlainKey.isPlain(it.second) }.mapTo(HashSet()) { PlainKey.remote(it.second).key } }
         // the account's plain copies the library knows: reference → entry, and whether checked
         val known = HashMap<String, Pair<String, Boolean>>()
         for (e in manifest.entries()) {
@@ -1118,6 +1314,8 @@ class DriveSync private constructor(
             if (PlainKey.isPlain(k)) known[PlainKey.remote(k).key] = e.id to PlainKey.isChecked(k)
         }
         val seen = HashSet<String>()
+        /** Places listed without saying what they are: nothing at or below them counts as gone. */
+        val unsure = ArrayList<String>()
         var folders = 0
         var added = 0
         var changedFiles = 0
@@ -1144,10 +1342,13 @@ class DriveSync private constructor(
                 checkWritable()
                 val before = added + changedFiles
                 val changesBefore = synchronized(this) { changes }
-                val folderId = folderPath(path)
-                val names = HashSet(siblingNames(folderId, null).map { it.lowercase() })
+                // a folder deleted from the library with its files is made again only for something new in it
+                val (there, inTrash) = folderAt(path)
+                var folderId = there ?: if (inTrash || leftOut.hasFolder(accountId, path)) null else folderPath(path)
+                var names: HashSet<String>? = null
                 for (l in listing) {
                     if (skipPlain(l.name)) continue
+                    if (!l.known) { unsure += l.ref.key; continue }
                     if (l.folder) {
                         if (path.size < PlainPath.MAX_DEPTH - 1) queue += path + l.name
                         continue
@@ -1158,6 +1359,8 @@ class DriveSync private constructor(
                     val content = adoptedContent(accountId, ref, l.size, l.stamp)
                     val had = known[ref]
                     if (had == null) {
+                        // in the trash with its folder, or deleted from the library: not taken in again
+                        if (inTrash || ref in going || leftOut.has(accountId, ref, l.size)) continue
                         // an id already used by a file since moved away (renameWithFiles) gets a new one
                         var id = derivedId("plain", accountId, ref)
                         var n = 0
@@ -1173,9 +1376,11 @@ class DriveSync private constructor(
                             continue
                         }
                         val clean = cleanName(l.name) ?: continue
-                        val name = uniqueName(clean, names)
-                        names += name.lowercase()
-                        fleet.record(OpKind.Create(Entry.file(id, name, folderId, content, l.size, Availability.STANDARD)))
+                        val into = folderId ?: folderPath(path).also { folderId = it }
+                        val taken = names ?: HashSet(siblingNames(into, null).map { it.lowercase() }).also { names = it }
+                        val name = uniqueName(clean, taken)
+                        taken += name.lowercase()
+                        fleet.record(OpKind.Create(Entry.file(id, name, into, content, l.size, Availability.STANDARD)))
                         fleet.record(OpKind.AddReplica(id, accountId, PlainKey.of(l.ref, checked = false)))
                         known[ref] = id to false
                         added++
@@ -1183,7 +1388,9 @@ class DriveSync private constructor(
                         val e = manifest.get(had.first) ?: continue
                         // the label of a file not read yet: a file moved by Shutterkeep keeps its old
                         // one (its edits and thumbnails go by it), so only a new size counts as a change
-                        if (e.size != l.size) {
+                        // (none given: not known just now)
+                        if (e.size != l.size && l.size > 0) {
+                            keepFormer(e, accountId)
                             fleet.record(OpKind.SetContent(e.id, content, l.size))
                             changedFiles++
                         }
@@ -1195,14 +1402,25 @@ class DriveSync private constructor(
             onProgress(files)
         }
         if (unwritten) persist()
-        // files gone from the folder: their unchecked copies go, and entries left with none
+        // files gone from the folder: their unchecked copies go, and entries left with none; but only
+        // after a second look at each one's folder, as a server's list can miss something once
         val under = "/" + top.joinToString("/") + "/"
+        val missing = known.filter { (ref, v) -> !v.second && ref !in seen && ref.startsWith(under) && unsure.none { ref == it || ref.startsWith("$it/") } }.keys
+        val sure = HashSet<String>()
+        for ((folder, refs) in missing.groupBy { it.substringBeforeLast('/') }) {
+            if (stop()) return AdoptResult(folders, added, changedFiles, 0, stopped = true)
+            val there = try {
+                account.provider.listPlain(folder.trim('/').split('/')).mapTo(HashSet()) { it.ref.key }
+            } catch (_: CloudException.NotFound) {
+                emptySet()
+            }
+            refs.filterTo(sure) { it !in there }
+        }
         var gone = 0
         synchronized(edits) {
-            for ((ref, v) in known) {
-                val (id, checked) = v
-                if (checked || ref in seen || !ref.startsWith(under)) continue
-                val e = manifest.get(id) ?: continue
+            for (ref in sure) {
+                val id = known.getValue(ref).first
+                val e = manifest.get(id)?.takeIf { e -> e.replicas[accountId]?.let { PlainKey.remote(it).key } == ref } ?: continue
                 fleet.record(OpKind.RemoveReplica(id, accountId))
                 if (e.replicas.size <= 1) fleet.record(OpKind.Delete(id))
                 gone++
@@ -1210,6 +1428,41 @@ class DriveSync private constructor(
             if (gone > 0) changed()
         }
         return AdoptResult(folders, added, changedFiles, gone, stopped = false)
+    }
+
+    /**
+     * The file read in place [e] was changed on the drive: the copies made of it as it was are no
+     * copies of it now. They move to an entry of their own in the trash (the change may have been
+     * a mistake), and the next backup copies the file as it is.
+     */
+    private fun keepFormer(e: Entry, account: String) {
+        val former = e.replicas.filterKeys { it != account && !fleet.ownFile(e, it) }
+        val content = e.content
+        if (former.isEmpty() || content == null) return
+        val id = derivedId("former", e.id, content.hex)
+        if (manifest.get(id) == null) {
+            fleet.record(OpKind.Create(Entry.file(id, e.name, e.parent, content, e.size, e.availability).copy(trashed = true, replicas = former)))
+            val t = now()
+            synchronized(meta) { meta.items[id] = ItemMeta(added = t, modified = t, trashedAt = t) }
+        }
+        for (a in former.keys) fleet.record(OpKind.RemoveReplica(e.id, a))
+    }
+
+    /**
+     * The library's folder at [names] (as [folderPath] finds it, making none), and whether it, or
+     * one above it, is in the trash (then no folder is given).
+     */
+    private fun folderAt(names: List<String>): Pair<String?, Boolean> {
+        var parent: String? = null
+        for (n in names) {
+            val name = cleanName(n) ?: "folder"
+            val child = manifest.children(parent).firstOrNull { isDriveFolder(it) && it.name == name }?.id
+                ?: derivedId("folder", parent ?: "root", name.lowercase()).takeIf { manifest.get(it) != null }
+                ?: return null to manifest.children(parent).any { it.id.startsWith(PREFIX) && it.kind == EntryKind.FOLDER && it.trashed && it.name == name }
+            if (hidden(manifest.get(child)!!)) return null to true
+            parent = child
+        }
+        return parent to false
     }
 
     /** A new folder [name] in [parent] (null or "root": the top), made unique there. Returns its id. */
@@ -1232,8 +1485,11 @@ class DriveSync private constructor(
      * [rename], and the plain files of [id] (everything in it, for a folder) renamed or moved on
      * their accounts to match ([Provider.movePlain]). A file that can't be moved stays where it was
      * and still opens (its copy is found by its reference); it is listed in [FilesMoved.failed].
+     * [CloudException.Denied] for a folder that is read in place itself, or holds one: the library
+     * would no longer find it.
      */
     fun renameWithFiles(id: String, name: String): Pair<String, FilesMoved> = synchronized(edits) {
+        checkNoSource(listOf(id))
         val before = mapOf(id to manifest.path(id))
         val got = rename(id, name)
         got to followOnDrive(before)
@@ -1241,9 +1497,24 @@ class DriveSync private constructor(
 
     /** [move], with the plain files following on their accounts (see [renameWithFiles]). */
     fun moveWithFiles(ids: List<String>, parent: String?): Pair<Int, FilesMoved> = synchronized(edits) {
+        checkNoSource(ids)
         val before = ids.associateWith { manifest.path(it) }
         val n = move(ids, parent)
         n to followOnDrive(before)
+    }
+
+    /** None of [ids] is a folder read in place ([PlacementRules.sources]), or one above it. */
+    private fun checkNoSource(ids: List<String>) {
+        needRules()
+        for (id in ids) {
+            val e = manifest.get(id)?.takeIf { it.kind == EntryKind.FOLDER } ?: continue
+            val path = manifest.path(id)
+            val source = fleet.rules.sources.firstOrNull { it.path.take(path.size) == path } ?: continue
+            throw CloudException.Denied(
+                "“${e.name}” is " + (if (source.path.size == path.size) "a folder" else "above “${source.label}”, a folder") +
+                    " read where it is on your drive, so it can't be renamed or moved from here",
+            )
+        }
     }
 
     private fun followOnDrive(before: Map<String, List<String>>): FilesMoved {
@@ -1291,9 +1562,12 @@ class DriveSync private constructor(
                         false
                     }
                 if (whole) {
-                    for (f in fs) {
-                        val key = f.replicas.getValue(a)
-                        val ref = RemoteRef("/" + now.joinToString("/") + "/" + PlainKey.remote(key).key.removePrefix(oldPrefix))
+                    // every file the folder held went along: in the trash too, or elsewhere in the library by now
+                    for (f in manifest.entries()) {
+                        val key = f.replicas[a]?.takeIf { PlainKey.isPlain(it) } ?: continue
+                        val at = PlainKey.remote(key).key
+                        if (!at.startsWith(oldPrefix)) continue
+                        val ref = RemoteRef("/" + now.joinToString("/") + "/" + at.removePrefix(oldPrefix))
                         fleet.record(OpKind.AddReplica(f.id, a, PlainKey.of(ref, PlainKey.isChecked(key))))
                         moved++
                     }
@@ -1400,10 +1674,73 @@ class DriveSync private constructor(
         n
     }
 
-    /** Delete [ids] and everything in them for good. Their stored copies go after the next save. Returns how many items. */
-    fun deleteForever(ids: List<String>): Int = synchronized(edits) {
+    /**
+     * Delete [ids] and everything in them for good. Their stored copies go after the next save;
+     * but a file of the user's own that the library only reads where it is ([Fleet.ownFile]) stays
+     * on the drive unless [ownFiles]: it leaves the library, and isn't taken in again by the next
+     * reading ([LeftOut], until [bringBack]). Returns how many items.
+     */
+    fun deleteForever(ids: List<String>, ownFiles: Boolean = false): Int = synchronized(edits) {
         checkWritable()
         for (id in ids) ownItem(id)
+        val all = withContents(ids)
+        val t = now()
+        for (id in all) {
+            val e = manifest.get(id) ?: continue
+            if (!ownFiles) leaveOut(e, t)
+            e.content?.let { c ->
+                for ((a, k) in e.replicas) if (ownFiles || !fleet.ownFile(e, a)) purgeLater(e, a, k, c, asked = ownFiles)
+            }
+        }
+        for (id in all) {
+            if (manifest.get(id) != null) fleet.record(OpKind.Delete(id))
+            synchronized(meta) { meta.items.remove(id) }
+        }
+        changed()
+        all.size
+    }
+
+    /** Remember [e], about to be deleted from the library, as one whose files stay on the drive. */
+    private fun leaveOut(e: Entry, t: Long) {
+        if (e.kind == EntryKind.FOLDER) {
+            val path = manifest.path(e.id)
+            for (s in fleet.rules.sources) if (path.size >= s.path.size && path.take(s.path.size) == s.path) {
+                leftOut.addFolder(s.account, path, t)
+                leftOutChanged = true
+            }
+            return
+        }
+        for ((a, k) in e.replicas) {
+            if (!fleet.ownFile(e, a)) continue
+            val ref = PlainKey.remote(k).key
+            leftOut.add(a, ref, e.size, t)
+            // its folders on the drive (they can have other names in the library)
+            var path = ref.trim('/').split('/').dropLast(1)
+            while (path.isNotEmpty() && !leftOut.hasFolder(a, path)) {
+                leftOut.addFolder(a, path, t)
+                path = path.dropLast(1)
+            }
+            leftOutChanged = true
+        }
+    }
+
+    /** How many files of the user's own ([Fleet.ownFile]) are among [ids] and in them. */
+    fun ownFilesIn(ids: List<String>): Int = withContents(ids).count { id -> manifest.get(id)?.let { e -> e.replicas.keys.any { fleet.ownFile(e, it) } } == true }
+
+    /** Files deleted from the library that stay on the drive ([deleteForever]). */
+    val leftOutCount: Int get() = leftOut.count
+
+    /** Take the files left out ([leftOutCount]) in again with the next reading of their folders. */
+    fun bringBack() = synchronized(edits) {
+        checkWritable()
+        if (leftOut.clear(now())) {
+            leftOutChanged = true
+            changed()
+        }
+    }
+
+    /** [ids] and everything in them. */
+    private fun withContents(ids: List<String>): List<String> {
         val byParent = HashMap<String, MutableList<String>>()
         for (e in manifest.entries()) {
             if (!e.id.startsWith(PREFIX)) continue
@@ -1418,23 +1755,17 @@ class DriveSync private constructor(
             byParent[id]?.let { stack.addAll(it) }
             all += id
         }
-        val gone = ArrayList<Triple<String, String, ContentId>>()
-        for (id in all) {
-            val e = manifest.get(id) ?: continue
-            e.content?.let { c -> for ((a, k) in e.replicas) gone += Triple(a, k, c) }
-            fleet.record(OpKind.Delete(id))
-            synchronized(meta) { meta.items.remove(id) }
-        }
-        synchronized(purge) { purge += gone }
-        changed()
-        all.size
+        return all
     }
 
-    /** Delete everything in the trash for good. Returns how many items. */
-    fun emptyTrash(): Int {
+    /** What is in the trash (not what is inside a folder that is). */
+    fun trashed(): List<String> = manifest.entries().filter { it.id.startsWith(PREFIX) && it.trashed && !trashedAbove(it.id) }.map { it.id }.toList()
+
+    /** Delete everything in the trash for good ([deleteForever]). Returns how many items. */
+    fun emptyTrash(ownFiles: Boolean = false): Int {
         checkWritable()
-        val ids = manifest.entries().filter { it.id.startsWith(PREFIX) && it.trashed && !trashedAbove(it.id) }.map { it.id }.toList()
-        return if (ids.isEmpty()) 0 else deleteForever(ids)
+        val ids = trashed()
+        return if (ids.isEmpty()) 0 else deleteForever(ids, ownFiles)
     }
 
     /**
@@ -1476,19 +1807,28 @@ class DriveSync private constructor(
             metaSaved = metaNow
         }
         writeAtomic(File(dir, DIRTY_FILE), if (changes != saved) byteArrayOf(1) else byteArrayOf(0))
-        val pending = synchronized(purge) { purge.toList() }
+        val (pending, own, records) = synchronized(purge) { Triple(purge.toList(), purgeOwn.toSet(), purgeRecords.toSet()) }
         val purgeFile = File(dir, PURGE_FILE)
         if (pending.isEmpty()) {
             purgeFile.delete()
         } else {
             val json = kotlinx.serialization.json.JsonArray(pending.map { (a, k, c) ->
-                kotlinx.serialization.json.JsonArray(listOf(a, k, c.hex).map(::JsonPrimitive))
+                kotlinx.serialization.json.JsonArray((listOf(a, k, c.hex) + when (a to k) { in own -> listOf("own"); in records -> listOf("record"); else -> emptyList() }).map(::JsonPrimitive))
             }).toString().toByteArray(Charsets.UTF_8)
             writeAtomic(purgeFile, BlobCrypto.encrypt(fleet.dataKey, json))
         }
         val rulesFile = File(dir, RULES_FILE)
         val rules = rulesChange
         if (rules == null) rulesFile.delete() else writeAtomic(rulesFile, BlobCrypto.encrypt(fleet.dataKey, rules.toJson()))
+        rulesContent?.takeIf { rules == null && it != rulesKept }?.let {
+            writeAtomic(File(dir, RULES_READ_FILE), BlobCrypto.encrypt(fleet.dataKey, withNote(it.hex, fleet.rules.toJson())))
+            rulesKept = it
+        }
+        val note = (leftOutContent?.hex ?: "-") + if (leftOutChanged) " unsaved" else ""
+        if (note != leftOutKept || leftOutChanged) {
+            writeAtomic(File(dir, LEFT_OUT_FILE), BlobCrypto.encrypt(fleet.dataKey, withNote(note, leftOut.toJson())))
+            leftOutKept = note
+        }
         val changes = synchronized(settingsChanges) { LinkedHashMap(settingsChanges) }
         val settingsFile = File(dir, SETTINGS_FILE)
         if (changes.isEmpty()) {
@@ -1544,6 +1884,16 @@ class DriveSync private constructor(
         private const val PURGE_FILE = "purge.enc"
         private const val SETTINGS_FILE = "settings.enc"
         private const val RULES_FILE = "placement.enc"
+        /** The rules as last read from the library: in force from the start, before anything is read again. */
+        private const val RULES_READ_FILE = "placement-read.enc"
+        private const val LEFT_OUT_FILE = "left-out.enc"
+
+        /** [json] with a line of [note] before it, and back. */
+        private fun withNote(note: String, json: ByteArray): ByteArray = "$note\n".toByteArray(Charsets.UTF_8) + json
+        private fun withoutNote(data: ByteArray): Pair<String, ByteArray> {
+            val at = data.indexOf('\n'.code.toByte())
+            return data.copyOf(maxOf(at, 0)).toString(Charsets.UTF_8) to data.copyOfRange(at + 1, data.size)
+        }
         /** Each account's `account.json`: which vault account it is. */
         const val ACCOUNT_MARKER = "account.json"
         /** The top of My Drive, as LightCraft's drive.list calls it. */
@@ -1581,6 +1931,8 @@ class DriveSync private constructor(
             val meta = DriveMeta()
             var dirty = false
             val purge = ArrayList<Triple<String, String, ContentId>>()
+            val purgeOwn = HashSet<Pair<String, String>>()
+            val purgeRecords = HashSet<Pair<String, String>>()
             if (localDir != null) {
                 LocalManifest.load(localDir, vault.dataKey, parts)?.let { manifest = it }
                 File(localDir, DriveMeta.FILE).takeIf { it.isFile }?.let { f -> runCatching { meta.merge(DriveMeta.fromJson(f.readBytes())) } }
@@ -1589,8 +1941,10 @@ class DriveSync private constructor(
                     runCatching {
                         val arr = kotlinx.serialization.json.Json.parseToJsonElement(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 64L shl 20).toString(Charsets.UTF_8))
                         for (t in arr.jsonArray) {
-                            val (a, k, c) = t.jsonArray.map { it.jsonPrimitive.content }
+                            val item = t.jsonArray.map { it.jsonPrimitive.content }
+                            val (a, k, c) = item
                             purge += Triple(a, k, ContentId.parse(c))
+                            when (item.getOrNull(3)) { "own" -> purgeOwn += a to k; "record" -> purgeRecords += a to k }
                         }
                     }
                 }
@@ -1605,6 +1959,10 @@ class DriveSync private constructor(
             val rules = File(localDir ?: File("."), RULES_FILE).takeIf { localDir != null && it.isFile }?.let { f ->
                 runCatching { PlacementRules.fromJson(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 1L shl 20)) }.getOrNull()
             }
+            fun kept(name: String): Pair<String, ByteArray>? = localDir?.let { File(it, name) }?.takeIf { it.isFile }
+                ?.let { f -> runCatching { withoutNote(BlobCrypto.decrypt(vault.dataKey, f.readBytes(), 64L shl 20)) }.getOrNull() }
+            val rulesRead = kept(RULES_READ_FILE)?.let { (note, json) -> runCatching { ContentId.parse(note) to PlacementRules.fromJson(json) }.getOrNull() }
+            val leftOutRead = kept(LEFT_OUT_FILE)?.let { (note, json) -> runCatching { note to LeftOut.fromJson(json) }.getOrNull() }
             val fleet = Fleet(accounts, vault.dataKey, device, manifest, rng).also { f ->
                 f.parts = parts
                 f.writeParts = vault.requires.read >= LibraryLevel.PARTS
@@ -1612,8 +1970,17 @@ class DriveSync private constructor(
             }
             return DriveSync(fleet, localDir, meta, skipped, vault.requires, now, rng).also {
                 if (dirty) it.changes = 1
+                rulesRead?.let { (content, r) -> it.fleet.rules = r; it.rulesContent = content; it.rulesKept = content }
                 rules?.let { r -> it.rulesChange = r; it.fleet.rules = r }
+                leftOutRead?.let { (note, list) ->
+                    it.leftOut.merge(list)
+                    it.leftOutContent = runCatching { ContentId.parse(note.substringBefore(' ')) }.getOrNull()
+                    it.leftOutChanged = note.endsWith(" unsaved")
+                    it.leftOutKept = note
+                }
                 it.purge += purge
+                it.purgeOwn += purgeOwn
+                it.purgeRecords += purgeRecords
                 it.settingsChanges += settings
                 for ((id, s) in settings) if (s != null) it.fleet.account(id)?.settings = s
             }

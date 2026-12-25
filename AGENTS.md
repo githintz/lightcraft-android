@@ -174,6 +174,14 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Shared library: folders read in place, and saving (Claude, CI dev-69)
+- What and why: copied from storage-distributor (9f224ca, Shutterkeep dev-134). Files read in place on an account can leave the library and stay on the drive
+  (`meta.leftout`, a new optional record; no level change), folder lists are checked more carefully, and stored copies no longer needed go only once the new index is on
+  every account. No change in the app itself. Install it with Shutterkeep dev-134.
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (copy).
+- Tests run / results: app unit tests pass and the instrumented tests compile.
+- Not yet checked: nothing to see here.
+
 ### 2026-12-25 — A preset's white balance and sharpening on previews (Claude, CI dev-68)
 - What and why: the owner's imported portrait presets came out pale blue and harsh. (1) dev-67 keeps a DNG's white balance (4850 K), and Kelvin was read on the relative
   scale of a preview or JPEG, where it is a strong blue. `SourceInfo.camera_white` now holds the white the camera used, and `local::effective_wb` draws a Kelvin value as

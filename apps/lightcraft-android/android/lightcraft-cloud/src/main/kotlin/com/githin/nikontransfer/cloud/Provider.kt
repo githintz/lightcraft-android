@@ -105,8 +105,10 @@ interface Provider {
 /**
  * A file or folder in a plain folder ([Provider.listPlain]). [ref] is the reference a plain copy
  * of it would have; [stamp] changes when the file does (its ETag, else its modification time).
+ * Not [known]: the service listed it but couldn't say what it is just now (a file or folder that
+ * is there, and nothing more).
  */
-data class PlainListed(val name: String, val folder: Boolean, val size: Long, val stamp: String, val ref: RemoteRef)
+data class PlainListed(val name: String, val folder: Boolean, val size: Long, val stamp: String, val ref: RemoteRef, val known: Boolean = true)
 
 /**
  * A folder as an account (a second disk, a NAS share): LightCraft's `FolderProvider` layout,
