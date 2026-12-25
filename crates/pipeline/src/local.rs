@@ -45,7 +45,10 @@ pub fn wb_matrix_for(info: &SourceInfo, s: &DevelopSettings) -> Option<[[f32; 3]
         let relative = ((1e6 / info.as_shot_temp - 1e6 / t.max(1.0)) / 0.8).clamp(-100.0, 100.0);
         let [tr, tg, tb] = rendered_temp_gains(relative);
         let [ir, ig, ib] = rendered_tint_gains((tint - info.as_shot_tint).clamp(-150.0, 150.0));
-        (temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint), [tr * ir, tg * ig, tb * ib])
+        let gains = [tr * ir, tg * ig, tb * ib];
+        // (the sliders also brighten; a white set in Kelvin on the raw doesn't, so neither does its stand-in)
+        let y = if foreign_kelvin(info, s) { gains[0] * 0.2627 + gains[1] * 0.6780 + gains[2] * 0.0593 } else { 1.0 };
+        (temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint), gains.map(|g| g / y))
     };
     let set = wb_matrix(&REC2020, white);
     let shot = wb_matrix(&REC2020, temp_tint_to_xy(info.as_shot_temp, info.as_shot_tint));
@@ -108,11 +111,13 @@ fn wb_gain(img: &mut Rgb32f, info: &SourceInfo, s: &DevelopSettings, gain: f32) 
 
 /// The white balance actually in effect (presets resolve to their Kelvin values for raw files; settings written on
 /// the relative scale before a raw's camera matrices reached its white balance give the same colour change on the
-/// Kelvin scale, see [`legacy_to_kelvin`]).
+/// Kelvin scale, see [`legacy_to_kelvin`]; a Kelvin value on a source that is edited relative to its as-shot white is
+/// the change it makes from the white the camera used, or none when that isn't known).
 pub fn effective_wb(info: &SourceInfo, s: &DevelopSettings) -> (f64, f64) {
     use lightcraft_develop::WbMode;
     match s.wb.mode {
         WbMode::AsShot => (info.as_shot_temp, info.as_shot_tint),
+        _ if foreign_kelvin(info, s) => relative_of_kelvin(info, s),
         _ if legacy_wb(info, s) => legacy_to_kelvin(s.wb.temp, s.wb.tint, (info.as_shot_temp, info.as_shot_tint)),
         m if info.raw && !info.relative_wb => m.preset().unwrap_or((s.wb.temp, s.wb.tint)),
         _ => (s.wb.temp, s.wb.tint),
@@ -136,6 +141,63 @@ fn effective_white(info: &SourceInfo, s: &DevelopSettings) -> lightcraft_color::
 /// Whether `s` holds a white balance written on the relative scale for a source that is edited in Kelvin today.
 fn legacy_wb(info: &SourceInfo, s: &DevelopSettings) -> bool {
     info.raw && !info.relative_wb && info.legacy_relative_wb && s.wb.scale == lightcraft_develop::WbScale::Legacy
+}
+
+/// Whether `s` holds a white balance written in Kelvin (a preset made on a raw, an edit from a device that has the
+/// raw) for a source that is edited relative to its as-shot white: a rendered picture, or a raw without matrices.
+/// Its numbers must not be read on the relative scale, where 4850 K is a strong blue whatever the light was.
+pub(crate) fn foreign_kelvin(info: &SourceInfo, s: &DevelopSettings) -> bool {
+    (!info.raw || info.relative_wb) && s.wb.scale == lightcraft_develop::WbScale::Kelvin
+}
+
+/// [`foreign_kelvin`] numbers on the source's relative scale: the change from the camera's white
+/// ([`SourceInfo::camera_white`]) to them, or as shot when that white isn't known.
+fn relative_of_kelvin(info: &SourceInfo, s: &DevelopSettings) -> (f64, f64) {
+    let (t, tint) = s.wb.mode.preset().unwrap_or((s.wb.temp, s.wb.tint));
+    let shot = info.camera_white;
+    let set = if info.raw { shot.and_then(|w| kelvin_to_legacy(t, tint, w)) } else { shot.and_then(|w| kelvin_to_rendered(info, (t, tint), w)) };
+    set.unwrap_or((info.as_shot_temp, info.as_shot_tint))
+}
+
+/// The rendered photo's Temp and Tint ([`rendered_temp_gains`], [`rendered_tint_gains`], as [`wb_matrix_for`] reads
+/// them) that turn a neutral the way a raw's does when its white goes from `shot` to `to` (Kelvin, tint). The
+/// rendered sliders are much stronger than a raw's for the same mired, so the numbers can't be carried over; what is
+/// matched is the ratio of the channels, red and blue against green. `None` when there is no such change.
+fn kelvin_to_rendered(info: &SourceInfo, to: (f64, f64), shot: (f64, f64)) -> Option<(f64, f64)> {
+    let as_shot = (info.as_shot_temp, info.as_shot_tint);
+    if (to.0 - shot.0).abs() < 1e-9 && (to.1 - shot.1).abs() < 1e-9 {
+        return Some(as_shot);
+    }
+    let white = |(t, tint): (f64, f64)| wb_matrix(&REC2020, temp_tint_to_xy(t, tint));
+    let grey = white(to).mul(&white(shot).inverse()?).apply([1.0, 1.0, 1.0]);
+    if !grey.iter().all(|v| v.is_finite() && *v > 1e-6) {
+        return None;
+    }
+    let want = [(grey[0] / grey[1]).log2(), (grey[2] / grey[1]).log2()];
+    let off = |x: f64, y: f64| {
+        let (a, b) = (rendered_temp_gains(x), rendered_tint_gains(y));
+        let g = [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+        [(g[0] / g[1]).log2() - want[0], (g[2] / g[1]).log2() - want[1]]
+    };
+    // Newton's steps from as shot: both curves are smooth on either side of it and nearly straight there
+    let (mut x, mut y) = (0.0, 0.0);
+    for _ in 0..24 {
+        let e = off(x, y);
+        if e[0].abs() + e[1].abs() < 1e-7 {
+            break;
+        }
+        let h = 1e-3;
+        let (ex, ey) = (off(x + h, y), off(x, y + h));
+        let j = [[(ex[0] - e[0]) / h, (ey[0] - e[0]) / h], [(ex[1] - e[1]) / h, (ey[1] - e[1]) / h]];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        if det.abs() < 1e-12 {
+            break;
+        }
+        x = (x - (e[0] * j[1][1] - e[1] * j[0][1]) / det).clamp(-100.0, 100.0);
+        y = (y - (e[1] * j[0][0] - e[0] * j[1][0]) / det).clamp(-100.0, 100.0);
+    }
+    let mired = 1e6 / as_shot.0 - 0.8 * x;
+    (mired.is_finite() && mired > 1.0 && y.is_finite()).then_some((1e6 / mired, as_shot.1 + y))
 }
 
 /// The white that renders exactly as `(temp, tint)` did on the relative scale, where 6500 K / 0 meant *as shot* and
@@ -218,11 +280,16 @@ pub fn kelvin_to_legacy(temp: f64, tint: f64, as_shot: (f64, f64)) -> Option<(f6
 /// Bring the white balance of `d` onto the scale `info` is edited on, before a new value is written into it: on a
 /// raw with a Kelvin scale the values are marked Kelvin, and ones still on the relative scale become the Custom
 /// Kelvin / tint that renders the same ([`legacy_to_kelvin`]; a preset mode's look is kept as that custom
-/// value, since the preset's Kelvin value would be a different look). Elsewhere the scale is cleared, so values
+/// value, since the preset's Kelvin value would be a different look). Elsewhere Kelvin values become the relative ones
+/// in effect ([`effective_wb`]) and the scale is cleared, so values
 /// edited on a rendered photo or a raw without matrices never pass for Kelvin when pasted onto one that has them.
 pub fn normalize_wb(d: &mut DevelopSettings, info: &SourceInfo) {
     use lightcraft_develop::{WbMode, WbScale};
     if !info.raw || info.relative_wb {
+        if foreign_kelvin(info, d) && d.wb.mode != WbMode::AsShot {
+            (d.wb.temp, d.wb.tint) = effective_wb(info, d);
+            d.wb.mode = WbMode::Custom;
+        }
         d.wb.scale = WbScale::Legacy;
         return;
     }

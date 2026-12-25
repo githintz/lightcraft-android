@@ -224,6 +224,33 @@ pub(crate) fn trailing_masked_columns(d: &[u16], w: usize, bits: u32) -> usize {
     aw & !1
 }
 
+/// The colour temperature the camera states for the white balance it shot with, whatever the setting (tag name from
+/// the ExifTool Nikon tag documentation; see [`crate::kelvin_builtin`]).
+const COLOR_TEMPERATURE_AUTO: u16 = 0x004f;
+
+/// The as-shot red and blue multipliers of the maker note, when they are usable.
+fn multipliers(mn: Option<&makernote::MakerNote>) -> Option<[f32; 3]> {
+    mn.and_then(|m| m.ifd.f64s(WB_RB_LEVELS))
+        .filter(|v| v.len() >= 2 && v[0] > 0.1 && v[1] > 0.1 && v[0] < 10.0 && v[1] < 10.0)
+        .map(|v| [v[0] as f32, 1.0, v[1] as f32])
+}
+
+/// See [`crate::white_facts`].
+pub(crate) fn white_facts(bytes: &[u8]) -> Option<crate::WhiteFacts> {
+    let tiff = Tiff::parse(bytes).ok()?;
+    let ifd0 = tiff.ifds.first()?;
+    let make = ifd0.string(t::MAKE).unwrap_or_default();
+    let model = ifd0.string(t::MODEL).unwrap_or_default();
+    let mn = tiff.exif().and_then(|e| e.get(t::MAKER_NOTE)).and_then(|e| makernote::parse_makernote(bytes, e.offset, e.count() as u64, tiff.order, &make));
+    Some(crate::WhiteFacts {
+        format: RawFormat::Nef,
+        color: ColorData { kelvin_presets: crate::kelvin_builtin::find(Some(&make), &model), ..Default::default() },
+        wb_multipliers: multipliers(mn.as_ref()),
+        stated_kelvin: mn.as_ref().and_then(|m| m.ifd.u16(COLOR_TEMPERATURE_AUTO)).map(f64::from).filter(|k| (2000.0..=15000.0).contains(k)),
+        metadata: lightcraft_meta::from_tiff(&tiff),
+    })
+}
+
 pub(crate) fn decode(bytes: &[u8], mode: Mode) -> Result<RawImage> {
     let tiff = Tiff::parse(bytes)?;
     let ifd0 = &tiff.ifds[0];
@@ -262,11 +289,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode) -> Result<RawImage> {
         },
         _ => BlackLevel::uniform(nrw_black(mn.as_ref(), bits).unwrap_or_else(|| be16_black(&info, bytes.len() as u64, mn.as_ref(), samples))),
     };
-    let wb = mn
-        .as_ref()
-        .and_then(|m| m.ifd.f64s(WB_RB_LEVELS))
-        .filter(|v| v.len() >= 2 && v[0] > 0.1 && v[1] > 0.1 && v[0] < 10.0 && v[1] < 10.0)
-        .map(|v| [v[0] as f32, 1.0, v[1] as f32]);
+    let wb = multipliers(mn.as_ref());
     let cfa = match (raw.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), raw.bytes(t::CFA_PATTERN_EP)) {
         (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => Cfa { width: 2, height: 2, pattern: p.to_vec() },
         _ => Cfa::bayer_static("RGGB"),
@@ -979,6 +1002,24 @@ mod tests {
         let black = |bits| crate::decode(&nef_with_note(1, bits, vec![words.clone()], w as u32, h as u32, h as u32, Some(note()))).unwrap().black;
         assert_eq!(black(12).values, vec![100.0, 101.0, 102.0, 103.0]);
         assert_eq!(black(14).values, vec![400.0, 404.0, 408.0, 412.0]);
+    }
+
+    #[test]
+    fn the_cameras_white_is_read_from_the_tags_alone() {
+        let note = |kelvin| {
+            let mut mn = IfdBuilder::new();
+            mn.set(COLOR_TEMPERATURE_AUTO, Value::Short(vec![kelvin]));
+            mn
+        };
+        // a variant that isn't decoded (High Efficiency: compression 34713 without a table), with its picture cut off
+        let bytes = nef_with_note(34713, 14, vec![vec![0; 4096]], 8, 8, 8, Some(note(5040)));
+        assert!(crate::decode(&bytes).is_err());
+        let white = |b: &[u8]| crate::white_facts(b).map(|w| (w.stated_kelvin, w.wb_multipliers));
+        assert_eq!(white(&bytes), Some((Some(5040.0), None)));
+        // nothing stated, or not a temperature
+        assert_eq!(white(&nef_with_note(34713, 14, vec![vec![0; 64]], 8, 8, 8, Some(note(0)))), Some((None, None)));
+        assert_eq!(white(&nef(34713, 14, vec![vec![0; 64]], 8, 8, 8)), Some((None, None)));
+        assert_eq!(white(b"not a raw"), None);
     }
 
     #[test]

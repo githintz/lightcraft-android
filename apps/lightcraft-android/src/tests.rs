@@ -761,7 +761,7 @@ fn a_cloud_photo_is_edited_from_its_preview_until_its_original_arrives() {
         .unwrap()[0];
     assert!(s.render_thumbnail(id, 64).is_err(), "nothing to render yet");
     assert!(!s.has_smart_preview(id), "no preview yet");
-    s.cloud_preview(id, preview.bytes.clone(), 1).unwrap();
+    s.cloud_preview(id, preview.bytes.clone(), 1, None).unwrap();
     assert!(s.has_smart_preview(id), "its preview is there to render from");
     let proxy = {
         let g = s.lock();
@@ -771,9 +771,9 @@ fn a_cloud_photo_is_edited_from_its_preview_until_its_original_arrives() {
     assert!(proxy.is_file(), "the preview is the photo's smart preview");
     let p = s.photo(id).unwrap();
     assert_eq!(p.width.max(p.height), 64, "the preview's size, as large as it gets");
-    s.cloud_preview(id, s.export(demo, r#"{"format": "jpeg", "longEdge": 32}"#.into()).unwrap().bytes, 1).unwrap();
+    s.cloud_preview(id, s.export(demo, r#"{"format": "jpeg", "longEdge": 32}"#.into()).unwrap().bytes, 1, None).unwrap();
     assert_eq!(s.photo(id).unwrap().width.max(s.photo(id).unwrap().height), 64, "a smaller preview doesn't shrink it");
-    s.cloud_preview(id, preview.bytes.clone(), 1).unwrap();
+    s.cloud_preview(id, preview.bytes.clone(), 1, None).unwrap();
     assert!(s.render_thumbnail(id, 64).is_ok(), "rendered from its preview");
 
     // edited before the original is there
@@ -795,6 +795,53 @@ fn a_cloud_photo_is_edited_from_its_preview_until_its_original_arrives() {
     assert_eq!(d["light"]["exposure"], json!(0.75), "the edit made on the preview stays");
     assert_eq!(s.photo(id).unwrap().rating, 3);
     assert!(s.render_thumbnail(id, 64).is_ok());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A preset's Kelvin white balance on a cloud photo's preview, whose camera's white isn't known: the picture keeps
+/// its colours, the sliders show no change, and the Kelvin value stays for the original. Moving Tint then starts
+/// from what is shown. Sharpening is sized for the original, not for the small preview.
+#[test]
+fn a_kelvin_white_balance_leaves_a_previews_colours_alone() {
+    let dir = temp_dir("cloud-kelvin");
+    let s = MobileSession::open(dir.join("library").to_string_lossy().to_string(), true).unwrap();
+    let demo = s.photos()[0].id;
+    let jpeg = s.export(demo, r#"{"format": "jpeg", "longEdge": 320}"#.into()).unwrap().bytes;
+    let place = dir.join("library").join("Shutterkeep").join("drive.00000000000000cc").join("DSC_0001.NEF");
+    let photo = CloudPhoto {
+        path: place.to_string_lossy().to_string(),
+        file_name: "DSC_0001.NEF".into(),
+        raw: true,
+        width: 320,
+        height: 213,
+        captured: None,
+        file_size: 4321,
+    };
+    let id = s.add_cloud_photos(vec![photo]).unwrap()[0];
+    s.cloud_preview(id, jpeg, 1, Some(b"no tags in here".to_vec())).unwrap();
+    s.open_photo(id).unwrap();
+    let proxy = {
+        let g = s.lock();
+        lightcraft_engine::smart::file_path(g.media.smart_dir.as_ref().unwrap(), g.catalog.photo(PhotoId(id)).unwrap())
+    };
+    let facts = lightcraft_engine::smart::decode(&std::fs::read(proxy).unwrap()).unwrap().2.unwrap();
+    assert_eq!((facts.raw, facts.native_long, facts.camera_white), (false, Some(6000), None));
+    let look = || s.render_thumbnail(id, 160).unwrap().rgba;
+    let shot = look();
+    let set = |temp: f64, scale: &str| {
+        let mut d: Value = serde_json::from_str(&s.edit_of(id).unwrap().develop).unwrap();
+        d["wb"] = json!({"mode": "custom", "temp": temp, "tint": 8.0, "scale": scale});
+        s.apply_edit(id, PhotoEdit { develop: d.to_string(), rating: 0, flag: PhotoFlag::Unflagged, label: None }, "White Balance".into()).unwrap();
+    };
+    set(4850.0, "kelvin");
+    assert!(look() == shot, "a Kelvin value isn't read on the preview's own scale");
+    let value = |c: &str| s.develop_controls().into_iter().find(|x| x.id == c).unwrap().value;
+    assert_eq!((value(RELATIVE_TEMP), value("wb.tint")), (0.0, 0.0), "no change shown");
+    let kept: Value = serde_json::from_str(&s.edit_of(id).unwrap().develop).unwrap();
+    assert_eq!((kept["wb"]["temp"].clone(), kept["wb"]["scale"].clone()), (json!(4850.0), json!("kelvin")), "kept for the original");
+    set(4850.0, "legacy");
+    assert!(look() != shot, "a value set on the preview still counts");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

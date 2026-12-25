@@ -110,6 +110,11 @@ pub struct SourceInfo {
     /// Noise reduction sizes its radii in the original's pixels ([`Plan::detail_scale`]), so a
     /// preview looks like the full-size render scaled down (issue #960).
     pub native_long: Option<usize>,
+    /// For a source edited relative to its as-shot white: the Kelvin and tint the camera balanced it
+    /// for, when that is known (a raw without matrices, the JPEG inside a raw, a preview standing in for
+    /// one). A white balance written in Kelvin is then drawn as the
+    /// change it is from that white; without it the picture keeps its own ([`local::effective_wb`]).
+    pub camera_white: Option<(f64, f64)>,
 }
 
 impl Default for SourceInfo {
@@ -126,6 +131,7 @@ impl Default for SourceInfo {
             mattes: None,
             local_tone: None,
             native_long: None,
+            camera_white: None,
         }
     }
 }
@@ -543,6 +549,7 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     let pre_nr_key = hash_of((
         geo,
         [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
+        local::foreign_kelvin(info, s),
         format!("{:?}", s.spots),
         format!("{eyes:?}"),
         // defringe runs in this stage
@@ -643,7 +650,7 @@ pub fn luminance_ranks(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> 
     // a source is known by its size and a scatter of its pixels
     let n = src.data.len();
     let probe: Vec<u32> = (0..64).filter_map(|i| src.data.get(i * n / 64)).flat_map(|c| c.map(f32::to_bits)).collect();
-    let key = hash_of((src.width, src.height, probe, [t, tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits), info.raw, info.relative_wb));
+    let key = hash_of((src.width, src.height, probe, [t, tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits), info.raw, info.relative_wb, local::foreign_kelvin(info, s)));
     if let Some(hit) = RANK_TABLES.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())) {
         return hit;
     }

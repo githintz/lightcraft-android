@@ -404,6 +404,30 @@ pub fn probe_info(bytes: &[u8]) -> Result<RawInfo> {
     decode_with(bytes, Mode::Header).map(RawImage::into_info)
 }
 
+/// What a raw file's as-shot white is worked out from ([`white_facts`]).
+#[derive(Clone, Debug)]
+pub struct WhiteFacts {
+    pub format: RawFormat,
+    pub color: ColorData,
+    pub wb_multipliers: Option<[f32; 3]>,
+    /// The colour temperature (K) the camera says it balanced the photo for (Nikon's maker note).
+    pub stated_kelvin: Option<f64>,
+    pub metadata: Metadata,
+}
+
+/// The colour tags, white balance multipliers and camera of a raw file. For a NEF they are read from its tags and
+/// maker note alone, so the front of the file is enough and variants that aren't decoded (High Efficiency) have
+/// them too; other formats go through [`probe_info`].
+pub fn white_facts(bytes: &[u8]) -> Option<WhiteFacts> {
+    match probe(bytes)? {
+        RawFormat::Nef | RawFormat::Nrw => vendor::nef::white_facts(bytes),
+        format => {
+            let i = probe_info(bytes).ok()?;
+            Some(WhiteFacts { format, color: i.color, wb_multipliers: i.wb_multipliers, stated_kelvin: None, metadata: i.metadata })
+        }
+    }
+}
+
 /// How much of a file a decoder reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

@@ -100,6 +100,12 @@ struct SmartFacts {
     /// The semantic mattes whose bytes follow the facts, in this order.
     #[serde(default)]
     mattes: Vec<StoredMatte>,
+    /// The original's long edge, when whoever made the proxy knew it better than the catalog does.
+    #[serde(default)]
+    native_long: Option<usize>,
+    /// [`SourceInfo::camera_white`].
+    #[serde(default)]
+    camera_white: Option<(f64, f64)>,
 }
 
 /// One stored matte's shape; its `len` bytes of 0..255 alpha follow the facts.
@@ -198,6 +204,8 @@ pub fn encode(img: &Rgb32f, info: Option<&SourceInfo>) -> Result<Vec<u8>, String
             camera_color: i.camera_color.as_deref().cloned(),
             local_tone: i.local_tone.as_deref().cloned(),
             mattes: matte_list,
+            native_long: i.native_long,
+            camera_white: i.camera_white,
         };
         let facts = serde_json::to_vec(&facts).map_err(|e| e.to_string())?;
         let n = u32::try_from(facts.len()).map_err(|_| "smart preview facts too large")?;
@@ -246,7 +254,8 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         camera_tone: tone,
         mattes: (!mattes.is_empty()).then(|| Arc::new(mattes)),
         local_tone: f.local_tone.map(Arc::new),
-        native_long: None,
+        native_long: f.native_long,
+        camera_white: f.camera_white,
     });
     Ok((img, tone, info))
 }

@@ -66,6 +66,13 @@ fn kelvin_from_preview(d: &lightcraft_engine::develop::DevelopSettings, info: &l
     Some(d)
 }
 
+/// The long edge (px) of the original that a preview `long` px long was made from: a camera's full-size
+/// JPEG is the photo's own size; of a smaller one only that the photo is larger is known, and a usual
+/// camera's size is much nearer than the preview's (sharpening sized for that would be far too strong).
+fn original_long(long: u32) -> usize {
+    if long >= 4000 { long as usize } else { 6000 }
+}
+
 /// A command of the engine's registry (the menus of a frontend are built from these).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CommandEntry {
@@ -718,8 +725,10 @@ impl MobileSession {
         let photo = s.active().and_then(|id| s.catalog.photo(id));
         let relative = photo.is_some_and(|p| !(p.develops_raw() && !p.relative_wb()));
         let mut d = (*s.active().and_then(|id| s.develop_of(id)).unwrap_or_default()).clone();
-        if relative && d.wb.mode == WbMode::AsShot {
-            (d.wb.temp, d.wb.tint) = (6500.0, 0.0);
+        if relative {
+            // the values in effect: a preset's or another device's Kelvin value reads as the change it makes here
+            let info = s.active().map(|id| s.source_info(id)).unwrap_or_default();
+            (d.wb.temp, d.wb.tint) = lightcraft_engine::pipeline::local::effective_wb(&info, &d);
         }
         CONTROLS
             .iter()
@@ -1180,8 +1189,11 @@ impl MobileSession {
     /// while the original is missing, as for any offline original. `orientation` (EXIF 1–8) is the
     /// file's, for a preview that has none of its own (a raw's). A rendered picture: its white balance
     /// is edited on the relative scale until the original arrives ([`Self::cloud_original_arrived`]).
-    /// Replaces an earlier one; the photo's renders are made again.
-    pub fn cloud_preview(&self, id: u64, jpeg: Vec<u8>, orientation: u16) -> Result<(), MobileError> {
+    /// `head`, the front of a raw's file when it was read, tells the white the camera used, so a white
+    /// balance in Kelvin can be shown on the preview too. Sharpening and noise reduction are sized for
+    /// the original, not for the smaller preview. Replaces an earlier one; the photo's renders are made
+    /// again.
+    pub fn cloud_preview(&self, id: u64, jpeg: Vec<u8>, orientation: u16, head: Option<Vec<u8>>) -> Result<(), MobileError> {
         let path = {
             let s = self.lock();
             let dir = s.media.smart_dir.clone().ok_or_else(|| MobileError::Library("smart previews need a library on disk".into()))?;
@@ -1191,9 +1203,15 @@ impl MobileSession {
         // (decoded and encoded outside the lock: a large camera preview takes a moment)
         let edge = lightcraft_engine::SourceLevel::Preview.max_edge();
         let (img, _) = lightcraft_engine::files::load_bytes(&jpeg, edge).map_err(MobileError::Render)?;
-        let own = lightcraft_codecs::read_header(&jpeg).map(|h| h.orientation).unwrap_or(1);
+        let header = lightcraft_codecs::read_header(&jpeg).ok();
+        let own = header.as_ref().map_or(1, |h| h.orientation);
+        let facts = lightcraft_engine::pipeline::SourceInfo {
+            native_long: Some(original_long(header.map_or(0, |h| h.width.max(h.height)))),
+            camera_white: head.as_deref().and_then(lightcraft_engine::files::camera_white),
+            ..Default::default()
+        };
         let img = if own > 1 { img } else { img.into_oriented(lightcraft_geom::Orientation::from_exif(orientation)) };
-        let bytes = lightcraft_engine::smart::encode(&img, Some(&lightcraft_engine::pipeline::SourceInfo::default())).map_err(MobileError::Render)?;
+        let bytes = lightcraft_engine::smart::encode(&img, Some(&facts)).map_err(MobileError::Render)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| MobileError::Library(format!("{}: {e}", parent.display())))?;
         }

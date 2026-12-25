@@ -114,6 +114,8 @@ fn load_bytes_now(
         // Embedded lens corrections are applied by the pipeline ("Enable Profile Corrections"), not baked in
         // (removed before the camera look's binned sensor proxy too, which needs an empty `OpcodeList3`).
         let info = raw.info();
+        // (a raw edited in Kelvin has its own as-shot white: only the others need the camera's)
+        let camera_white = WbScaleOf::new(info.format, &info.color, info.wb_multipliers, &info.metadata).relative.then(|| camera_white(&bytes)).flatten();
         let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
         // (the camera look still pairs the sensor with the camera JPEG through the warp the camera applied to it)
         let lens_geometry = crate::camera_preview::lens_geometry(&raw.opcodes.list3);
@@ -263,6 +265,7 @@ fn load_bytes_now(
                 local_tone,
                 // (the catalog knows the original's size: `media::source_info`)
                 native_long: None,
+                camera_white,
             },
             used_reduced,
         ));
@@ -356,6 +359,21 @@ impl WbScaleOf {
         let (t, tint) = xy_to_temp_tint(self.scale_white.unwrap_or(own));
         (t.round(), tint.round())
     }
+}
+
+/// The Kelvin and tint a raw was shot at, from the front of its file (its tags and maker note; the sensor data
+/// isn't needed, nor does it have to be a variant that decodes): what it shows as shot when it is edited in Kelvin,
+/// else the temperature the camera states. The pictures the camera made of it were balanced for that
+/// ([`SourceInfo::camera_white`]). `None` when the file says nothing usable.
+pub fn camera_white(bytes: &[u8]) -> Option<(f64, f64)> {
+    let f = lightcraft_raw::white_facts(bytes)?;
+    let named = f.color.as_shot_white_xy.is_some() || f.color.as_shot_neutral.is_some() || f.wb_multipliers.is_some();
+    let scale = WbScaleOf::new(f.format, &f.color, f.wb_multipliers, &f.metadata);
+    if !named || scale.relative || !(scale.own_matrix || scale.scale_white.is_some()) {
+        return f.stated_kelvin.map(|k| (k, 0.0));
+    }
+    let (t, tint) = scale.as_shot(lightcraft_raw::color::as_shot_white_of(&f.color, f.wb_multipliers));
+    (t.is_finite() && tint.is_finite() && (1500.0..=50000.0).contains(&t)).then_some((t, tint))
 }
 
 /// The raw's gain table map with where its developed picture (the default crop, oriented) sits in

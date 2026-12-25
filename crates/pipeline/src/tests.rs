@@ -805,12 +805,56 @@ fn normalize_wb_marks_kelvin_raws_and_converts_relative_values_once() {
     (s.wb.mode, s.wb.temp, s.wb.tint) = (WbMode::Custom, 3200.0, 10.0);
     normalize_wb(&mut s, &dng);
     assert_eq!((s.wb.mode, s.wb.temp, s.wb.tint, s.wb.scale), (WbMode::Custom, 3200.0, 10.0, WbScale::Kelvin));
-    // a rendered photo and a raw without matrices: the scale is cleared
+    // a rendered photo and a raw without matrices: the scale is cleared, and Kelvin values become what they show
+    // there: the change from the camera's white, or as shot when that isn't known
     for info in [SourceInfo::default(), SourceInfo { raw: true, relative_wb: true, ..Default::default() }] {
         let mut s = DevelopSettings::default();
-        (s.wb.mode, s.wb.temp, s.wb.scale) = (WbMode::Custom, 5800.0, WbScale::Kelvin);
+        (s.wb.mode, s.wb.temp) = (WbMode::Custom, 5800.0);
         normalize_wb(&mut s, &info);
-        assert_eq!((s.wb.mode, s.wb.temp, s.wb.scale), (WbMode::Custom, 5800.0, WbScale::Legacy));
+        assert_eq!((s.wb.mode, s.wb.temp, s.wb.scale), (WbMode::Custom, 5800.0, WbScale::Legacy), "relative values stay");
+        s.wb.scale = WbScale::Kelvin;
+        normalize_wb(&mut s, &info);
+        assert_eq!((s.wb.mode, s.wb.temp, s.wb.tint, s.wb.scale), (WbMode::Custom, 6500.0, 0.0, WbScale::Legacy));
+        let known = SourceInfo { camera_white: Some((5000.0, 0.0)), ..info };
+        (s.wb.temp, s.wb.scale) = (5800.0, WbScale::Kelvin);
+        let shown = crate::local::effective_wb(&known, &s);
+        normalize_wb(&mut s, &known);
+        assert_eq!(((s.wb.temp, s.wb.tint), s.wb.scale), (shown, WbScale::Legacy));
+        assert!(shown.0 > 6500.0, "warmer than the camera's 5000 K: {shown:?}");
+    }
+}
+
+/// A Kelvin white balance (a preset made on a raw) on a picture edited relative to its as-shot white: never a blue
+/// cast read off the wrong scale. Nothing changes when the camera's white isn't known or is the same one; otherwise
+/// a JPEG turns the way and about as far as the raw does, and neither gets brighter.
+#[test]
+fn a_kelvin_white_balance_on_a_rendered_picture_is_the_change_from_the_cameras_white() {
+    use crate::local::{effective_wb, wb_matrix_for};
+    use lightcraft_develop::{WbMode, WbScale};
+    let set = |t: f64, tint: f64| {
+        let mut s = DevelopSettings::default();
+        (s.wb.mode, s.wb.temp, s.wb.tint, s.wb.scale) = (WbMode::Custom, t, tint, WbScale::Kelvin);
+        s
+    };
+    let grey = |m: [[f32; 3]; 3]| m.map(|r| r.iter().sum::<f32>());
+    for raw in [false, true] {
+        let info = |w| SourceInfo { raw, relative_wb: raw, camera_white: w, ..Default::default() };
+        assert_eq!(wb_matrix_for(&info(None), &set(4850.0, 8.0)), None, "unknown: its own colours");
+        assert_eq!(wb_matrix_for(&info(Some((4850.0, 8.0))), &set(4850.0, 8.0)), None, "the camera's own white");
+        for (shot, to) in [(5200.0, 4850.0), (5200.0, 4000.0), (5000.0, 6500.0), (3040.0, 4850.0), (5400.0, 5400.0)] {
+            let kelvin = SourceInfo { raw: true, as_shot_temp: shot, ..Default::default() };
+            let want = grey(wb_matrix_for(&kelvin, &set(to, 8.0)).unwrap());
+            let i = info(Some((shot, 0.0)));
+            let got = grey(wb_matrix_for(&i, &set(to, 8.0)).unwrap());
+            for c in [0, 2] {
+                let (w, g) = ((want[c] / want[1]).log2(), (got[c] / got[1]).log2());
+                assert!((w - g).abs() < 0.12 && (w * g >= 0.0 || w.abs() < 0.02), "raw {raw} {shot} -> {to} channel {c}: {w} {g}");
+            }
+            let y = got[0] * 0.2627 + got[1] * 0.6780 + got[2] * 0.0593;
+            assert!((y - 1.0).abs() < 1e-3, "as bright: {y}");
+            let (t, _) = effective_wb(&i, &set(to, 8.0));
+            assert!(t == 6500.0 || (t > 6500.0) == (to > shot) || (to - shot).abs() < 400.0, "{shot} -> {to}: {t}");
+        }
     }
 }
 

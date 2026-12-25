@@ -65,7 +65,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
   ordinary photos. Grid previews are ranged reads of each file's embedded preview (512 px). Opening
   one edits a smart preview at once (`MobileSession.cloudPreview`) while the original downloads in
   the background (ring in the top bar); the original replaces it on zoom, "Full quality" or export
-  (`cloudOriginalArrived`). White balance on the preview carries over as Kelvin. New photos: on
+  (`cloudOriginalArrived`). White balance on the preview carries over as Kelvin; a Kelvin value shows on the preview as the change from the camera's own white. New photos: on
   start/resume (at most every 10 min), Menu › Shutterkeep › Refresh, and a worker every 6 h.
   Engine additions: `add_cloud_photos`, `photo.reload`, `cloud_preview`.
 - **Phase 2 step 2 (built, emulator test):** edits, ratings, flags and colour labels sync between
@@ -174,6 +174,22 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — A preset's white balance and sharpening on previews (Claude, CI dev-68)
+- What and why: the owner's imported portrait presets came out pale blue and harsh. (1) dev-67 keeps a DNG's white balance (4850 K), and Kelvin was read on the relative
+  scale of a preview or JPEG, where it is a strong blue. `SourceInfo.camera_white` now holds the white the camera used, and `local::effective_wb` draws a Kelvin value as
+  the change from it, as far as a raw turns (`kelvin_to_rendered`: the rendered sliders are about six times as strong) and without brightening. Not known: the picture
+  keeps its colours. The settings keep the Kelvin value. (2) The Z 6 and Z 8 have no colour matrices here, so their raws are edited relative to as shot too: they get the
+  same treatment. The white comes from the maker note's stated temperature (`files::camera_white`, `lightcraft_raw::white_facts`), also in High Efficiency NEFs and from
+  the first 320 KB of a file (`cloud_preview(head)`). (3) A preview counted as the whole photo, so sharpening was sized for 2560 px or less: it now knows the original's
+  size (`original_long`, kept in the smart preview's facts). Previews made before are fetched again once (`largeMark`).
+- Files: `crates/pipeline/src/local.rs`, `lib.rs`; `crates/engine/src/files/load.rs`, `preview.rs`, `files.rs`, `smart.rs`; `crates/raw/src/lib.rs`, `vendor/nef.rs`;
+  `apps/lightcraft-android/src/lib.rs`; app `shutterkeep/CloudLibrary.kt`; `docs/shutterkeep.md`.
+- Tests run / results: engine 1667, raw 549, pipeline 327 and phone library 35 pass (4 new or extended); `lctest.sh` passes. On five real NEFs (Z 6, Z 8, two of them High Efficiency) 4850 K turns raw and JPEG alike. With the preset's settings, fine detail
+  gets 1.5 times as strong on a preview; before 2.3 to 3 times; on the raw 1.65.
+- Known gaps: the Whites and Shadows sliders brighten this look more than Lightroom's do, on raws as well (seen in two of the owner's videos; one preset, so nothing
+  was changed). An HDR merge of Z 6 or Z 8 shots is a DNG that says 6500 K as shot, so a Kelvin preset still turns it blue.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zzr.
+
 ### 2026-12-25 — Lightroom presets with masks (Claude, CI dev-67)
 - What and why: the owner's portrait presets, exported from Lightroom as DNGs. Four things were wrong: a preset's subject mask was a guess around the middle of the
   photo, a background mask was left out, a DNG's own white balance was dropped, and nobody was told. Now: (1) `ai_selections.rs` keeps what the phone's

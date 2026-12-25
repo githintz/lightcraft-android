@@ -944,8 +944,11 @@ object CloudLibrary {
     /** A capture time as MediaInspector gives it (camera local time read as UTC) → ISO 8601 local time. */
     fun iso(ms: Long): String = LocalDateTime.ofEpochSecond(Math.floorDiv(ms, 1000L), 0, ZoneOffset.UTC).format(isoFormat)
 
-    /** Marks photo [entry]'s smart preview as made from the largest preview its file embeds. */
-    private fun largeMark(context: Context, entry: String) = File(previewDir(context), key(entry) + ".large")
+    /**
+     * Marks photo [entry]'s smart preview as made from the largest preview its file embeds, knowing the
+     * original's size and the camera's white balance (".large", before that was kept: made again once).
+     */
+    private fun largeMark(context: Context, entry: String) = File(previewDir(context), key(entry) + ".large2")
 
     // ------------------------------------------------------------------ pictures of the tiles on screen
 
@@ -1167,7 +1170,7 @@ object CloudLibrary {
         largeMark(app, r.entry).delete()
         val f = previewFile(app, r.entry).takeIf { it.isFile } ?: return@withContext false
         // (kept upright when it was fetched)
-        engine.command { cloudPreview(photo.toULong(), f.readBytes(), 1u) }
+        engine.command { cloudPreview(photo.toULong(), f.readBytes(), 1u, null) }
         true
     }
 
@@ -1187,13 +1190,21 @@ object CloudLibrary {
         val big = info.largest()?.takeIf { it.length >= LARGE_MIN } ?: return@withContext false
         val jpeg = MediaInspector.readJpeg(reader, big) ?: return@withContext false
         if (records(app).forPhoto(photo)?.local != false) return@withContext false
-        engine.command { cloudPreview(photo.toULong(), jpeg, info.orientation.toUShort()) }
+        // the front of a raw has the white balance the camera used (read already, with the headers above)
+        val head = if (MediaKind.of(r.name) != MediaKind.RAW) null else runCatching {
+            ByteArray(minOf(reader.size, HEAD_BYTES.toLong()).toInt()).also { reader.read(0, it, 0, it.size) }
+        }.getOrNull()
+        engine.command { cloudPreview(photo.toULong(), jpeg, info.orientation.toUShort(), head) }
         largeMark(app, r.entry).writeText("")
+        File(previewDir(app), key(r.entry) + ".large").delete()
         true
     }
 
     /** An embedded preview at least this big (bytes) is worth more than the grid's 512 px one. */
     private const val LARGE_MIN = 150 * 1024
+
+    /** The front of a raw: its tags and the camera's own notes (a Z 6 lists its raw image past 256 KB). */
+    private const val HEAD_BYTES = 320 * 1024
 
     private val fetching = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
