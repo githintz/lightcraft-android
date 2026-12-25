@@ -47,7 +47,7 @@ Nothing has been merged to `main` yet: all of the fork's work is on the working 
 
 ## 2. What LightCraft Android is
 
-A non-destructive photo editor and raw developer: the LightCraft Rust engine (workspace v0.20,
+A non-destructive photo editor and raw developer: the LightCraft Rust engine (workspace v0.24,
 crates under `crates/`, bound to Kotlin through UniFFI in `apps/lightcraft-android/src/lib.rs`) and
 a Kotlin/Jetpack Compose UI. Package `ai.storyteller.lightcraft`, minSdk 29. Its library is a
 LightCraft library folder in the app's files (`catalog.snap`, `catalog.log`, presets, originals).
@@ -142,6 +142,33 @@ owner's account as of 2026-12-17** (payment / spending limit); builds are made l
 
 ---
 
+## 4b. The engine: whose it is, and how to update it
+
+`crates/`, `assets/`, the root `Cargo.toml` / `Cargo.lock` / `NOTICE` and `docs/xmp-interop.md`, `docs/raw/coverage-sweep.tsv`, `docs/raf-corpus.sha256` (the crates' tests read those three) are the
+desktop LightCraft's (github.com/storytold/lightcraft). They are at its `main` of 2026-12-25 (`d6ba082`, after v0.24.0), without `crates/ui-egui`, `crates/mcp` and its apps. Rendering is the
+desktop's as a whole, processes V1 to V31, so an edit looks the same on both. On top of it, ours and the fork's (keep these when updating):
+
+| Where | What |
+|---|---|
+| `crates/pipeline/src/earlier_phone.rs` | edits from before V31 (V7 and V13 as this app wrote them) keep about the look they had: Whites, Shadows, Dehaze |
+| `crates/color/src/camera_curve.rs`, `crates/pipeline/src/stand_in.rs`, `camera_white.rs`, `SourceInfo::stands_for_raw`, `crates/raw/src/white.rs`, `smart::encode_stand_in` | a camera's picture standing in for its raw (a preview, a High Efficiency NEF): a usual camera curve is taken out when it is loaded, so every slider, preset and Kelvin value acts as on the raw |
+| `crates/pipeline/src/auto.rs` `CONTRAST` | Auto sets Contrast +6 |
+| `mask_select.rs`, `mask_pick.rs`, parts of `masks.rs`, `visualize.rs`, `cmd/mask_picks.rs`, `mask.wgsl` | the phone's masks: ranges by rank, colours by hue first, areas, hidden parts, soft brush, overlays |
+| `crates/engine/src/ai_selections.rs`, `crs_masks.rs`, `preset_import.rs` | presets with subject, background and sky masks; what an import left out |
+| `crates/engine/src/{merge,memory}.rs`, `crates/merge` | merges within the phone's memory, from camera pictures (`Frame::camera_curve`: the light under the usual camera curve is merged, and the DNG names that curve), with the camera's white |
+| `crates/engine/src/export/` (border, encoding), `crates/geom/src/crop.rs`, `cmd/develop.rs` | the phone's export and crop, `version.set`, `Session::first_edit_on_latest`, a preset moving a photo to the latest process |
+| `crates/engine/src/smart.rs`, `crates/gpu/src/ctx.rs` | a marked rendered smart preview (`stand_in`) serves a raw that isn't on the phone; the GPU's pixel limit |
+| left out: `agent_settings.rs`, `craft-control`, `dirs` | desktop only (and `dirs` brings an MPL-2.0 crate) |
+
+To update: in a scratch repository commit the desktop's old state (`d6ba082`), then its new state on one branch and this repository's `crates/` etc. on another, and merge the two. Then run every crate's tests
+(the GPU's need a Vulkan driver, a software one will do: `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1`), compare a few photos before and after, open a v12 or v33 library, and build the server's package again
+(storage-distributor `android/worker/package.sh`): it must have the same engine.
+
+**The library's format is v33** since this update (v12 before). A library is upgraded when it is first opened; the old files stay beside it as `catalog.snap.v12-<n>` and `catalog.log.v12-<n>`. An older app
+refuses a v33 library, so going back means putting those two back under their old names.
+
+---
+
 ## 5. The shared library in short
 
 `lightcraft-cloud` implements LightCraft's cloud format in Kotlin: vault, manifest (CRDT, in parts
@@ -174,6 +201,22 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — The desktop's newer engine: Lightroom presets as bright as in Lightroom (Claude, CI dev-73)
+- What and why: the owner wants presets that work in LightCraft and Lightroom alike. The desktop's engine has its sliders, curves, colour mixer and grading fitted to Adobe's own output since process V18, so the
+  engine was brought from v0.20.0 to the desktop's `main` (`d6ba082`, process V31) and its rendering taken over whole; section 4b lists what of ours stays and how to update again.
+  New: `stand_in.rs` (a preview is developed as its raw: with a portrait preset the raw changed by +6.6 levels, its preview by -20.9 without it and +6.8 with it; dev-72 had 9 to 7 levels between them) and
+  `earlier_phone.rs` (edits from V7 and V13 keep the app's Whites, Shadows and Dehaze). Catalog format v33; the v12 files are kept beside the new ones.
+  Merges of High Efficiency NEFs (made from the camera's JPEGs) came out 20 to 25 levels darker than the shots once a preset was on them: the camera's curve was still in the merged light. It is taken out where the merge
+  reads the light, the exposure steps are read right (they were 1.4 to 2 stops for 2), and the DNG carries the curve as `ProfileToneCurve`: merge and shot now differ by 2 levels, with and without a preset.
+- Measured on the owner's six presets against the pictures Lightroom made (brightness by tone, rms of 255 levels, two raws' curves): portrait presets 24.9/32.8 and 24.6/32.3 in dev-72, now 6.7/9.4 and 8.9/6.7;
+  landscape 8.6/5.3 and 8.4/4.9, now 6.4/6.1 and 5.7/4.7; the third landscape one 2.6/2.5, now 3.4/4.0. Colours weren't measured. Edits from before differ by 1 to 4 levels on average for a usual edit (Highlights,
+  Clarity), up to 7 for a strong Shadows from before dev-72. A library of 93,600 photos opens with at most 496 MB (830 MB before), in 2.0 s instead of 1.6 s on the build machine, the first time with the upgrade 3.5 s.
+- Files: `crates/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `NOTICE`, `docs/xmp-interop.md`, `apps/lightcraft-android/src/`, `apps/lightcraft-merge/`, `docs/shutterkeep.md`, `AGENTS.md`.
+- Tests run / results: every crate's tests pass: engine 4,139, pipeline 650 (new: `stand_in.rs` 3, `tests_phone.rs` +1), catalog 600, raw 130, develop 104, GPU 63 + 75 and more on a software Vulkan driver, merge 77 (new: two in `camera_jpeg.rs`), color 28, the app's library 35,
+  the merge program 7; the app's Kotlin tests with the new library. Looked at: raw and preview side by side with four presets on a Z 6 and a Z 8 photo; one High Efficiency photo merged with copies of itself, beside the photo, untouched and with a portrait preset (no real High Efficiency bracket was at hand; steps of 2 stops are tested with made ones).
+- Shared library: no change.
+- Not yet checked (needs phone): speed and memory on the phone, the upgrade of the owner's library, presets beside Lightroom on real photos (ROADMAP 0zzw in the Shutterkeep repo). The app's library file is
+  about 20 MB larger (60 % more code).
 ### 2026-12-25 — Lightroom presets closer to Lightroom's brightness (Claude, CI dev-72)
 - What and why: the owner's Lightroom presets came out at another brightness here. Compared with Lightroom's own result on one landscape photo (from the owner's videos): (1) on a preview
   the landscape presets came out darker than on the raw: a preview took the Contrast and Blacks of a JPEG. A picture standing in for a raw

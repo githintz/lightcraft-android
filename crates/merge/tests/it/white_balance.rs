@@ -22,6 +22,7 @@ fn camera_without_white_balance() -> ColorData {
     let srgb = FrameColor::Linear {
         to_xyz_d50: lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50).mul(&lightcraft_color::SRGB.to_xyz()),
         white: None,
+        camera_curve: false,
     };
     ColorData { as_shot_neutral: None, ..color_data(&srgb) }
 }
@@ -33,6 +34,8 @@ fn raw_frame(image: Rgb32f, color: &ColorData, wb_multipliers: Multipliers) -> F
         clip,
         exposure: None,
         raw: true,
+        display_referred: false,
+        camera_curve: false,
         color: FrameColor::Camera(Box::new(color.clone())),
         orientation: Orientation::Normal,
         metadata: Metadata::default(),

@@ -1,5 +1,5 @@
 //! Merge inputs: scene-linear frames decoded from raw files (camera RGB, before white balance) or
-//! standard images (linear light in the file's primaries), with their exposure from EXIF.
+//! standard images (the file's transfer function undone, in its primaries), with their exposure from EXIF.
 
 use lightcraft_color::{Mat3, Xy};
 use lightcraft_geom::Orientation;
@@ -17,7 +17,9 @@ pub enum FrameColor {
     Camera(Box<ColorData>),
     /// Linear RGB with these primaries: linear RGB → XYZ (D50-adapted, ICC PCS). `white`: what the camera balanced the
     /// picture for, when the file says it; its grey stands for that light.
-    Linear { to_xyz_d50: Mat3, white: Option<Xy> },
+    /// `camera_curve`: the picture a camera made of a raw ([`Frame::camera_curve`]): its light is shown through the usual
+    /// camera curve again, which the output DNG names.
+    Linear { to_xyz_d50: Mat3, white: Option<Xy>, camera_curve: bool },
 }
 
 impl FrameColor {
@@ -46,6 +48,14 @@ pub struct Frame {
     /// when the file doesn't say.
     pub exposure: Option<f64>,
     pub raw: bool,
+    /// The values come from a file's display encoding (an integer-coded standard image: JPEG, 8- or 16-bit TIFF or
+    /// PNG). Besides the transfer function the decoder undid, they may carry a camera's or an editor's tone curve,
+    /// which the HDR merge recovers from the bracket ([`crate::response`]). False for raws, float files and radiance.
+    pub display_referred: bool,
+    /// The picture a camera made of a raw nobody can decode (or whose raw data isn't here), its tone curve in it. A
+    /// merge takes the usual curve out ([`CameraCurve`]), so that shots of different exposure agree about the light and
+    /// the result is developed as a merge of raws. `image` keeps the camera's values: they tell what is clipped.
+    pub camera_curve: bool,
     pub color: FrameColor,
     /// How `image` must be rotated/flipped for display (`Normal` once applied).
     pub orientation: Orientation,
@@ -72,7 +82,9 @@ impl Frame {
             clip,
             exposure,
             raw: false,
-            color: FrameColor::Linear { to_xyz_d50, white: None },
+            display_referred: false,
+            camera_curve: false,
+            color: FrameColor::Linear { to_xyz_d50, white: None, camera_curve: false },
             orientation: Orientation::Normal,
             metadata: Metadata::default(),
             baseline_exposure: 0.0,
@@ -88,6 +100,15 @@ impl Frame {
         self.image.height
     }
 
+    /// Take the camera's curve out of the pixels for good ([`Frame::camera_curve`]).
+    pub(crate) fn to_light(&mut self) {
+        let curve = CameraCurve::of(self);
+        if curve.0.is_some() {
+            self.image.map_in_place(|c| curve.light(c));
+        }
+        self.camera_curve = false;
+    }
+
     /// Apply the display orientation to the pixels. The lens corrections, written for the unturned pixels, are dropped.
     pub fn orient(&mut self) {
         if self.orientation != Orientation::Normal {
@@ -95,6 +116,41 @@ impl Frame {
             self.orientation = Orientation::Normal;
             self.lens.clear();
         }
+    }
+}
+
+/// The usual camera curve ([`lightcraft_color::camera_curve`]) between a frame's pixels and the scene's light; for a
+/// frame that has none in it ([`Frame::camera_curve`]) nothing is changed.
+#[derive(Clone, Copy)]
+pub(crate) struct CameraCurve(Option<([f32; 3], &'static [[f32; 2]; 32])>);
+
+impl CameraCurve {
+    pub(crate) fn of(f: &Frame) -> CameraCurve {
+        CameraCurve(match &f.color {
+            FrameColor::Linear { to_xyz_d50, .. } if f.camera_curve => {
+                Some((to_xyz_d50.0[1].map(|v| v as f32), lightcraft_color::camera_curve::knots()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The light of a pixel. Its colour stays: the curve goes by luminance, as the develop's own does.
+    pub(crate) fn light(&self, c: [f32; 3]) -> [f32; 3] {
+        let Some((y, knots)) = self.0 else { return c };
+        let k = lightcraft_color::camera_curve::undo(knots, c[0] * y[0] + c[1] * y[1] + c[2] * y[2]);
+        c.map(|v| v * k)
+    }
+
+    /// How the camera shows the light `c` (above 1.0: clipped).
+    pub(crate) fn shown(&self, c: [f32; 3]) -> [f32; 3] {
+        let Some((y, knots)) = self.0 else { return c };
+        let k = lightcraft_color::camera_curve::apply(knots, c[0] * y[0] + c[1] * y[1] + c[2] * y[2]);
+        c.map(|v| v * k)
+    }
+
+    /// The light of one channel's value, taken for a grey.
+    pub(crate) fn level(&self, v: f32) -> f32 {
+        self.0.map_or(v, |(_, knots)| v * lightcraft_color::camera_curve::undo(knots, v))
     }
 }
 
@@ -153,18 +209,21 @@ pub fn detect_clip(img: &Rgb32f) -> f32 {
 }
 
 /// The colour tags a raw source starts from when the caller knows better than the file (`None`: the
-/// file's own tags). Called with the decoded raw, its samples still there, and the file's bytes.
+/// file's own tags). Called with the decoded raw, its samples and lens opcodes still there, and the file's bytes.
+/// The callback must leave those opcodes intact; it can temporarily remove them for a colour-only fit.
 pub type RawColour<'a> = dyn Fn(&mut lightcraft_raw::RawImage, &[u8]) -> Option<ColorData> + Sync + 'a;
 
 /// Decode a photo (raw or standard format) into a frame no larger than `max_edge` (when given).
-/// `orient` applies the EXIF orientation to the pixels.
-pub fn load_frame(bytes: &[u8], max_edge: Option<usize>, orient: bool) -> Result<Frame> {
-    load_frame_with(bytes, max_edge, orient, &|_, _| None)
+/// `preview`: a small preview's frame, whose raw is demosaiced the fast way (bilinear) when it is
+/// at most 1200 px; any other frame, however small `max_edge`, demosaics with AHD. `orient` applies
+/// the EXIF orientation to the pixels.
+pub fn load_frame(bytes: &[u8], max_edge: Option<usize>, preview: bool, orient: bool) -> Result<Frame> {
+    load_frame_with(bytes, max_edge, preview, orient, &|_, _| None)
 }
 
 /// [`load_frame`] with a raw's colour tags from `colour`: a raw without colour matrices of its own
 /// (CR2, NEF, ARW…) starts from a colour the app works out (issue #965).
-pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colour: &RawColour) -> Result<Frame> {
+pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, preview: bool, orient: bool, colour: &RawColour) -> Result<Frame> {
     let metadata = lightcraft_meta::extract(bytes);
     let exposure = exif_exposure(&metadata);
     let opts = match max_edge {
@@ -172,13 +231,15 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
         None => lightcraft_codecs::DecodeOptions::default(),
     };
     let mut raw_orientation = None;
+    let mut stands_for_raw = false;
     let d = if lightcraft_raw::probe(bytes).is_some() {
         match lightcraft_raw::decode(bytes) {
-            Ok(raw) => return raw_frame(raw, bytes, metadata, exposure, max_edge, orient, colour),
+            Ok(raw) => return raw_frame(raw, bytes, metadata, max_edge, demosaic_method(max_edge, preview), orient, colour),
             // a raw nobody can decode (Nikon's High Efficiency NEF): the camera's own JPEG in it, with the raw's
             // exposure and orientation, as a photo shot in JPEG would merge
             Err(e @ lightcraft_raw::RawError::Unsupported(_)) => {
                 raw_orientation = metadata.orientation;
+                stands_for_raw = true;
                 camera_jpeg(bytes, lightcraft_raw::embedded_preview, opts).ok_or_else(|| MergeError::Decode(e.to_string()))?
             }
             Err(e) => return Err(MergeError::Decode(e.to_string())),
@@ -186,7 +247,7 @@ pub fn load_frame_with(bytes: &[u8], max_edge: Option<usize>, orient: bool, colo
     } else {
         lightcraft_codecs::decode(bytes, opts).map_err(|e| MergeError::Decode(e.to_string()))?
     };
-    Ok(picture_frame(d, bytes, raw_orientation, metadata, exposure, max_edge, orient))
+    Ok(picture_frame(d, bytes, raw_orientation, stands_for_raw, metadata, exposure, max_edge, orient))
 }
 
 /// A raw as the picture the camera put in it for its own screen, for a merge's small preview: the smallest embedded
@@ -202,14 +263,17 @@ pub fn load_camera_picture(bytes: &[u8], max_edge: Option<usize>, orient: bool) 
     };
     let d = camera_jpeg(bytes, |b| lightcraft_raw::embedded_preview_covering(b, MIN_CAMERA_JPEG), opts)?;
     let orientation = metadata.orientation;
-    Some(picture_frame(d, bytes, orientation, metadata, exposure, max_edge, orient))
+    Some(picture_frame(d, bytes, orientation, true, metadata, exposure, max_edge, orient))
 }
 
 /// A picture decoded from `bytes` as a frame; `raw_orientation`: that of the raw it was in, for a picture that names none.
+/// `stands_for_raw`: the camera made it of a raw, whose light is wanted ([`Frame::camera_curve`]).
+#[allow(clippy::too_many_arguments)]
 fn picture_frame(
     d: lightcraft_codecs::Decoded,
     bytes: &[u8],
     raw_orientation: Option<Orientation>,
+    stands_for_raw: bool,
     metadata: Metadata,
     exposure: Option<f64>,
     max_edge: Option<usize>,
@@ -219,6 +283,12 @@ fn picture_frame(
         Some(o) if d.orientation <= 1 => o,
         _ => Orientation::from_exif(d.orientation),
     };
+    // Integer-coded and no brighter than white: a display encoding, which may carry a tone curve. An HDR transfer (PQ or
+    // HLG, in AVIF or PNG) is integer-coded too, but its decode is linear light with highlights above 1.0. Measured
+    // before any downscale, so a preview and the full-size merge agree. (A JPEG read at a smaller size overshoots white at
+    // hard edges already: it is one all the same.)
+    let jpeg = stands_for_raw || bytes.starts_with(&[0xff, 0xd8]);
+    let display_referred = !d.float && (jpeg || d.image.data.iter().all(|p| p.iter().all(|v| *v <= 1.0 + 1e-3)));
     let mut image = d.image;
     if let Some(m) = max_edge
         && image.width.max(image.height) > m
@@ -231,9 +301,12 @@ fn picture_frame(
         clip,
         exposure,
         raw: false,
+        display_referred,
+        camera_curve: stands_for_raw,
         color: FrameColor::Linear {
             to_xyz_d50: d.space.to_xyz_d50,
             white: lightcraft_raw::stated_kelvin(bytes).map(|k| lightcraft_color::cct::temp_tint_to_xy(k, 0.0)),
+            camera_curve: stands_for_raw,
         },
         orientation,
         metadata,
@@ -258,6 +331,7 @@ fn camera_jpeg(bytes: &[u8], pick: impl Fn(&[u8]) -> Option<Vec<u8>>, opts: ligh
             let space = match space {
                 lightcraft_raw::PreviewColorSpace::Srgb => lightcraft_codecs::NamedSpace::Srgb,
                 lightcraft_raw::PreviewColorSpace::AdobeRgb => lightcraft_codecs::NamedSpace::AdobeRgb,
+                lightcraft_raw::PreviewColorSpace::ProPhoto => lightcraft_codecs::NamedSpace::ProPhoto,
             };
             lightcraft_codecs::decode_jpeg_with_fallback(&jpeg, opts, space).ok()?
         }
@@ -266,14 +340,20 @@ fn camera_jpeg(bytes: &[u8], pick: impl Fn(&[u8]) -> Option<Vec<u8>>, opts: ligh
     (d.source_width.max(d.source_height) >= MIN_CAMERA_JPEG).then_some(d)
 }
 
-/// A decoded raw (from `bytes`, which `colour` may read) as a frame: developed to camera RGB, with its colour tags,
-/// its as-shot white-balance multipliers and its orientation.
+/// How a raw for a frame of at most `max_edge` px is demosaiced: bilinear for a small preview's (fast; the preview
+/// is small enough not to show it), AHD for any other, also when memory made a full merge's frames small.
+fn demosaic_method(max_edge: Option<usize>, preview: bool) -> lightcraft_raw::Method {
+    if preview && max_edge.is_some_and(|m| m <= 1200) { lightcraft_raw::Method::Bilinear } else { lightcraft_raw::Method::Ahd }
+}
+
+/// A decoded raw (from `bytes`, which `colour` may read) as a frame: developed to camera RGB with `method`, with its
+/// colour tags, its as-shot white-balance multipliers and its orientation.
 fn raw_frame(
     mut raw: RawImage,
     bytes: &[u8],
     metadata: Metadata,
-    exposure: Option<f64>,
     max_edge: Option<usize>,
+    method: lightcraft_raw::Method,
     orient: bool,
     colour: &RawColour,
 ) -> Result<Frame> {
@@ -290,12 +370,11 @@ fn raw_frame(
             op => op,
         })
         .collect();
-    raw.opcodes.list3.retain(|op| !op.is_lens_correction());
     if let Some(color) = colour(&mut raw, bytes) {
         raw.color = color;
     }
-    let small = max_edge.is_some_and(|m| m <= 1200);
-    let method = if small { lightcraft_raw::Method::Bilinear } else { lightcraft_raw::Method::Ahd };
+    raw.opcodes.list3.retain(|op| !op.is_lens_correction());
+    let exposure = exif_exposure(&metadata);
     let mut image = raw.develop(method).map_err(|e| MergeError::Decode(e.to_string()))?;
     for p in image.data.iter_mut() {
         *p = p.map(|v| v.max(0.0));
@@ -311,6 +390,8 @@ fn raw_frame(
         clip,
         exposure,
         raw: true,
+        display_referred: false,
+        camera_curve: false,
         color: FrameColor::Camera(Box::new(raw.color.clone())),
         orientation: raw.orientation,
         metadata: if raw.metadata == Metadata::default() { metadata } else { raw.metadata.clone() },
@@ -381,7 +462,24 @@ mod tests {
     }
 
     fn frame_of(raw: RawImage, colour: &RawColour) -> Frame {
-        raw_frame(raw, &[], Metadata::default(), None, None, true, colour).unwrap()
+        raw_frame(raw, &[], Metadata::default(), None, lightcraft_raw::Method::Ahd, true, colour).unwrap()
+    }
+
+    #[test]
+    fn colour_callback_sees_file_lens_but_merge_pixels_stay_uncorrected() {
+        let plain = mosaic(None);
+        let expected = frame_of(plain.clone(), &|_, _| None);
+        let mut raw = plain;
+        let warp = Opcode::WarpRectilinear { planes: vec![[1.05, -0.15, 0.0, 0.0, 0.0, 0.0]], center: [0.5, 0.5] };
+        raw.opcodes.list3.push(warp.clone());
+        let actual = frame_of(raw, &|raw, _| {
+            assert_eq!(raw.opcodes.list3, vec![warp.clone()], "resolve file correction before stripping it");
+            Some(ColorData { as_shot_neutral: Some([0.5, 1.0, 0.6]), ..Default::default() })
+        });
+        assert_eq!(actual.image, expected.image, "the merge itself still uses unwarped camera samples");
+        assert_eq!(actual.lens.len(), 1, "output DNG keeps the reference correction");
+        let FrameColor::Camera(tags) = actual.color else { panic!("camera colour") };
+        assert_eq!(tags.as_shot_neutral, Some([0.5, 1.0, 0.6]));
     }
 
     /// Issue #1144: the as-shot multipliers of a CR2, NEF… (its only white balance) were dropped on loading, so
@@ -400,6 +498,26 @@ mod tests {
         // a file that gives none gives none
         assert_eq!(frame_of(mosaic(None), &|_, _| None).wb_multipliers, None);
         assert_eq!(Frame::from_linear_rec2020(Rgb32f::new(2, 2), None).wb_multipliers, None);
+    }
+
+    /// A full merge's frames are demosaiced with AHD however small memory made them (the plan can hold a panorama's
+    /// to 1024–1200 px): only a small preview's are demosaiced bilinear, as before.
+    #[test]
+    fn a_final_frame_is_demosaiced_with_ahd_at_any_edge() {
+        let developed = |method| mosaic(None).develop(method).unwrap().data.iter().map(|p| p.map(|v| v.max(0.0))).collect::<Vec<_>>();
+        let (ahd, bilinear) = (developed(lightcraft_raw::Method::Ahd), developed(lightcraft_raw::Method::Bilinear));
+        assert_ne!(ahd, bilinear, "the two methods tell apart here");
+        let frame = |edge, preview| {
+            let method = demosaic_method(edge, preview);
+            raw_frame(mosaic(None), &[], Metadata::default(), edge, method, false, &|_, _| None).unwrap().image.data
+        };
+        for edge in [None, Some(1024), Some(1100), Some(1200), Some(4000)] {
+            assert_eq!(frame(edge, false), ahd, "final at {edge:?}");
+        }
+        assert_eq!(frame(Some(1024), true), bilinear, "a preview, as before");
+        assert_eq!(frame(Some(1200), true), bilinear);
+        assert_eq!(frame(Some(2048), true), ahd, "a large preview");
+        assert_eq!(demosaic_method(None, true), lightcraft_raw::Method::Ahd);
     }
 
     fn voter(wb_multipliers: Option<[f32; 3]>) -> Frame {

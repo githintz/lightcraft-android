@@ -9,7 +9,9 @@
 //!   result's `AsShotNeutral` comes from the frames' multipliers ([`FrameColor::set_as_shot_multipliers`]).
 //! - Other sources: the "camera" is the file's linear RGB space; `ColorMatrix1` = XYZ(D65) → RGB,
 //!   `ForwardMatrix1` = RGB → XYZ(D50), `AsShotNeutral` = (1, 1, 1). When the camera says what white it balanced the
-//!   picture for, `ColorMatrix1` is scaled so that this neutral reads as that white.
+//!   picture for, `ColorMatrix1` is scaled so that this neutral reads as that white. When it was a camera's picture of a
+//!   raw, whose tone curve the merge took out, `ProfileToneCurve` is the usual camera curve: it is shown as the camera
+//!   showed it, and developed as a raw.
 //! - Lens corrections (an HDR merge's: the reference frame's, [`crate::Frame::lens`]) go in `OpcodeList3`, where the
 //!   develop settings' profile corrections find them as they do in the sources.
 
@@ -17,6 +19,7 @@ use lightcraft_color::{D50, D65, Mat3, bradford, camera_matrix_of};
 use lightcraft_geom::Orientation;
 use lightcraft_meta::Metadata;
 use lightcraft_raster::Rgb32f;
+use lightcraft_raw::profile::{ProfileLook, ToneCurve};
 use lightcraft_raw::{BlackLevel, ColorData, DngCompression, DngWriteOptions, Opcode, OpcodeLists, RawData, RawFormat, RawImage, Rect};
 
 use crate::frame::FrameColor;
@@ -29,7 +32,7 @@ pub enum DngSamples {
     Half,
     /// 32-bit floating point, Deflate + floating-point predictor.
     Float,
-    /// 16-bit integer, Deflate + horizontal predictor (panoramas of normal-range photos).
+    /// 16-bit integer, lossless JPEG tiles (panoramas of normal-range photos).
     U16,
 }
 
@@ -43,7 +46,7 @@ pub fn color_data(color: &FrameColor) -> ColorData {
             c.profile.gain_table_map = None;
             c
         }
-        FrameColor::Linear { to_xyz_d50, white } => {
+        FrameColor::Linear { to_xyz_d50, white, camera_curve } => {
             let to_xyz_d65 = bradford(D50, D65).mul(to_xyz_d50);
             let cm = to_xyz_d65.inverse().unwrap_or(Mat3::IDENTITY);
             // the picture's grey is the light the camera balanced it for: the DNG opens at that temperature, so one
@@ -60,11 +63,20 @@ pub fn color_data(color: &FrameColor) -> ColorData {
                 as_shot_white_xy: None,
                 baseline_exposure: 0.0,
                 baseline_sharpness: None,
-                profile: Default::default(),
+                profile: ProfileLook { tone_curve: camera_curve.then(usual_curve), ..Default::default() },
                 kelvin_presets: None,
+                balanced_with: None,
             }
         }
     }
+}
+
+/// The usual camera curve as a DNG's `ProfileToneCurve`.
+fn usual_curve() -> ToneCurve {
+    let mut points = vec![[0.0, 0.0]];
+    points.extend(lightcraft_color::camera_curve::knots().iter().filter(|k| k[0] < 0.999));
+    points.push([1.0, 1.0]);
+    ToneCurve { points }
 }
 
 /// Encode `img` (scene-linear, 1.0 = source white) as a LinearRaw DNG, with `lens` (lens corrections for `img`, not
@@ -122,7 +134,12 @@ pub fn write_linear_dng(
         metadata: meta,
         lens_metadata: Default::default(),
     };
-    let compression = DngCompression::Deflate { tile: 256, half: samples == DngSamples::Half };
+    // Common raw readers accept Deflate only for floating-point data, so integer data uses lossless JPEG.
+    let compression = match samples {
+        DngSamples::U16 => DngCompression::Lj92 { tile: 256 },
+        DngSamples::Half => DngCompression::Deflate { tile: 256, half: true },
+        DngSamples::Float => DngCompression::Deflate { tile: 256, half: false },
+    };
     lightcraft_raw::write_dng(&raw, &DngWriteOptions { compression, ..Default::default() }).map_err(|e| MergeError::Output(e.to_string()))
 }
 
@@ -133,7 +150,7 @@ mod tests {
     #[test]
     fn linear_dng_round_trips_through_the_raw_decoder() {
         let img = Rgb32f::from_fn(80, 60, |x, y| [x as f32 / 20.0, y as f32 / 30.0, 0.3]);
-        let color = FrameColor::Linear { to_xyz_d50: bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz()), white: None };
+        let color = FrameColor::Linear { to_xyz_d50: bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz()), white: None, camera_curve: false };
         let bytes = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::Half, &[]).unwrap();
         let raw = lightcraft_raw::decode(&bytes).unwrap();
         assert_eq!((raw.width, raw.height, raw.cpp), (80, 60, 3));
@@ -158,7 +175,9 @@ mod tests {
             assert!((red[c] / k - want[c]).abs() < 5e-3, "{red:?} vs {want:?}");
         }
         let u16 = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::U16, &[]).unwrap();
-        assert!(lightcraft_raw::decode(&u16).is_ok());
+        let raw16 = lightcraft_raw::decode(&u16).unwrap();
+        assert_eq!((raw16.width, raw16.height, raw16.cpp), (80, 60, 3));
+        assert!(matches!(raw16.data, lightcraft_raw::RawData::U16(_)));
     }
 
     #[test]
@@ -167,7 +186,7 @@ mod tests {
         let to_xyz_d50 = bradford(D65, D50).mul(&lightcraft_color::SRGB.to_xyz());
         let img = Rgb32f::from_fn(80, 60, |x, y| [x as f32 / 80.0, y as f32 / 60.0, 0.3]);
         let open = |white| {
-            let color = FrameColor::Linear { to_xyz_d50, white };
+            let color = FrameColor::Linear { to_xyz_d50, white, camera_curve: false };
             let bytes = write_linear_dng(&img, &color, Orientation::Normal, &Metadata::default(), 0.0, DngSamples::Half, &[]).unwrap();
             let raw = lightcraft_raw::decode(&bytes).unwrap();
             let xy = as_shot_white_xy(&raw);

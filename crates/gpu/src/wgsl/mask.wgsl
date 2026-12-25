@@ -29,7 +29,7 @@ fn rank_of(l: f32, n: u32) -> f32 {
 //     the table in aux)
 //   3 colour range: tol, gain, box count, full (selected up to), toned (OkLab boxes in aux: low
 //     corner, high corner, weight on L)
-//   4 brush: stroke count (17-word stroke records + dabs in aux: see `brush_aux`)
+//   4 brush: stroke count (stroke records + dabs in aux: see `brush_aux`)
 // `masks::chromaticity` of pixel i.
 fn chroma_at(i: u32) -> vec3<f32> {
     let c = vec3<f32>(img[3u * i], img[3u * i + 1u], img[3u * i + 2u]);
@@ -45,6 +45,16 @@ fn auto_similarity(l: f32, ch: vec3<f32>, rl: f32, rch: vec3<f32>) -> f32 {
 
 @compute @workgroup_size(16, 16)
 fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
+    shape_impl(g, false);
+}
+
+// Separate entry points keep the dab stride constant in the inner loop.
+@compute @workgroup_size(16, 16)
+fn shape_pressure(@builtin(global_invocation_id) g: vec3<u32>) {
+    shape_impl(g, true);
+}
+
+fn shape_impl(g: vec3<u32>, varying_pressure: bool) {
     let w = pu(0u);
     let h = pu(1u);
     if (g.x >= w || g.y >= h) {
@@ -105,35 +115,48 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
             v *= sstep(0.1, 0.2, lab.x);
         }
     } else if (kind == 4u) {
-        // stroke record: dab offset, dab count, r, hard, flow, density, erase, bbox x0 y0 x1 y1, auto,
-        // spread, core, edge width, strength, norm
+        // stroke record: dab offset, dab count, r, hard, density, erase, bbox x0 y0 x1 y1, auto,
+        // the edge feathered by stroke (process V16: build-up times the highest dab falloff), then the soft
+        // brush (`masks::Spread`): on, core, edge width, strength, norm
         let px = f32(g.x) + 0.5;
         let py = f32(g.y) + 0.5;
         let lp = log_l[i];
         let chp = chroma_at(i);
+        let stride = select(3u, 5u, varying_pressure);
         for (var k = 0u; k < pu(10u); k++) {
             let o = 17u * k;
-            let auto_mask = aux[o + 11u] != 0.0;
+            let auto_mask = aux[o + 10u] != 0.0;
+            let by_stroke = aux[o + 11u] != 0.0;
             let spread = aux[o + 12u] != 0.0;
-            if (px < aux[o + 7u] || py < aux[o + 8u] || px > aux[o + 9u] || py > aux[o + 10u]) {
+            if (px < aux[o + 6u] || py < aux[o + 7u] || px > aux[o + 8u] || py > aux[o + 9u]) {
                 continue;
             }
             let off = u32(aux[o]);
             let cnt = u32(aux[o + 1u]);
-            let r = aux[o + 2u];
-            let hard = aux[o + 3u];
-            let flow = aux[o + 4u];
-            var reach = r;
-            if (spread) {
-                reach = r * (aux[o + 13u] + 2.5 * aux[o + 14u]);
-            }
+            let stroke_r = aux[o + 2u];
+            let stroke_hard = aux[o + 3u];
             var keep = 1.0;
-            var cover = 0.0;
-            for (var j = 0u; j < cnt; j++) {
-                let dx = px - aux[off + 2u * j];
-                let dy = py - aux[off + 2u * j + 1u];
+            var edge = 0.0;
+            var reach = 1.0;
+            if (spread) {
+                reach = aux[o + 13u] + 2.5 * aux[o + 14u];
+            }
+            for (var dab = 0u; dab < cnt; dab++) {
+                // dab record: centre x, y, flow, and (with varying pressure) radius and hard core
+                let j = off + stride * dab;
+                let x = aux[j];
+                let y = aux[j + 1u];
+                let dx = px - x;
+                let dy = py - y;
+                let flow = aux[j + 2u];
+                var r = stroke_r;
+                var hard = stroke_hard;
+                if (varying_pressure) {
+                    r = aux[j + 3u];
+                    hard = aux[j + 4u];
+                }
                 let dd = sqrt(dx * dx + dy * dy);
-                if (dd > reach) {
+                if (dd > r * reach) {
                     continue;
                 }
                 var a = 1.0;
@@ -144,21 +167,36 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
                 } else if (dd > hard) {
                     a = 1.0 - sstep(hard, r, dd);
                 }
+                var sim = 1.0;
                 if (auto_mask) {
-                    let rx = min(u32(max(floor(aux[off + 2u * j]), 0.0)), w - 1u);
-                    let ry = min(u32(max(floor(aux[off + 2u * j + 1u]), 0.0)), h - 1u);
+                    let rx = min(u32(max(floor(x), 0.0)), w - 1u);
+                    let ry = min(u32(max(floor(y), 0.0)), h - 1u);
                     let ri = ry * w + rx;
-                    a *= auto_similarity(lp, chp, log_l[ri], chroma_at(ri));
+                    sim = auto_similarity(lp, chp, log_l[ri], chroma_at(ri));
                 }
-                keep *= 1.0 - a * flow;
-                cover = max(cover, a);
+                if (spread) {
+                    // (the stroke's coverage is its nearest dab's, built up below)
+                    edge = max(edge, a * sim);
+                } else if (by_stroke) {
+                    // masks::feather_dab (never an Auto Mask stroke): the build-up grows by the flow,
+                    // the edge keeps the highest falloff; a dab with no Flow changes neither
+                    if (flow > 0.0) {
+                        keep *= 1.0 - flow;
+                        edge = max(edge, a);
+                    }
+                } else {
+                    keep *= 1.0 - a * sim * flow;
+                }
             }
-            var sa = min(1.0 - keep, aux[o + 5u]);
+            var sa = min(1.0 - keep, aux[o + 4u]);
             if (spread) {
-                // `masks::rasterize_brush`: the reference's build-up of the stroke's coverage
-                sa = min((1.0 - exp(-aux[o + 15u] * cover)) / aux[o + 16u], aux[o + 5u]);
+                // masks::Spread::build
+                sa = min((1.0 - exp(-aux[o + 15u] * edge)) / aux[o + 16u], aux[o + 4u]);
+            } else if (by_stroke) {
+                // masks::stroke_coverage
+                sa = min((1.0 - keep) * edge, aux[o + 4u]);
             }
-            if (aux[o + 6u] != 0.0) {
+            if (aux[o + 5u] != 0.0) {
                 v = v * (1.0 - sa);
             } else {
                 v = max(v, sa);

@@ -1211,7 +1211,7 @@ impl MobileSession {
             ..Default::default()
         };
         let img = if own > 1 { img } else { img.into_oriented(lightcraft_geom::Orientation::from_exif(orientation)) };
-        let bytes = lightcraft_engine::smart::encode(&img, Some(&facts)).map_err(MobileError::Render)?;
+        let bytes = lightcraft_engine::smart::encode_stand_in(&img, &facts).map_err(MobileError::Render)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| MobileError::Library(format!("{}: {e}", parent.display())))?;
         }
@@ -1273,16 +1273,18 @@ impl MobileSession {
     /// look the same on a raw edited in Kelvin. The preview's smart preview is removed. Not an undo
     /// step.
     pub fn cloud_original_arrived(&self, id: u64) -> Result<(), MobileError> {
-        let proxy = {
+        let proxies = {
             let s = self.lock();
             match (&s.media.smart_dir, s.catalog.photo(PhotoId(id))) {
-                (Some(dir), Some(p)) => Some(lightcraft_engine::smart::sharded_file_path(dir, p)),
-                _ => None,
+                (Some(dir), Some(p)) => lightcraft_engine::smart::file_paths(dir, p),
+                _ => Vec::new(),
             }
         };
-        if let Some(proxy) = proxy {
+        if !proxies.is_empty() {
             // gone before the reload, so nothing renders the preview for the original from here on
-            let _ = std::fs::remove_file(&proxy);
+            for proxy in &proxies {
+                let _ = std::fs::remove_file(proxy);
+            }
             self.lock().media.forget(PhotoId(id));
             self.release_stages_of(PhotoId(id));
         }

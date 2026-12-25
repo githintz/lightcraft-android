@@ -21,13 +21,8 @@ fn main() {
     let sources: Vec<(PhotoId, String)> = args.enumerate().map(|(i, p)| (PhotoId(i as u64 + 1), p)).collect();
     let hdr = HdrOptions { align: true, deghost: Deghost::Low };
     let kind = if kind == "pano" { MergeKind::Panorama { pano: PanoOptions::default() } } else { MergeKind::Hdr { hdr } };
-    let job = MergeJob {
-        kind,
-        finish: MergeFinish { max_edge: edge, ..MergeFinish::default() },
-        sources,
-        preview: None,
-        read: Arc::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string())),
-    };
+    let finish = MergeFinish { max_edge: edge, ..MergeFinish::default() };
+    let job = MergeJob::new(kind, finish, sources, None, Arc::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string())));
     let began = Instant::now();
     let last = Mutex::new(String::new());
     let r = job.run(&|f, stage| {

@@ -50,6 +50,9 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   developed with one of your presets. It asks LightCraft on the same phone, which downloads the RAW,
   develops it in the background and hands the JPEG back. Your photos and their edits aren't changed.
   Other apps can't ask: only one linked to the same library is answered.
+- **Presets from Lightroom** come out about as bright as in Lightroom: the sliders and curves follow
+  Adobe's own results, as in LightCraft on the desktop. Photos you edited before keep about their look; tap a preset
+  again to bring one to the new look.
 
 ## Linking
 

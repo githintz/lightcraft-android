@@ -827,6 +827,7 @@ fn a_kelvin_white_balance_leaves_a_previews_colours_alone() {
     };
     let facts = lightcraft_engine::smart::decode(&std::fs::read(proxy).unwrap()).unwrap().2.unwrap();
     assert_eq!((facts.raw, facts.native_long, facts.camera_white), (false, Some(6000), None));
+    assert!(facts.stands_for_raw() && facts.camera_tone.is_some(), "developed as the raw will be");
     let look = || s.render_thumbnail(id, 160).unwrap().rgba;
     let shot = look();
     let set = |temp: f64, scale: &str| {

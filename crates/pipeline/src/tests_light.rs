@@ -1,11 +1,11 @@
 //! Process V4's calibrated Contrast and Blacks (`light_v3`): V1 and V2 render as they
 //! always did, and the V4 operators behave.
 
-use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
+use lightcraft_color::transfer::linear_to_srgb;
 use lightcraft_develop::{DevelopSettings, Process, ProcessVersion, controls};
 use lightcraft_raster::{Rgb32f, Rgba8};
 
-use crate::light_v3::{self, FITS, LUT_N, LightOps, Mode, Operator, Reference};
+use crate::light_v3::{self, FITS, LUT_N, LightOps, Mode, Operator};
 use crate::light_v3_params as fitted;
 use crate::{DeepSamples, OutputDepth, PixelWindow, RenderRequest, SourceInfo, StageCache, render, render_cached};
 
@@ -45,16 +45,14 @@ fn check_luminance_cutoff(chroma: f32, pixel: [f32; 3], expected: [u8; 4]) {
     }
 }
 
-// (the colours lie outside the output gamut: this repository clips each channel there, as Lightroom does (issue
-// #7), where upstream desaturates towards luminance, which gives [27, 0, 8] and [47, 0, 19])
 #[test]
 fn v3_luminance_cutoff_chroma_2() {
-    check_luminance_cutoff(2.0, [0.023_433_316, 0.000_071_107_73, 0.005_175_675], [57, 0, 4, 255]);
+    check_luminance_cutoff(2.0, [0.023_433_316, 0.000_071_107_73, 0.005_175_675], [27, 0, 8, 255]);
 }
 
 #[test]
 fn v3_luminance_cutoff_chroma_4() {
-    check_luminance_cutoff(4.0, [0.035_338_085, 0.000_048_468_723, 0.010_193_758], [117, 0, 17, 255]);
+    check_luminance_cutoff(4.0, [0.035_338_085, 0.000_048_468_723, 0.010_193_758], [47, 0, 19, 255]);
 }
 
 fn scenes() -> Vec<Rgb32f> {
@@ -131,11 +129,13 @@ fn golden(process: ProcessVersion) -> u64 {
     h
 }
 
-/// V1 and V2 render byte for byte as they do on main before adding process V3. The hashes were captured
-/// on main at e2d18b5fb (before `light_v3`) on macOS aarch64, where they are checked: the renders
+/// V1 and V2 render byte for byte as they do on main after #3509's intentional 8-bit dithering.
+/// The hashes were captured on unchanged main at a220d3eb on macOS aarch64, where they are checked: the renders
 /// call the platform's `powf` / `exp2` / `log2`, whose last bit can differ on other platforms, so
 /// elsewhere the test only prints them. Before updating them during a rebase, run this exact fixture
-/// on main and confirm that both hashes match. This PR must not change V1 or V2 rendering.
+/// on main and confirm that both hashes match. Restoring only the pre-#3509 quantizer on that
+/// baseline reproduces the original e2d18b5fb goldens (0x5bf0a7c8579f3f34, 0x87a3598c15979e4d)
+/// exactly: only the intended final quantization change requires this baseline update.
 #[test]
 fn v1_and_v2_render_as_before_v3() {
     let got = [golden(ProcessVersion(1)), golden(ProcessVersion(2))];
@@ -145,22 +145,22 @@ fn v1_and_v2_render_as_before_v3() {
     }
 }
 
-const GOLDEN: [u64; 2] = [0x5bf0_a7c8_579f_3f34, 0x87a3_598c_1597_9e4d];
+const GOLDEN: [u64; 2] = [0x4830_59a3_ad92_326c, 0x9653_aed0_ea32_aff3];
 
 fn on(process: Process, s: &DevelopSettings) -> DevelopSettings {
     DevelopSettings { process: process.version(), ..s.clone() }
 }
 
 /// Every slider and amount the operator checks sweep: Contrast and Blacks with
-/// their fits and references.
-fn fits() -> [(&'static str, &'static light_v3::Fit, &'static [Reference]); 2] {
-    [("contrast", &fitted::CONTRAST, fitted::CONTRAST_REFERENCE), ("blacks", &fitted::BLACKS, fitted::BLACKS_REFERENCE)]
+/// their fits.
+fn fits() -> [(&'static str, &'static light_v3::Fit); 2] {
+    [("contrast", &fitted::CONTRAST), ("blacks", &fitted::BLACKS)]
 }
 
 #[test]
 fn the_shipped_fits_unpack_as_the_family_lays_them_out() {
     assert!(std::ptr::eq(FITS[0], &fitted::CONTRAST) && std::ptr::eq(FITS[1], &fitted::BLACKS));
-    for (name, fit, _) in fits() {
+    for (name, fit) in fits() {
         let u = fit.unpack().unwrap_or_else(|| panic!("{name} doesn't unpack"));
         // D(1) = 0, and Contrast's shapes are anchored at black too
         assert_eq!((u.d_pos[11], u.d_neg[11]), (0.0, 0.0), "{name}");
@@ -221,40 +221,10 @@ fn preview_tables_match_exact_operators_over_combined_amounts() {
     eprintln!("Preview table maximum encoded error {worst:.6} of an 8-bit level");
 }
 
-/// The port against the family's own Python (`tools/light_v3_family.py`, through the generated
-/// references): `Family.curve` to the references' 12 digits, and `Family.apply` on pixels to the
-/// tables' interpolation.
-#[test]
-fn the_operators_are_fit_pointwise_family() {
-    for (name, fit, refs) in fits() {
-        let u = fit.unpack().unwrap();
-        assert!(!refs.is_empty());
-        let mut worst = 0.0f64;
-        for r in refs {
-            for (v, want) in fitted::REF_V.iter().zip(r.curve) {
-                let got = u.curve(r.amount, *v);
-                // (the references are written at 12 significant digits)
-                assert!((got - want).abs() < 1e-11, "{name} {} at {v}: {got} vs {want}", r.amount);
-            }
-            let Some(apply) = r.apply else { continue };
-            let op = Operator::new(fit, r.amount).unwrap();
-            for (px, want) in fitted::REF_PIX.iter().zip(apply) {
-                let lin = px.map(|v| srgb_to_linear(v as f32));
-                let got = op.apply(lin, &linear_to_srgb).map(linear_to_srgb);
-                for k in 0..3 {
-                    worst = worst.max((got[k] as f64 - want[k]).abs());
-                }
-            }
-        }
-        eprintln!("{name}: worst |apply - Family.apply| {worst:.2e} (encoded)");
-        assert!(worst < 1e-3, "{name}: {worst}");
-    }
-}
-
 /// Each operator is non-decreasing at every integer amount and maps white to white.
 #[test]
 fn every_operator_is_monotone_and_keeps_white() {
-    for (name, fit, _) in fits() {
+    for (name, fit) in fits() {
         for a in (-100..=100).filter(|a| *a != 0) {
             let op = Operator::new(fit, a as f64).unwrap();
             assert!(op.lut[0] >= 0.0, "{name} {a}: F(0) = {}", op.lut[0]);
@@ -275,7 +245,7 @@ fn every_operator_is_monotone_and_keeps_white() {
 /// the fit.
 #[test]
 fn a_folding_fit_is_flattened_and_others_are_untouched() {
-    for (name, fit, _) in fits() {
+    for (name, fit) in fits() {
         let u = fit.unpack().unwrap();
         for a in [-100.0, -50.0, -10.0, 10.0, 50.0, 100.0] {
             let mut fold = 0.0f64;
@@ -381,78 +351,6 @@ fn v3_at_zero_is_the_neutral_camera_look_and_other_paths_are_v2() {
     );
 }
 
-/// The camera's own picture of a raw (its white is known) takes Contrast and Blacks as the raw does: the same
-/// operators, on the tones the camera's curve gave it. A JPEG that is a photo of its own keeps its own curve.
-#[test]
-fn a_picture_standing_in_for_a_raw_takes_the_raws_contrast_and_blacks() {
-    let (w, h) = (256, 8);
-    let ramp = Rgb32f { width: w, height: h, data: (0..w * h).map(|i| [srgb_to_linear((i % w) as f32 / 255.0); 3]).collect() };
-    let stand_in = SourceInfo { camera_white: Some((5200.0, 4.0)), ..Default::default() };
-    assert!(stand_in.stands_for_raw() && !SourceInfo::default().stands_for_raw() && !camera_look().stands_for_raw());
-    let req = RenderRequest { depth: OutputDepth::F32Linear, ..RenderRequest::fit(w, h) };
-    let row = |info: &SourceInfo, s: &DevelopSettings| -> Vec<f32> {
-        let Some(DeepSamples::F32(v)) = render(&ramp, info, s, &req).deep.map(|d| d.samples) else { panic!("a float render") };
-        v.chunks_exact(3).skip(w * (h / 2)).take(w).map(|p| linear_to_srgb(p[1])).collect()
-    };
-    let mut s = DevelopSettings::default();
-    let plain = row(&stand_in, &s);
-    for (contrast, blacks) in [(59.0, 0.0), (0.0, 34.0), (-7.0, -41.0)] {
-        (s.light.contrast, s.light.blacks) = (contrast, blacks);
-        let ops = LightOps::new(&s, &stand_in).unwrap();
-        let got = row(&stand_in, &s);
-        for (x, (g, p)) in got.iter().zip(&plain).enumerate() {
-            let want = linear_to_srgb(ops.apply([srgb_to_linear(*p); 3], &|v| linear_to_srgb(v))[1].clamp(0.0, 1.0));
-            assert!((g - want).abs() < 0.006, "contrast {contrast}, blacks {blacks}, {x}: {g} for {want}");
-        }
-        assert!(LightOps::new(&s, &SourceInfo::default()).is_none());
-        // up to V3 it is any rendered photo
-        let v3 = on(Process::V3, &s);
-        assert_eq!(render_hash(&ramp, &stand_in, &v3, &req), render_hash(&ramp, &SourceInfo::default(), &v3, &req));
-    }
-}
-
-/// V13 changes what global Shadows, a negative Texture and the Global grading wheel do, and nothing else.
-#[test]
-fn v13_eases_large_shadows_and_softens_two_more() {
-    let src = lightcraft_scenes::demo_library()[3].render(240, 160);
-    let req = RenderRequest::fit(240, 160);
-    let show = |p: Process, id: &str, v: f64| {
-        let mut s = DevelopSettings::for_raw(5200.0, 4.0);
-        controls::set(&mut s, id, v);
-        render(&src, &camera_look(), &on(p, &s), &req).image
-    };
-    let apart = |a: &Rgba8, b: &Rgba8| a.data.iter().zip(&b.data).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0)).max().unwrap_or(0);
-    for (id, v, as_v7) in [
-        ("light.shadows", 89.0, 89.0 / (1.0 + 1.33 * 0.89)),
-        ("light.shadows", -50.0, -50.0 / (1.0 + 1.33 * 0.5)),
-        ("light.shadows", 0.0, 0.0),
-        ("effects.texture", -60.0, -60.0 * 0.67),
-        ("effects.texture", 60.0, 60.0),
-        ("light.highlights", -59.0, -59.0),
-        ("light.whites", 54.0, 54.0),
-        ("light.contrast", 40.0, 40.0),
-    ] {
-        assert!(apart(&show(Process::V13, id, v), &show(Process::V7, id, as_v7)) <= 1, "{id} {v}");
-    }
-    assert!(apart(&show(Process::V13, "light.shadows", 89.0), &show(Process::V7, "light.shadows", 89.0)) > 10);
-    // a mask's Shadows stay linear, and the Global wheel tints less
-    let look = |p: Process, f: &dyn Fn(&mut DevelopSettings)| {
-        let mut s = DevelopSettings::for_raw(5200.0, 4.0);
-        f(&mut s);
-        render(&src, &camera_look(), &on(p, &s), &req).image
-    };
-    let wheel = |sat: f64| move |s: &mut DevelopSettings| (s.grading.global.hue, s.grading.global.sat) = (40.0, sat);
-    assert!(apart(&look(Process::V13, &wheel(60.0)), &look(Process::V7, &wheel(27.0))) <= 1);
-    let mask = |s: &mut DevelopSettings| {
-        let adjust = lightcraft_develop::LocalAdjustments { shadows: 89.0, ..Default::default() };
-        let shape = lightcraft_develop::MaskShape::Linear { start: lightcraft_geom::Point::new(0.2, 0.0), end: lightcraft_geom::Point::new(0.8, 1.0) };
-        let component = lightcraft_develop::MaskComponent { hidden: false, name: None, op: lightcraft_develop::MaskOp::Add, invert: false, shape };
-        s.masks = vec![lightcraft_develop::Mask { id: 1, components: vec![component], adjust, ..Default::default() }];
-    };
-    assert_eq!(apart(&look(Process::V13, &mask), &look(Process::V7, &mask)), 0);
-    assert!(apart(&look(Process::V13, &mask), &look(Process::V13, &|_| ())) > 10, "the mask does something");
-}
-
 /// Cached renders (a view's stage cache) render as uncached ones do, whole or as a window.
 #[test]
 fn calibrated_operators_match_in_cached_and_windowed_renders() {
@@ -495,7 +393,7 @@ fn window_diff(full: &Rgba8, w: &Rgba8, win: PixelWindow) -> u8 {
 fn hdr_components_follow_the_operators_mode() {
     let enc = &linear_to_srgb;
     let lum = |p: [f32; 3]| light_v3::PRO_Y[0] * p[0] + light_v3::PRO_Y[1] * p[1] + light_v3::PRO_Y[2] * p[2];
-    for (name, fit, _) in fits() {
+    for (name, fit) in fits() {
         for a in [-100.0, -40.0, 40.0, 100.0] {
             let op = Operator::new(fit, a).unwrap();
             for p in [[1.2f32, 0.2, 0.05], [3.0, 1.5, 0.8], [0.4, 1.1, 0.02]] {
@@ -588,4 +486,24 @@ fn section_bypass_and_local_adjustments_keep_v2_behavior() {
         ..Default::default()
     }];
     assert_eq!(render_hash(&src, &info, &on(Process::V4, &s), &req), render_hash(&src, &info, &on(Process::V3, &s), &req));
+}
+
+/// Process V18: a raw on the fitted default curve with no tone fitted to its JPEG still has a camera curve, so the
+/// V4 operators build and Contrast and Blacks change its render (`light_v3::applies` and `LightOps::new` agree).
+#[test]
+fn contrast_and_blacks_act_on_a_default_curve_raw_without_a_camera_tone() {
+    let info = SourceInfo { raw: true, camera_tone: None, default_tone: Some(0.0), ..Default::default() };
+    let base = DevelopSettings { process: Process::V18.version(), ..Default::default() };
+    let req = RenderRequest::fit(64, 16);
+    let src = &scenes()[0];
+    let plain = render(src, &info, &base, &req).image;
+    for (name, set) in
+        [("Contrast", (|s: &mut DevelopSettings| s.light.contrast = 60.0) as fn(&mut DevelopSettings)), ("Blacks", |s| s.light.blacks = -60.0)]
+    {
+        let mut s = base.clone();
+        set(&mut s);
+        assert!(light_v3::applies(&s, &info), "{name}");
+        assert!(LightOps::new(&s, &info).is_some(), "{name}");
+        assert_ne!(render(src, &info, &s, &req).image, plain, "{name} changes the render");
+    }
 }
