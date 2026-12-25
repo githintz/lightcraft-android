@@ -381,6 +381,78 @@ fn v3_at_zero_is_the_neutral_camera_look_and_other_paths_are_v2() {
     );
 }
 
+/// The camera's own picture of a raw (its white is known) takes Contrast and Blacks as the raw does: the same
+/// operators, on the tones the camera's curve gave it. A JPEG that is a photo of its own keeps its own curve.
+#[test]
+fn a_picture_standing_in_for_a_raw_takes_the_raws_contrast_and_blacks() {
+    let (w, h) = (256, 8);
+    let ramp = Rgb32f { width: w, height: h, data: (0..w * h).map(|i| [srgb_to_linear((i % w) as f32 / 255.0); 3]).collect() };
+    let stand_in = SourceInfo { camera_white: Some((5200.0, 4.0)), ..Default::default() };
+    assert!(stand_in.stands_for_raw() && !SourceInfo::default().stands_for_raw() && !camera_look().stands_for_raw());
+    let req = RenderRequest { depth: OutputDepth::F32Linear, ..RenderRequest::fit(w, h) };
+    let row = |info: &SourceInfo, s: &DevelopSettings| -> Vec<f32> {
+        let Some(DeepSamples::F32(v)) = render(&ramp, info, s, &req).deep.map(|d| d.samples) else { panic!("a float render") };
+        v.chunks_exact(3).skip(w * (h / 2)).take(w).map(|p| linear_to_srgb(p[1])).collect()
+    };
+    let mut s = DevelopSettings::default();
+    let plain = row(&stand_in, &s);
+    for (contrast, blacks) in [(59.0, 0.0), (0.0, 34.0), (-7.0, -41.0)] {
+        (s.light.contrast, s.light.blacks) = (contrast, blacks);
+        let ops = LightOps::new(&s, &stand_in).unwrap();
+        let got = row(&stand_in, &s);
+        for (x, (g, p)) in got.iter().zip(&plain).enumerate() {
+            let want = linear_to_srgb(ops.apply([srgb_to_linear(*p); 3], &|v| linear_to_srgb(v))[1].clamp(0.0, 1.0));
+            assert!((g - want).abs() < 0.006, "contrast {contrast}, blacks {blacks}, {x}: {g} for {want}");
+        }
+        assert!(LightOps::new(&s, &SourceInfo::default()).is_none());
+        // up to V3 it is any rendered photo
+        let v3 = on(Process::V3, &s);
+        assert_eq!(render_hash(&ramp, &stand_in, &v3, &req), render_hash(&ramp, &SourceInfo::default(), &v3, &req));
+    }
+}
+
+/// V13 changes what global Shadows, a negative Texture and the Global grading wheel do, and nothing else.
+#[test]
+fn v13_eases_large_shadows_and_softens_two_more() {
+    let src = lightcraft_scenes::demo_library()[3].render(240, 160);
+    let req = RenderRequest::fit(240, 160);
+    let show = |p: Process, id: &str, v: f64| {
+        let mut s = DevelopSettings::for_raw(5200.0, 4.0);
+        controls::set(&mut s, id, v);
+        render(&src, &camera_look(), &on(p, &s), &req).image
+    };
+    let apart = |a: &Rgba8, b: &Rgba8| a.data.iter().zip(&b.data).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0)).max().unwrap_or(0);
+    for (id, v, as_v7) in [
+        ("light.shadows", 89.0, 89.0 / (1.0 + 1.33 * 0.89)),
+        ("light.shadows", -50.0, -50.0 / (1.0 + 1.33 * 0.5)),
+        ("light.shadows", 0.0, 0.0),
+        ("effects.texture", -60.0, -60.0 * 0.67),
+        ("effects.texture", 60.0, 60.0),
+        ("light.highlights", -59.0, -59.0),
+        ("light.whites", 54.0, 54.0),
+        ("light.contrast", 40.0, 40.0),
+    ] {
+        assert!(apart(&show(Process::V13, id, v), &show(Process::V7, id, as_v7)) <= 1, "{id} {v}");
+    }
+    assert!(apart(&show(Process::V13, "light.shadows", 89.0), &show(Process::V7, "light.shadows", 89.0)) > 10);
+    // a mask's Shadows stay linear, and the Global wheel tints less
+    let look = |p: Process, f: &dyn Fn(&mut DevelopSettings)| {
+        let mut s = DevelopSettings::for_raw(5200.0, 4.0);
+        f(&mut s);
+        render(&src, &camera_look(), &on(p, &s), &req).image
+    };
+    let wheel = |sat: f64| move |s: &mut DevelopSettings| (s.grading.global.hue, s.grading.global.sat) = (40.0, sat);
+    assert!(apart(&look(Process::V13, &wheel(60.0)), &look(Process::V7, &wheel(27.0))) <= 1);
+    let mask = |s: &mut DevelopSettings| {
+        let adjust = lightcraft_develop::LocalAdjustments { shadows: 89.0, ..Default::default() };
+        let shape = lightcraft_develop::MaskShape::Linear { start: lightcraft_geom::Point::new(0.2, 0.0), end: lightcraft_geom::Point::new(0.8, 1.0) };
+        let component = lightcraft_develop::MaskComponent { hidden: false, name: None, op: lightcraft_develop::MaskOp::Add, invert: false, shape };
+        s.masks = vec![lightcraft_develop::Mask { id: 1, components: vec![component], adjust, ..Default::default() }];
+    };
+    assert_eq!(apart(&look(Process::V13, &mask), &look(Process::V7, &mask)), 0);
+    assert!(apart(&look(Process::V13, &mask), &look(Process::V13, &|_| ())) > 10, "the mask does something");
+}
+
 /// Cached renders (a view's stage cache) render as uncached ones do, whole or as a window.
 #[test]
 fn calibrated_operators_match_in_cached_and_windowed_renders() {

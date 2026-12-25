@@ -149,8 +149,8 @@ impl GrainModel {
                     seed: g.seed,
                 })
             }),
-            Process::V7 if draft => crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal),
-            Process::V7 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
+            Process::V7 | Process::V13 if draft => crate::crystal::CrystalGrain::draft(g, px_per_long).map(GrainModel::Crystal),
+            Process::V7 | Process::V13 => crate::crystal::CrystalGrain::new(g, px_per_long).map(GrainModel::Crystal),
         }
     }
 }
@@ -325,7 +325,7 @@ impl FinishParams {
         let FinishParamsInput { settings: s, frame, info, image_size: (w, h), px_per_long, air_pre, space, draft } = input;
         let effects = s.section_enabled("effects");
         let (clar, tex, dehaze) = if effects {
-            ((s.effects.clarity / 100.0) as f32, (s.effects.texture / 100.0) as f32, (s.effects.dehaze / 100.0) as f32)
+            ((s.effects.clarity / 100.0) as f32, texture_slider(s), (s.effects.dehaze / 100.0) as f32)
         } else {
             (0.0, 0.0, 0.0)
         };
@@ -360,9 +360,9 @@ impl FinishParams {
             // takes the calibrated operators instead (`light`)
             con: if (info.raw && info.camera_tone.is_none()) || crate::light_v3::applies(s, info) { 0.0 } else { (s.light.contrast / 100.0) as f32 },
             per_channel: !info.raw,
-            range_gain: if info.raw { None } else { RangeGain::jpeg(s.light.whites, s.light.blacks) },
+            range_gain: if info.raw { None } else { RangeGain::jpeg(s.light.whites, rendered_blacks(s, info)) },
             hl: (s.light.highlights / 100.0) as f32,
-            sh: (s.light.shadows / 100.0) as f32,
+            sh: shadows_slider(s),
             hs_adapt: HS_NEUTRAL,
             surround: None,
             clar,
@@ -682,6 +682,27 @@ pub fn hs_adapt(ranks: &[f32], ev: f32) -> [f32; 4] {
     ]
 }
 
+/// The strength of global Shadows (−1…1) as the local tone takes it. From V13 it eases off as the amount grows,
+/// as Lightroom's does: the desktop LightCraft fitted this to 56 Lightroom exports of portrait edits (+40 to +100),
+/// on which the linear slider left the darkest tones about 6 L* too light. Masks keep their linear amounts.
+pub fn shadows_slider(s: &DevelopSettings) -> f32 {
+    let a = (s.light.shadows / 100.0) as f32;
+    if s.process.process() >= Process::V13 { a / (1.0 + 1.33 * a.abs()) } else { a }
+}
+
+/// The strength of global Texture (−1…1). From V13 a negative one smooths at 0.67 of what it did, measured on
+/// Lightroom exports like [`shadows_slider`].
+pub fn texture_slider(s: &DevelopSettings) -> f32 {
+    let a = (s.effects.texture / 100.0) as f32;
+    if a < 0.0 && s.process.process() >= Process::V13 { a * 0.67 } else { a }
+}
+
+/// Blacks as a rendered photo's own tone curve takes it: 0 when the picture stands in for a raw, whose
+/// calibrated operators follow the curve instead ([`crate::light_v3::applies`]).
+fn rendered_blacks(s: &DevelopSettings, info: &SourceInfo) -> f64 {
+    if crate::light_v3::applies(s, info) { 0.0 } else { s.light.blacks }
+}
+
 /// The base tone map (scene → display luminance, with Contrast, Whites and Blacks) of `s`'s
 /// rendering process. This is where a new tone model branches: a retuned default tone curve (issue
 /// #146) is a new [`Process`] with its own arm here, and V1's arm stays as it is, so photos edited
@@ -705,18 +726,18 @@ pub fn base_tone(s: &DevelopSettings, info: &SourceInfo, peak: f32) -> ToneMap {
             None => ToneMap::jpeg_hdr(l.whites.max(0.0), l.blacks.min(0.0), peak),
         },
         // Keep V2 Whites in the camera curve; calibrated Contrast and Blacks follow it. A rendered photo
-        // keeps the curve fitted to Lightroom's on JPEGs (issue 7) in every process.
+        // keeps the curve fitted to Lightroom's on JPEGs (issue 7) in every process, unless it stands in for a raw.
         Process::V4 => match info.camera_tone.as_ref().filter(|_| info.raw) {
             Some(curve) => ToneMap::camera_hdr(curve, l.whites, 0.0, peak),
             None if info.raw => ToneMap::hdr(l.contrast, l.whites, l.blacks, peak),
-            None => ToneMap::jpeg_hdr(l.whites.max(0.0), l.blacks.min(0.0), peak),
+            None => ToneMap::jpeg_hdr(l.whites.max(0.0), rendered_blacks(s, info).min(0.0), peak),
         },
         // V4, with a raw's tone curve rolling off into white in stops: a camera curve past its last
         // knot, the generic curve from half a stop below its white point instead of clipping (issue #1632)
-        Process::V5 | Process::V6 | Process::V7 => match info.camera_tone.as_ref().filter(|_| info.raw) {
+        Process::V5 | Process::V6 | Process::V7 | Process::V13 => match info.camera_tone.as_ref().filter(|_| info.raw) {
             Some(curve) => ToneMap::camera_rolloff_hdr(curve, l.whites, 0.0, peak),
             None if info.raw => ToneMap::rolloff_hdr(l.contrast, l.whites, l.blacks, peak),
-            None => ToneMap::jpeg_hdr(l.whites.max(0.0), l.blacks.min(0.0), peak),
+            None => ToneMap::jpeg_hdr(l.whites.max(0.0), rendered_blacks(s, info).min(0.0), peak),
         },
     }
 }

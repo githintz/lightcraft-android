@@ -296,7 +296,18 @@ impl Preset {
     /// preset are added to the photo's own (ones it already has are skipped), their effect scaled
     /// by the amount. A second preset therefore restores what the first one changed in the
     /// settings it names (issue #2159), and nothing it leaves out.
+    ///
+    /// A preset that sets the Light sliders brings a photo on V7 to the latest process: it was made for how the
+    /// sliders act now ([`crate::ProcessVersion::is_like_latest_unedited`]).
     pub fn apply_on(&self, current: &DevelopSettings, original: &DevelopSettings, amount: f64) -> DevelopSettings {
+        let mut out = self.composed(current, original, amount);
+        if amount > 0.0 && self.settings.get("light").is_some() && out.process.is_like_latest_unedited() {
+            out.process = crate::ProcessVersion::LATEST;
+        }
+        out
+    }
+
+    fn composed(&self, current: &DevelopSettings, original: &DevelopSettings, amount: f64) -> DevelopSettings {
         let Some(masks) = self.settings.get("masks").and_then(Value::as_array).filter(|m| !m.is_empty()) else {
             return compose_named(current, original, &self.settings, amount);
         };
@@ -328,6 +339,22 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_preset_with_light_moves_a_photo_on_v7_to_the_latest_process() {
+        use crate::{Process, ProcessVersion};
+        let preset = |v: serde_json::Value| Preset { id: "p".into(), name: "P".into(), group: "User".into(), settings: v, favorite: false, builtin: false };
+        let light = preset(json!({"light": {"shadows": 89.0}}));
+        let on = |p: ProcessVersion| DevelopSettings { process: p, ..Default::default() };
+        let v7 = Process::V7.version();
+        assert_eq!(light.apply(&on(v7), 1.0).process, ProcessVersion::LATEST);
+        assert_eq!(light.apply(&on(v7), 0.0), on(v7), "amount 0 applies nothing");
+        assert_eq!(preset(json!({"color": {"vibrance": 20.0}})).apply(&on(v7), 1.0).process, v7);
+        // older ones look different without edits too: they keep theirs, as does a newer LightCraft's
+        for p in [Process::V1.version(), Process::V6.version(), ProcessVersion(ProcessVersion::LATEST.0 + 1)] {
+            assert_eq!(light.apply(&on(p), 1.0).process, p);
+        }
+    }
 
     #[test]
     fn extract_and_apply_roundtrip() {

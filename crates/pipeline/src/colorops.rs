@@ -190,8 +190,15 @@ impl ColorOps {
             },
             bw: crate::is_bw(s).then(|| s.bw_mix.bands().map(|v| (v / 100.0) as f32)),
             grading: (!g.is_neutral()).then(|| {
+                let mut global = wheel(&g.global);
+                // from V13 the Global wheel tints at 0.45 of the others, as Lightroom's does (the desktop
+                // LightCraft measured it on exports graded with it)
+                if s.process.process() >= lightcraft_develop::Process::V13 {
+                    global.a *= 0.45;
+                    global.b *= 0.45;
+                }
                 (
-                    [wheel(&g.shadows), wheel(&g.midtones), wheel(&g.highlights), wheel(&g.global)],
+                    [wheel(&g.shadows), wheel(&g.midtones), wheel(&g.highlights), global],
                     (g.blending / 100.0) as f32,
                     (g.balance / 100.0) as f32,
                 )

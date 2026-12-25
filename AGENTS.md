@@ -174,6 +174,22 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Lightroom presets closer to Lightroom's brightness (Claude, CI dev-72)
+- What and why: the owner's Lightroom presets came out at another brightness here. Compared with Lightroom's own result on one landscape photo (from the owner's videos): (1) on a preview
+  the landscape presets came out darker than on the raw: a preview took the Contrast and Blacks of a JPEG. A picture standing in for a raw
+  (`SourceInfo::stands_for_raw`: a rendered one whose camera white is known) takes the raw's calibrated operators now (`light_v3::applies`), in every process from V4. (2) The portrait presets
+  (Shadows +89) were far too bright: Shadows was linear. New process **V13**, with the number and the values the desktop LightCraft published for it (`docs/process-versions.md` there): global Shadows eases off
+  (`finish::shadows_slider`), a negative Texture and the Global grading wheel act less. The desktop's V8 to V12 aren't in this engine. (3) Libraries added before V13: a photo without edits gets
+  the latest process with its first edit (`Session::first_edit_on_latest`), and a preset that sets Light brings a photo on V7 to it (`Preset::apply_on`). Other edited photos keep their look until Reset.
+- Files: `crates/develop/src/{settings,presets}.rs`, `crates/pipeline/src/{lib,finish,light_v3,colorops,local}.rs`, `crates/engine/src/lib.rs`, `docs/shutterkeep.md`. Tests: `tests_light.rs` (+2), `tests/process.rs` (+1), `presets.rs` (+1).
+- Tests run / results: the tests of the develop, pipeline, engine, GPU and merge crates and of the app's library (about 2,250) pass. On two real NEFs a raw and its preview now react alike (the strongest preset: +17 and +9 levels on average; before +49 and +32).
+  Average change in brightness on the photo with Lightroom's result, in 8-bit levels (Lightroom / before / now): the two landscape presets +13 / -1 / +2 and +5 / -2 / +1, "simple portrait" +2 / -3 / -3,
+  the two flat portrait presets 0 / +19 / +2 and -7 / +19 / +3.
+- Known gaps: Dehaze darkens too much (+23 takes about 7 levels; without it the first landscape preset gives +10 to +12, as Lightroom); Highlights and Whites leave bright areas about 30 levels brighter than
+  Lightroom with the portrait presets on a snow scene. The desktop has newer models for all of them (Dehaze in its V30; Highlights, Whites, the curves, the colour mixer and grading in V18, measured on
+  Camera Raw); taking them over means updating the engine from v0.20 to v0.24. Presets can't be written as Lightroom's `.xmp` (only `.lcpreset`).
+- Not yet checked: on a phone (Shutterkeep's ROADMAP 0zzv).
+
 ### 2026-12-25 — Brackets merged and developed for client albums; a merged DNG keeps the camera's white (Claude, CI dev-71)
 - What and why: part 4 of Shutterkeep's rolling client albums, automatic HDR. (1) Sets with `auto` in the shared library's merge records are merged without the charger (on battery from 20 %, over
   mobile data when Shutterkeep may use it), with the ghost removal asked for; Shutterkeep hears of each one at once (`MergeWorker.tell`). `MergeWorker` locks one set at a time now, so presets

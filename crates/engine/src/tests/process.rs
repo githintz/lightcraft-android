@@ -73,6 +73,53 @@ fn new_photos_and_reset_get_the_latest_process() {
 }
 
 #[test]
+fn the_first_edit_of_a_photo_added_on_v7_is_on_the_latest_process() {
+    let v7 = lightcraft_develop::Process::V7.version();
+    let mut s = Session::with_demo();
+    let ids: Vec<PhotoId> = s.visible_cloned().into_iter().take(4).collect();
+    // as a library added before the latest process existed: photos on V7, one of them edited there
+    let add = |s: &mut Session, id: PhotoId, exposure: f64| {
+        let mut p = (**s.catalog.photo(id).unwrap()).clone();
+        let mut d = p.camera_defaults();
+        d.process = v7;
+        d.light.exposure = exposure;
+        p.develop = Arc::new(d);
+        s.catalog.apply(lightcraft_catalog::Op::RemovePhoto { id }).unwrap();
+        s.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    };
+    for (id, ev) in ids.iter().zip([0.0, 0.0, 0.0, 0.5]) {
+        add(&mut s, *id, ev);
+    }
+    // a slider, with undo back to how it was
+    select(&mut s, &ids[..1]);
+    s.execute("develop.set", &json!({"control": "light.shadows", "value": 60})).unwrap();
+    assert_eq!(process(&s, ids[0]), ProcessVersion::LATEST);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(process(&s, ids[0]), v7);
+    assert!(!s.catalog.photo(ids[0]).unwrap().is_edited());
+    // a drag: from its first step, and once it is let go
+    s.begin_interaction("Shadows").unwrap();
+    for v in [10.0, 40.0] {
+        let mut d = (*s.develop_of(ids[0]).unwrap()).clone();
+        d.light.shadows = v;
+        s.set_develop(ids[0], d, "Shadows").unwrap();
+        assert_eq!(process(&s, ids[0]), ProcessVersion::LATEST, "at {v}");
+    }
+    s.end_interaction().unwrap();
+    let d = s.develop_of(ids[0]).unwrap();
+    assert_eq!((d.process, d.light.shadows), (ProcessVersion::LATEST, 40.0));
+    // pasted onto several
+    s.execute("develop.copy", &json!({})).unwrap();
+    select(&mut s, &ids[1..3]);
+    s.execute("develop.paste", &json!({})).unwrap();
+    assert_eq!([process(&s, ids[1]), process(&s, ids[2])], [ProcessVersion::LATEST; 2]);
+    // an edited photo keeps its process, and its look, until it is updated or a preset sets its light
+    select(&mut s, &ids[3..]);
+    s.execute("develop.set", &json!({"control": "light.shadows", "value": 60})).unwrap();
+    assert_eq!(process(&s, ids[3]), v7);
+}
+
+#[test]
 fn update_to_current_process_is_one_undo_step_and_only_when_needed() {
     let mut s = Session::with_demo();
     let ids: Vec<PhotoId> = s.visible_cloned().into_iter().take(3).collect();

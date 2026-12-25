@@ -73,6 +73,12 @@ impl ProcessVersion {
     pub fn is_outdated(self) -> bool {
         self < ProcessVersion::LATEST
     }
+
+    /// An older process that draws a photo without edits exactly as the latest one does, so moving there changes
+    /// nothing until a slider is used: V7, whose successor V13 only changed what three sliders do.
+    pub fn is_like_latest_unedited(self) -> bool {
+        self.is_outdated() && self.process() >= Process::V7
+    }
 }
 
 /// A rendering process this build implements. Matches on it are exhaustive, so adding a process
@@ -99,12 +105,18 @@ pub enum Process {
     /// V6, with film grain from a stack of crystal layers (after Aurélien Pierre's model): resolution
     /// independent, fading out at black and white; V1 to V6 keep their value noise.
     V7,
+    /// V7, with three sliders closer to Lightroom's: global Shadows eases off at large amounts, a negative
+    /// Texture and the Global grading wheel act less. The number and the values are the desktop LightCraft's V13
+    /// (its `docs/process-versions.md`), so a photo edited here looks the same there; the desktop's V8 to V12
+    /// (lettering under Highlights and Shadows, an extreme white balance) aren't in this engine.
+    V13,
 }
 
 impl Process {
     /// Every process, oldest first.
-    pub const ALL: [Process; 7] = [Process::V1, Process::V2, Process::V3, Process::V4, Process::V5, Process::V6, Process::V7];
-    pub const LATEST: Process = Process::V7;
+    pub const ALL: [Process; 8] =
+        [Process::V1, Process::V2, Process::V3, Process::V4, Process::V5, Process::V6, Process::V7, Process::V13];
+    pub const LATEST: Process = Process::V13;
 
     pub const fn version(self) -> ProcessVersion {
         match self {
@@ -115,6 +127,7 @@ impl Process {
             Process::V5 => ProcessVersion(5),
             Process::V6 => ProcessVersion(6),
             Process::V7 => ProcessVersion(7),
+            Process::V13 => ProcessVersion(13),
         }
     }
 }

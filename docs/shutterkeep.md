@@ -21,7 +21,8 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   `LightCraft Library/Shutterkeep/`. Leaving a photo before its download finishes stops it; it
   starts again next time you open the photo.
 - **What the preview changes.** It is the camera's rendering, so the photo may look a little
-  different once the original is used. Edits are kept as they are. A white balance set on the
+  different once the original is used. Its sliders act as on the raw, so an edit or a preset looks alike
+  on both. Edits are kept as they are. A white balance set on the
   preview becomes the Kelvin value that looks the same on the raw. A white balance in Kelvin (from a
   preset or another device) shows on the preview as the change from what the camera used; when the
   file doesn't say, the preview keeps its colours until the original is used.

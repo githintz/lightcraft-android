@@ -279,12 +279,13 @@ pub struct LightOps {
 pub const FITS: [&Fit; 2] = [&fitted::CONTRAST, &fitted::BLACKS];
 
 /// Whether `s` renders `info` with the V4 operators: process V4 or later and a raw with its camera's tone
-/// curve (other sources keep the tone map's own Contrast and Blacks).
+/// curve, or the camera's own picture of one ([`SourceInfo::stands_for_raw`]: it has that curve in it, and
+/// these operators follow the curve). Other sources keep the tone map's own Contrast and Blacks.
 pub fn applies(s: &DevelopSettings, info: &SourceInfo) -> bool {
-    let camera_look = info.raw && info.camera_tone.is_some();
+    let camera_look = (info.raw && info.camera_tone.is_some()) || info.stands_for_raw();
     match s.process.process() {
         Process::V1 | Process::V2 | Process::V3 => false,
-        Process::V4 | Process::V5 | Process::V6 | Process::V7 => camera_look,
+        Process::V4 | Process::V5 | Process::V6 | Process::V7 | Process::V13 => camera_look,
     }
 }
 

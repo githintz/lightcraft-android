@@ -117,6 +117,15 @@ pub struct SourceInfo {
     pub camera_white: Option<(f64, f64)>,
 }
 
+impl SourceInfo {
+    /// A picture the camera made of a raw (the JPEG inside it, or a preview made from that), shown while the raw
+    /// isn't there or can't be decoded: the only rendered pictures with a [`Self::camera_white`]. Its sliders act
+    /// as on the raw, so an edit or a preset looks alike on both.
+    pub fn stands_for_raw(&self) -> bool {
+        !self.raw && self.camera_white.is_some()
+    }
+}
+
 impl Default for SourceInfo {
     fn default() -> Self {
         Self {

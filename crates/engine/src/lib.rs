@@ -1004,7 +1004,8 @@ impl Session {
     pub fn set_develop(&mut self, id: PhotoId, settings: DevelopSettings, label: &str) -> Result<()> {
         let now = (self.clock)();
         // Auto Sync carries the edit as asked; each photo then fits its own crop (review of #1990)
-        let requested = settings;
+        let mut requested = settings;
+        self.first_edit_on_latest(id, &mut requested);
         let settings = Arc::new(self.fit_constrained_crop(id, requested.clone()));
         let crop_edited = self.develop_of(id).is_some_and(|d| d.crop.geometry != requested.crop.geometry);
         if let Some(i) = &mut self.interaction
@@ -1117,6 +1118,7 @@ impl Session {
     pub fn develop_op(&self, id: PhotoId, settings: DevelopSettings, label: &str) -> Option<Op> {
         self.catalog.photo(id)?;
         let mut settings = settings;
+        self.first_edit_on_latest(id, &mut settings);
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:
         // masks this edit kept, under the photo's settings before it (a geometry edit then moves
         // the photo, not them); masks it brought in (paste, sync, a preset, a history step, a
@@ -1145,6 +1147,29 @@ impl Session {
         Some(Op::Batch {
             ops: vec![Op::SetDevelop { id, settings, label: label.into(), edited: Some((self.clock)()) }, Op::PushHistory { id, step }],
         })
+    }
+
+    /// The first edit of a photo that came in on a process which draws it, unedited, just as the latest does
+    /// ([`lightcraft_develop::ProcessVersion::is_like_latest_unedited`]) is made on the latest: whole libraries
+    /// were added before that one existed, and their sliders should act as a new photo's. Edited photos keep
+    /// theirs, and so does an edit that names a process.
+    fn first_edit_on_latest(&self, id: PhotoId, settings: &mut DevelopSettings) {
+        if !settings.process.is_like_latest_unedited() {
+            return;
+        }
+        let Some(photo) = self.catalog.photo(id) else { return };
+        let untouched = match &self.interaction {
+            // (mid-drag the photo already carries the edit)
+            Some(i) if i.photo == id => {
+                let mut before = (**photo).clone();
+                before.develop = i.original.clone();
+                i.original.process == settings.process && !before.is_edited()
+            }
+            _ => photo.develop.process == settings.process && !photo.is_edited(),
+        };
+        if untouched {
+            settings.process = lightcraft_develop::ProcessVersion::LATEST;
+        }
     }
 
     /// Put the old masks of `d` (on the corrected frame, `Mask::on_photo` false) on photo `id`
