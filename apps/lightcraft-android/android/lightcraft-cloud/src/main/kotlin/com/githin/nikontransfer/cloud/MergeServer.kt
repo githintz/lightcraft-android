@@ -22,6 +22,8 @@ data class MergeServer(
     val setAt: Long = 0,
     /** When it last did something. */
     val seenAt: Long = 0,
+    /** It is at work, and looks at the library once more before it ends; until then at most (it says so again as it goes on). 0: it isn't. Null: it never said, being a worker from before it developed photos. */
+    val awake: Long? = null,
     val use: Boolean = true,
     val useAt: Long = 0,
     /** The server's own device id. */
@@ -29,6 +31,9 @@ data class MergeServer(
 ) {
     /** Merges are made on it: set up, and not switched off since. */
     val on: Boolean get() = start != null && (use || useAt < setAt)
+
+    /** It develops photos for client albums too: its program is new enough. */
+    val develops: Boolean get() = awake != null
 
     companion object {
         const val KEY = "server"
@@ -111,6 +116,30 @@ class ServerWake(private val http: Http = UrlConnectionHttp(15_000, 30_000), pri
     }
 }
 
+/** How long the server says at a time that it is at work ([MergeServer.awake]): stopped in the middle, it is given up after that. */
+const val SERVER_AWAKE_MS = 10L * 60 * 1000
+
+/** How long a phone leaves a photo to be developed to the owner's server ([ClientAlbum.serverHas]). */
+const val SERVER_DEVELOP_WAIT_MS = 10L * 60 * 1000
+
+/** Whether it says at [now] that it is at work (no further ahead than it ever says: its clock may be wrong). */
+fun MergeServer.awakeAt(now: Long): Boolean = on && (awake ?: 0) > now && awake!! <= now + 2 * SERVER_AWAKE_MS
+
+/**
+ * Until when (ms) photo [p] of this album is left to the owner's [server]: [SERVER_DEVELOP_WAIT_MS]
+ * after it was asked for, and as long as the server is at work, 6 hours at most. 0: not at all.
+ */
+fun ClientAlbum.serverHas(p: ClientPhoto, server: MergeServer?, now: Long): Long {
+    val r = rolling?.takeIf { it.server } ?: return 0
+    if (server?.on != true || !server.develops) return 0
+    // (paused, or given to the server only now: it couldn't begin before)
+    val asked = maxOf(p.asked ?: 0, p.at, r.at)
+    // a time far from here yet is a wrong clock's: not waited for
+    if (asked > now + SERVER_DEVELOP_WAIT_MS) return 0
+    val until = asked + SERVER_DEVELOP_WAIT_MS
+    return if (server.awakeAt(now)) maxOf(until, minOf(server.awake!!, asked + MERGE_LEASE_MS)) else until
+}
+
 /** How long a phone leaves a set to the owner's server before making it itself. */
 const val SERVER_WAIT_MS = 20L * 60 * 1000
 
@@ -126,10 +155,10 @@ fun MergeState.serverHas(set: MergeSet): Long {
 }
 
 /**
- * Whether the owner's server is merging a set at [now], as far as the library says. It saves the set as
- * done, reading what others saved, before it looks for the next: a set saved while this holds is found by it.
+ * Whether the owner's server is at work at [now], as far as the library says. Before it ends it says that it
+ * isn't any more, then reads what others saved: anything saved while this holds is found by it.
  */
 fun MergeState.serverBusy(now: Long): Boolean {
     val s = server?.takeIf { it.on } ?: return false
-    return sets.values.any { it.work == MergeWork.MERGING && it.workDevice == s.device && now < it.workUntil }
+    return s.awakeAt(now) || sets.values.any { it.work == MergeWork.MERGING && it.workDevice == s.device && now < it.workUntil }
 }

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "One HDR or panorama merge from the command line, made exactly as LightCraft on the phone makes it"
+description = "One HDR or panorama merge, or one photo developed with a preset, from the command line, made as LightCraft on the phone makes it"
 
 [[bin]]
 name = "lightcraft-merge"
@@ -17,3 +17,6 @@ workspace = true
 # the phone's own session: the same import, merge and export
 lightcraft-android = { path = "../lightcraft-android" }
 serde_json = { workspace = true }
+# finds a photo's subject and sky for a preset's masks, with the phone's own two small models
+lightcraft-develop = { path = "../../crates/develop" }
+tract-onnx = "0.23"

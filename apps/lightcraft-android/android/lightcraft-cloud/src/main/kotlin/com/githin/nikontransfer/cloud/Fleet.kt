@@ -176,12 +176,12 @@ class Fleet(
 
     /**
      * Whether [e]'s copy on [account] stays where it is: a file read in place ([inPlace]) and
-     * any other copy of it (its backup copy: never moved back onto the archive), or a thumbnail
-     * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose. Rebalancing
-     * doesn't move it.
+     * any other copy of it (its backup copy: never moved back onto the archive), a thumbnail
+     * pack ([ThumbPacks]), put on the accounts that are cheap to read on purpose, or a photo on its
+     * way to a client album ([DriveSync.isPassing]). Rebalancing doesn't move it.
      */
     fun keptWhereItIs(e: Entry, account: String): Boolean =
-        ThumbPacks.isThumbs(e.id) || inPlace(e, account) || inPlace(e) || archived(e) || ownFile(e, account)
+        DriveSync.isPassing(e.id) || inPlace(e, account) || inPlace(e) || archived(e) || ownFile(e, account)
 
     /**
      * Whether [e] is in an archived folder ([PlacementRules.archivedFolders], or below one) while
@@ -206,7 +206,7 @@ class Fleet(
      * set or as they would be.
      */
     fun archiveDrops(e: Entry, folders: Set<String> = rules.archivedFolders): List<String> {
-        if (e.trashed || e.content == null || ThumbPacks.isThumbs(e.id) || !archived(e, folders)) return emptyList()
+        if (e.trashed || e.content == null || DriveSync.isPassing(e.id) || !archived(e, folders)) return emptyList()
         val drops = if (inPlace(e)) {
             e.replicas.keys.filter { !inPlace(e, it) }
         } else {

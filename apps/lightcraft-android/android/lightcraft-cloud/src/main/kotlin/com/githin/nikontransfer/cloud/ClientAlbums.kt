@@ -55,6 +55,16 @@ data class ClientAlbum(
     /** Waiting for LightCraft to develop [p] with the look of a rolling album ([ClientPhoto.preset]). */
     fun developing(p: ClientPhoto): Boolean = p.on && p.preset != null && !done(p) && problem(p) == null
 
+    /** The photos to be developed with its look now, in order: none while it is paused, was stopped by trouble, or once its link ended. */
+    fun toDevelop(now: Long): List<ClientPhoto> {
+        val print = rolling?.lookPrint
+        if (print == null || !active || rolls && rolling?.paused == true || trouble != null || settings.end?.let { it <= now } == true) return emptyList()
+        return wanted.filter { it.preset == print && it.source != null && developing(it) }
+    }
+
+    /** How [p] is developed ([toDevelop]); null: with no look. */
+    val recipe: LookRecipe? get() = rolling?.let { r -> r.look?.let { LookRecipe(it, r.edge, if (r.mark) 95 else r.quality ?: ClientRolling.QUALITY) } }
+
     /** Waiting for LightCraft to save [p]'s edit as a file. */
     fun waiting(p: ClientPhoto): Boolean = p.source == null && (made[p.id]?.at ?: -1) < p.at
 
@@ -190,6 +200,8 @@ data class ClientRolling(
     val look: ClientLook? = null,
     /** Photos sent with another look before then are made again with this one; null: only new ones get it. */
     val redo: Long? = null,
+    /** The owner's own server ([MergeServer]) develops the photos, as long as it is in use and answers; false: a phone. */
+    val server: Boolean = false,
     val at: Long = since,
 ) {
     /** What a photo developed for it is known by: another look, strength or size gives another one; null: no look. */
@@ -211,18 +223,22 @@ data class ClientRolling(
         if (mark) put("mark", true)
         look?.let { put("look", it.toJson()) }
         redo?.let { put("redo", it) }
+        if (server) put("server", true)
         put("at", at)
     }
 
     companion object {
         const val DAY = 86_400_000L
 
+        /** JPEG quality of photos developed with a look, when none was chosen. */
+        const val QUALITY = 92
+
         internal fun from(o: JsonObject): ClientRolling? = with(ClientAlbum) {
             val since = o.long("since") ?: return null
             ClientRolling(
                 o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
                 (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
-                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.long("at") ?: since,
+                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, o.long("at") ?: since,
             )
         }
     }
@@ -374,6 +390,8 @@ data class ClientPhoto(
     val rolled: Long? = null,
     /** Developed by LightCraft with the rolling album's look first ([ClientRolling.lookPrint]), from [source]; null: [source] goes as it is. */
     val preset: String? = null,
+    /** When a phone put it on the list to be developed, which can be long after [at]: from then on its server has time for it. */
+    val asked: Long? = null,
 ) {
     /** The library entry of the photo. */
     val photo: String get() = of ?: id
@@ -392,11 +410,12 @@ data class ClientPhoto(
         variant?.let { put("variant", it) }
         rolled?.let { put("rolled", it) }
         preset?.let { put("preset", it) }
+        asked?.let { put("asked", it) }
     }
 
     companion object {
         internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
-            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"), o.text("preset"))
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"), o.text("preset"), o.long("asked"))
         }
     }
 }
@@ -531,4 +550,23 @@ interface ClientSharing {
 
     /** Move the (emptied) folder [id] to the account's trash: anything else put in it can be restored. */
     fun dropClientFolder(id: String)
+}
+
+/** Every device's client album records, combined; those read already are kept (by content), so only changed ones are fetched again. */
+class ClientRecords(private val sync: DriveSync) {
+    private val kept = HashMap<String, Pair<ContentId, ClientAlbum?>>()
+
+    /** The client albums by key (a record that is damaged is left out until it changes). */
+    @Synchronized
+    fun albums(): Map<String, ClientAlbum> {
+        val entries = sync.clientRecords()
+        kept.keys.retainAll(entries.mapTo(HashSet()) { it.id })
+        return ClientAlbum.combine(entries.mapNotNull { e ->
+            val content = e.content ?: return@mapNotNull null
+            kept[e.id]?.takeIf { it.first == content }?.let { return@mapNotNull it.second }
+            val a = runCatching { ClientAlbum.decode(sync.readClientRecord(e.id)) }.getOrElse { if (it is CloudException.NotFound || it is CloudException.Corrupt) null else throw it }
+            kept[e.id] = content to a
+            a
+        })
+    }
 }

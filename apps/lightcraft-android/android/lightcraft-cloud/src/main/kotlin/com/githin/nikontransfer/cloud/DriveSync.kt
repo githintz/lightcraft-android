@@ -612,7 +612,7 @@ class DriveSync private constructor(
         needRules()
         val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
         if (backups.isEmpty() && fleet.rules.backupFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
-        fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !ThumbPacks.isThumbs(e.id) &&
+        fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !isPassing(e.id) &&
             if (fleet.inPlace(e)) fleet.lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { a -> a in backups }
         val todo = manifest.entries().filter { needs(it) }.toList()
         var files = 0
@@ -1113,6 +1113,47 @@ class DriveSync private constructor(
 
     /** Store [album] as this device's record of it, replacing what it held (as [writeEditRecord]). */
     fun writeClientRecord(album: ClientAlbum) = writeRecord(clientRecordId(album.key, fleet.device), CLIENT_NAME, album.encode())
+
+    // ---- photos the owner's server developed for a client album (`lcdevelop.*`): hidden files on
+    // their way to the phone that puts them in the client's folder and then deletes them here
+
+    /** What the server made of photo [p] of client album [album] as it was last asked for: a JPEG, or why there is none ([developedError]); null: nothing yet. */
+    fun developed(album: String, p: ClientPhoto): Entry? = manifest.get(developedId(album, p))?.takeIf { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
+
+    /** Why the server couldn't develop a photo; null: [e] holds its JPEG. */
+    fun developedError(e: Entry): String? = if (e.name == DEVELOPED_NAME) null else runCatching { fleet.restore(e).decodeToString().take(300) }.getOrElse { if (it is CloudException.Transient) throw it else "" }.ifBlank { "Your server couldn't develop it" }
+
+    /** Store [jpeg] as what became of photo [p] of client album [album]; in the manifest with the next [save]. */
+    fun storeDeveloped(album: String, p: ClientPhoto, jpeg: ByteSource) = storeDeveloped(developedId(album, p), DEVELOPED_NAME, jpeg)
+
+    /** Note that photo [p] of client album [album] can't be developed, and [why]. */
+    fun storeNotDeveloped(album: String, p: ClientPhoto, why: String) = storeDeveloped(developedId(album, p), NOT_DEVELOPED_NAME, ByteArraySource(why.encodeToByteArray()))
+
+    private fun storeDeveloped(id: String, name: String, data: ByteSource) {
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val content = ContentId.of(data)
+        synchronized(edits) { fleet.storeFile(Entry.file(id, name, null, content, data.size), 1, data, content) }
+        changed()
+    }
+
+    /** Every photo the server made that is still here. */
+    fun allDeveloped(): Set<String> = manifest.entriesUnder(DEVELOPED_PREFIX).mapTo(HashSet()) { it.id }
+
+    /** Delete the developed photos [ids], which nobody waits for any more. Their files go with the next [save]. */
+    fun dropDeveloped(ids: Set<String>): Int {
+        val gone = manifest.entriesUnder(DEVELOPED_PREFIX).filter { it.id in ids }.toList()
+        if (gone.isEmpty()) return 0
+        checkWritable()
+        synchronized(edits) {
+            for (e in gone) {
+                e.content?.let { c -> for ((a, k) in e.replicas) purgeLater(e, a, k, c) }
+                fleet.record(OpKind.Delete(e.id))
+            }
+        }
+        changed()
+        return gone.size
+    }
 
     private fun writeRecord(id: String, name: String, data: ByteArray) {
         checkWritable()
@@ -1867,6 +1908,18 @@ class DriveSync private constructor(
 
         /** The record device [device] keeps of client album [key]. */
         fun clientRecordId(key: String, device: String): String = CLIENT_PREFIX + key + "." + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** Photos the owner's server developed for client albums: `lcdevelop.<album key>.<request>` ([developedId]). */
+        const val DEVELOPED_PREFIX = "lcdevelop."
+        private const val DEVELOPED_NAME = "developed.jpg"
+        private const val NOT_DEVELOPED_NAME = "not developed.txt"
+
+        /** What the server makes of [p] as it is asked for now goes by this name: asked for anew, or with another look, it is another one. */
+        fun developedId(album: String, p: ClientPhoto): String =
+            DEVELOPED_PREFIX + album + "." + hex(sha256("${p.id}\n${p.at}\n${p.preset}".toByteArray(Charsets.UTF_8))).take(24)
+
+        /** Entries that are kept where they were put and need no backup copy: they can be made again, or are only on their way. */
+        fun isPassing(id: String): Boolean = ThumbPacks.isThumbs(id) || id.startsWith(DEVELOPED_PREFIX)
 
         /** The edit records of the photo stored as [photoEntry] start with this. */
         fun editRecordPrefix(photoEntry: String): String = EDIT_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."

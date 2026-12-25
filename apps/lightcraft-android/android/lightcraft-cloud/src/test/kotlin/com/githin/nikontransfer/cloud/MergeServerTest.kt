@@ -111,4 +111,41 @@ class MergeServerTest {
         assertFalse(busy(set, on = null))
         assertFalse(busy(set, on = server.copy(use = false, useAt = 5)))
     }
+
+    @Test
+    fun `the server says while it is at work, and a word of long ago or of a wrong clock counts for nothing`() {
+        val server = MergeServer(start, setAt = 1, awake = now + SERVER_AWAKE_MS, device = "dev-server")
+        assertEquals(server, MergeRecord.decode(record("dev-server", server).encode())!!.server)
+        fun busy(s: MergeServer) = MergeState(emptyMap(), emptyMap(), s).serverBusy(now)
+        assertTrue(busy(server))
+        assertFalse(busy(server.copy(awake = 0)) || busy(server.copy(awake = null)) || busy(server.copy(awake = now)))
+        assertFalse(busy(server.copy(awake = now + 3 * SERVER_AWAKE_MS)))
+        assertFalse(busy(server.copy(use = false, useAt = 5)))
+    }
+
+    @Test
+    fun `a phone leaves a photo to the server for ten minutes, and as long as the server is at work`() {
+        val photo = ClientPhoto("p", now - 50 * 60_000, "p", preset = "x", asked = now)
+        val a = ClientAlbum("k", 1, ClientSettings("A"), rolling = ClientRolling("f", true, since = 5, server = true))
+        val server = MergeServer(start, setAt = 1, awake = 0, device = "dev-server")
+        assertTrue(MergeRecord.decode(record("dev-server", server).encode())!!.server!!.develops)
+        assertFalse(MergeRecord.decode(record("dev-server", server.copy(awake = null)).encode())!!.server!!.develops)
+        val wait = SERVER_DEVELOP_WAIT_MS
+        assertEquals(0, a.serverHas(photo, server.copy(awake = null), now), "its program is too old for this")
+        assertEquals(0, a.serverHas(photo, null, now))
+        assertEquals(0, a.serverHas(photo, server.copy(use = false, useAt = 5), now))
+        assertEquals(now + 7 + wait, a.serverHas(photo.copy(at = now + 7), server, now), "taken out, and in again")
+        assertEquals(0, a.copy(rolling = a.rolling!!.copy(server = false)).serverHas(photo, server, now))
+        assertEquals(now + wait, a.serverHas(photo, server, now), "from when it was asked for, not from when the photo came in")
+        assertEquals(now + 90_000 + wait, a.copy(rolling = a.rolling!!.copy(at = now + 90_000)).serverHas(photo, server, now + 90_000), "from when it goes on")
+        val later = now + 25 * 60_000
+        val busy = server.copy(awake = later + SERVER_AWAKE_MS)
+        assertTrue(a.serverHas(photo, server, later) < later)
+        assertEquals(later + SERVER_AWAKE_MS, a.serverHas(photo, busy, later))
+        // never for ever, and never because of a clock
+        val end = now + MERGE_LEASE_MS
+        assertEquals(end, a.serverHas(photo, server.copy(awake = end + 60_000), end))
+        assertEquals(0, a.serverHas(photo.copy(asked = now + 24L * 3600 * 1000), server, now))
+        assertEquals(now - 50 * 60_000 + wait, a.serverHas(photo.copy(asked = null), server, now))
+    }
 }

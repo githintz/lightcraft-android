@@ -213,6 +213,7 @@ data class MergeRecord(
                 put("startKey", Base64.getEncoder().encodeToString(g.key))
                 put("setAt", s.setAt)
                 if (s.seenAt > 0) put("seenAt", s.seenAt)
+                s.awake?.let { put("awake", it) }
             }
             if (s.useAt > 0) {
                 put("use", s.use)
@@ -302,6 +303,7 @@ data class MergeRecord(
                         },
                         setAt = o.long("setAt") ?: 0,
                         seenAt = o.long("seenAt") ?: 0,
+                        awake = o.long("awake"),
                         use = o.bool("use") ?: true,
                         useAt = o.long("useAt") ?: 0,
                         device = device,
@@ -520,17 +522,23 @@ class MergeBook(private val sync: DriveSync, private val deviceName: String) {
         val entries = sync.mergeRecords()
         val ids = entries.mapTo(HashSet()) { it.id }
         kept.keys.retainAll(ids)
-        return entries.mapNotNull { e ->
-            val content = e.content ?: return@mapNotNull null
-            val had = kept[e.id]
-            if (had != null && had.first == content) return@mapNotNull had.second
-            val r = runCatching { MergeRecord.decode(sync.readMergeRecord(e.id)) }.getOrElse { if (it is CloudException.NotFound) null else throw it }
-            kept[e.id] = content to r
-            r
-        }
+        return entries.mapNotNull(::read)
+    }
+
+    private fun read(e: Entry): MergeRecord? {
+        val content = e.content ?: return null
+        val had = kept[e.id]
+        if (had != null && had.first == content) return had.second
+        val r = runCatching { MergeRecord.decode(sync.readMergeRecord(e.id)) }.getOrElse { if (it is CloudException.NotFound) null else throw it }
+        kept[e.id] = content to r
+        return r
     }
 
     fun state(): MergeState = MergeState.of(records())
+
+    /** The owner's own server, if one was set up: read without the sets' records. */
+    @Synchronized
+    fun server(): MergeServer? = MergeState.of(sync.mergeRecords().filter { DriveSync.mergeKeyOf(it.id) == MergeServer.KEY }.mapNotNull(::read)).server
 
     /** This device's own record of [key]. */
     fun own(key: String): MergeRecord? = records().firstOrNull { it.key == key && it.device == device }

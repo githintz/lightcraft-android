@@ -130,7 +130,7 @@ fun Fleet.balance(): BalanceReport {
     var bytes = 0L
     if (backups.isNotEmpty() || r.backupFolders.isNotEmpty()) {
         for (e in manifest.entries()) {
-            if (e.trashed || e.content == null || e.replicas.isEmpty() || ThumbPacks.isThumbs(e.id)) continue
+            if (e.trashed || e.content == null || e.replicas.isEmpty() || DriveSync.isPassing(e.id)) continue
             val lacking = if (inPlace(e)) lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { it in backups }
             if (lacking) {
                 files++

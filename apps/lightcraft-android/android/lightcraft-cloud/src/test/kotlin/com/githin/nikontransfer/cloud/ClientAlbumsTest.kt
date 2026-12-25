@@ -96,6 +96,28 @@ class ClientAlbumsTest {
     }
 
     @Test
+    fun `what is to be developed is told alike to the phone and the server`() {
+        val look = ClientLook("Warm", """{"light":{"contrast":20.0}}""")
+        val r = ClientRolling("folder", true, since = 10, edge = 2048, quality = 80, look = look, server = true)
+        val p = r.lookPrint!!
+        val photos = listOf(ClientPhoto("a", 12, "a", preset = p, asked = 40, order = 1), ClientPhoto("b", 12, "b", preset = p), ClientPhoto("edited", 12, "e"), ClientPhoto("old look", 12, "o", preset = "x"), ClientPhoto("out", 12, "u", preset = p, on = false))
+        val a = album(*photos.toTypedArray()).copy(rolling = r)
+        assertEquals(a, ClientAlbum.decode(a.encode()))
+        assertEquals(listOf("b", "a"), a.toDevelop(50).map { it.id })
+        assertEquals(LookRecipe(look, 2048, 80), a.recipe)
+        assertEquals(95, a.copy(rolling = r.copy(mark = true)).recipe!!.quality, "made once more on the phone, to write on it")
+        assertEquals(ClientRolling.QUALITY, a.copy(rolling = r.copy(quality = null)).recipe!!.quality)
+        assertEquals(p, r.copy(server = false).lookPrint, "whoever makes it, it is the same picture")
+        // paused, stopped, ended, over: nothing; only turned off: what came in before still goes
+        assertTrue(a.copy(rolling = r.copy(paused = true)).toDevelop(50).isEmpty())
+        assertTrue(a.copy(failed = mapOf("" to ClientMade("", 1, error = "full"))).toDevelop(50).isEmpty())
+        assertTrue(a.copy(status = ClientStatus(ClientState.ENDED, 60)).toDevelop(70).isEmpty())
+        assertTrue(a.copy(settings = settings.copy(end = 50)).toDevelop(50).isEmpty())
+        assertEquals(2, a.copy(rolling = r.copy(on = false, paused = true)).toDevelop(50).size)
+        assertTrue(a.copy(rolling = null).toDevelop(50).isEmpty() && a.copy(rolling = null).recipe == null)
+    }
+
+    @Test
     fun `an ended link never opens again because of a tie`() {
         val a = album()
         val open = a.copy(status = ClientStatus(ClientState.ACTIVE, 5))

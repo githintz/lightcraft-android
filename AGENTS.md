@@ -174,6 +174,16 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — The merge program also develops a photo with a preset (Claude, CI dev-70)
+- What and why: for Shutterkeep's worker, part 3 of its rolling client albums (the owner's own server makes the JPEGs). `apps/lightcraft-merge` got two commands: `develop.selects`
+  (what a preset's masks need found: `subject`, `sky`) and `develop` (one photo, a preset's settings, its strength, size and quality; the answer is a JPEG), through the same
+  `open_looks` session as `LookDesk` on the phone. `select.rs` finds the subject and the sky as `ai/AiSelect.kt` does, with the same two models (U²-Netp and PP-MobileSeg, both Apache-2.0,
+  given as files, not part of the program), run with `tract-onnx` (MIT/Apache-2.0). **Change both together.** Only the program: the phone app doesn't contain any of it.
+  Also the shared library (the owner's server for client albums: optional keys, no level change). No change in the app itself.
+- Files: `apps/lightcraft-merge/` (`develop.rs`, `select.rs` new), `Cargo.lock`, `apps/lightcraft-android/android/lightcraft-cloud/` (copy).
+- Tests run / results: app unit tests 113 and the program's own 6 pass. Developed two real Z 8 NEFs with subject, background and sky masks (looked at): 14.5 s full size, 5 s at 2048 px on 4 cores, no graphics card.
+- Not yet checked: nothing to see in the app.
+
 ### 2026-12-25 — Shared library: folders read in place, and saving (Claude, CI dev-69)
 - What and why: copied from storage-distributor (9f224ca, Shutterkeep dev-134). Files read in place on an account can leave the library and stay on the drive
   (`meta.leftout`, a new optional record; no level change), folder lists are checked more carefully, and stored copies no longer needed go only once the new index is on
