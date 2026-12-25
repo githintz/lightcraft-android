@@ -35,6 +35,8 @@ data class ClientAlbum(
     val made: Map<String, ClientMade> = emptyMap(),
     /** Photos no copy could be made of, and why, by photo. */
     val failed: Map<String, ClientMade> = emptyMap(),
+    /** The library album it is filled from by itself, when it is (or was) a rolling one. */
+    val rolling: ClientRolling? = null,
 ) {
     val active: Boolean get() = status.state == ClientState.ACTIVE
 
@@ -65,6 +67,15 @@ data class ClientAlbum(
     /** Whether everything asked of [p] is there. */
     fun done(p: ClientPhoto): Boolean = copyOf(p) != null && (p.raw == null || copyOf(p, raw = true) != null)
 
+    /** Whether new photos of an album go into it by themselves now. */
+    val rolls: Boolean get() = active && rolling?.on == true
+
+    /** When it last got a photo by itself (ms); 0: never. */
+    val lastRolled: Long get() = photos.values.maxOfOrNull { it.rolled ?: 0 } ?: 0
+
+    /** When rolling turns off: its days after the last photo that came in, or after it was turned on, whichever is later; null: it isn't on. */
+    val rollingOff: Long? get() = rolling?.takeIf { rolls }?.offAfter(lastRolled)
+
     /** This and [other], another device's record of the same album. */
     fun merge(other: ClientAlbum): ClientAlbum {
         require(key == other.key) { "different albums" }
@@ -74,11 +85,13 @@ data class ClientAlbum(
             settings = maxOf(settings, other.settings, compareBy({ it.at }, { it.allEdits }, { it.toString() })),
             // ended wins a tie: a link is never kept open by accident
             status = maxOf(status, other.status, compareBy({ it.at }, { it.state.ordinal })),
-            photos = join(photos, other.photos) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.of != null }, { it.variant != null }, { it.toString() })) },
+            photos = join(photos, other.photos) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.of != null }, { it.variant != null }, { it.rolled != null }, { it.toString() })) },
             folders = join(folders, other.folders) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.shared }, { it.toString() })).copy(gone = a.gone || b.gone) },
             copies = join(copies, other.copies) { a, b -> maxOf(a, b, compareBy({ it.asked }, { it.toString() })).copy(gone = a.gone || b.gone) },
             made = join(made, other.made) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.entry != null }, { it.toString() })) },
             failed = join(failed, other.failed) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.toString() })) },
+            // (an app from before rolling albums has none: that says nothing). Off and paused win a tie
+            rolling = listOfNotNull(rolling, other.rolling).maxWithOrNull(compareBy({ it.at }, { !it.on }, { it.paused }, { it.toString() })),
         )
     }
 
@@ -103,6 +116,7 @@ data class ClientAlbum(
         put("copies", buildJsonArray { copies.values.filter { folders[it.folder]?.gone != true }.forEach { add(it.toJson()) } })
         if (made.isNotEmpty()) put("made", buildJsonArray { made.values.forEach { add(it.toJson()) } })
         if (failed.isNotEmpty()) put("failed", buildJsonArray { failed.values.forEach { add(it.toJson()) } })
+        rolling?.let { put("rolling", it.toJson()) }
     }.toString().encodeToByteArray()
 
     companion object {
@@ -126,6 +140,7 @@ data class ClientAlbum(
                 copies = o.objects("copies").mapNotNull(ClientCopy::from).associateBy { it.id },
                 made = o.objects("made").mapNotNull(ClientMade::from).associateBy { it.photo },
                 failed = o.objects("failed").mapNotNull(ClientMade::from).associateBy { it.photo },
+                rolling = (o["rolling"] as? JsonObject)?.let(ClientRolling::from),
             )
         }.getOrNull()
 
@@ -138,6 +153,66 @@ data class ClientAlbum(
         internal fun JsonObject.long(k: String): Long? = (this[k] as? JsonPrimitive)?.longOrNull
         internal fun JsonObject.texts(k: String): List<String> = (this[k] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
         private fun JsonObject.objects(k: String): List<JsonObject> = (this[k] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    }
+}
+
+/**
+ * A client album that fills itself during a shoot: photos added to a library album are put in it as
+ * they come. It has a time of its own ([at]), so changing the album's name on another device
+ * doesn't undo it.
+ */
+data class ClientRolling(
+    /** The library album (a drive folder's entry). */
+    val album: String,
+    val on: Boolean,
+    /** When it was (last) turned on. */
+    val since: Long,
+    /** Photos added to the album from this time on count; 0: those that were there already too. */
+    val from: Long = since,
+    /** Nothing goes out for now. It stops no clock. */
+    val paused: Boolean = false,
+    /** Only photos marked Pick. */
+    val picked: Boolean = false,
+    /** It turns off this many days after the last photo, or after [since]. */
+    val days: Int = 3,
+    /** "Keep 3 more days": on until then at least. */
+    val until: Long? = null,
+    /** The longest side of the copies in pixels; null: as large as the photo. */
+    val edge: Int? = null,
+    /** JPEG quality, 1 to 100; null: the camera's own JPEG when it isn't made smaller, else a good one. */
+    val quality: Int? = null,
+    /** Write "PREVIEW" across the copies. */
+    val mark: Boolean = false,
+    val at: Long = since,
+) {
+    fun offAfter(last: Long): Long = maxOf(maxOf(since, last) + days * DAY, until ?: 0)
+
+    internal fun toJson() = buildJsonObject {
+        put("album", album)
+        put("on", on)
+        put("since", since)
+        put("from", from)
+        if (paused) put("paused", true)
+        if (picked) put("picked", true)
+        put("days", days)
+        until?.let { put("until", it) }
+        edge?.let { put("edge", it) }
+        quality?.let { put("quality", it) }
+        if (mark) put("mark", true)
+        put("at", at)
+    }
+
+    companion object {
+        const val DAY = 86_400_000L
+
+        internal fun from(o: JsonObject): ClientRolling? = with(ClientAlbum) {
+            val since = o.long("since") ?: return null
+            ClientRolling(
+                o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
+                (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
+                o.bool("mark") ?: false, o.long("at") ?: since,
+            )
+        }
     }
 }
 
@@ -260,6 +335,8 @@ data class ClientPhoto(
     val of: String? = null,
     /** The variant LightCraft saves as a file for it; null: the one shown as the photo's edit. */
     val variant: String? = null,
+    /** When it came into the album a rolling client album is filled from; null: a person added it (or took it out). */
+    val rolled: Long? = null,
 ) {
     /** The library entry of the photo. */
     val photo: String get() = of ?: id
@@ -276,11 +353,12 @@ data class ClientPhoto(
         look?.let { put("look", it) }
         of?.let { put("of", it) }
         variant?.let { put("variant", it) }
+        rolled?.let { put("rolled", it) }
     }
 
     companion object {
         internal fun from(o: JsonObject): ClientPhoto? = with(ClientAlbum) {
-            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"))
+            ClientPhoto(o.text("id") ?: return null, o.long("at") ?: 0, o.text("source"), o.text("raw"), o.bool("on") ?: true, o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("edit") ?: o.text("editOf"), o.text("look"), o.text("of"), o.text("variant"), o.long("rolled"))
         }
     }
 }

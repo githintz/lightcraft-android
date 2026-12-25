@@ -171,6 +171,13 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Shared library: rolling client albums (Claude, no build)
+- What and why: copied from storage-distributor (36b1626, Shutterkeep dev-132): client album records have an optional part `rolling`, and
+  `rolled` on photos. LightCraft keeps to its part (`made`) and doesn't use them. No level change.
+- Files: `lightcraft-cloud/` (copy).
+- Tests run / results: `lctest.sh` (app unit tests, instrumented tests compiled) passes.
+- Not yet checked: nothing to see here.
+
 ### 2026-12-24 — Shared library: less memory for a large index (Claude, no build)
 - What and why: copied from storage-distributor (Shutterkeep dev-131). Folding one copy of the index into another, and listing it
   again, goes by what changed only; equal parts are shared. `drive.json` is written only when it changed. No format or level change.

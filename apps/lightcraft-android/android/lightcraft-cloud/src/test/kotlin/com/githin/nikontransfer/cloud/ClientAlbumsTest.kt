@@ -63,6 +63,39 @@ class ClientAlbumsTest {
     }
 
     @Test
+    fun `a rolling album reads back, and survives an app that doesn't know it`() {
+        val r = ClientRolling("folder", true, since = 10, from = 0, picked = true, days = 7, until = 99, edge = 2048, quality = 80, mark = true)
+        val a = album(ClientPhoto("p1", 12, "p1", rolled = 12)).copy(rolling = r)
+        assertEquals(a, ClientAlbum.decode(a.encode()))
+        // an older Shutterkeep on another phone renamed the album: its record has no such part
+        val old = album(ClientPhoto("p1", 12, "p1")).copy(settings = settings.copy(name = "New name", at = 50))
+        val m = old.merge(a)
+        assertEquals(m, a.merge(old))
+        assertEquals("New name", m.settings.name)
+        assertEquals(r, m.rolling)
+        assertEquals(12, m.photos.getValue("p1").rolled)
+        // turned off at the same moment as something else was changed: off
+        assertFalse(a.merge(a.copy(rolling = r.copy(on = false))).rolls)
+        assertFalse(a.copy(rolling = r.copy(on = false)).merge(a).rolls)
+        assertFalse(a.copy(status = ClientStatus(ClientState.ENDED, 20)).rolls)
+        assertTrue(a.merge(a.copy(rolling = r.copy(on = false, at = 9))).rolls, "an older change")
+    }
+
+    @Test
+    fun `rolling turns off some days after the last photo or after it was turned on, whichever is later`() {
+        val day = ClientRolling.DAY
+        val a = album().copy(rolling = ClientRolling("folder", true, since = 10 * day))
+        assertEquals(13 * day, a.rollingOff)
+        // a photo that was in the album before doesn't shorten it
+        assertEquals(13 * day, a.copy(photos = mapOf("p" to ClientPhoto("p", 1, "p", rolled = 2 * day))).rollingOff)
+        assertEquals(15 * day, a.copy(photos = mapOf("p" to ClientPhoto("p", 1, "p", rolled = 12 * day))).rollingOff)
+        assertEquals(20 * day, a.copy(rolling = a.rolling!!.copy(until = 20 * day)).rollingOff)
+        assertEquals(17 * day, a.copy(rolling = a.rolling!!.copy(days = 7)).rollingOff)
+        assertNull(a.copy(rolling = a.rolling!!.copy(on = false)).rollingOff)
+        assertNull(album().rollingOff)
+    }
+
+    @Test
     fun `an ended link never opens again because of a tie`() {
         val a = album()
         val open = a.copy(status = ClientStatus(ClientState.ACTIVE, 5))
