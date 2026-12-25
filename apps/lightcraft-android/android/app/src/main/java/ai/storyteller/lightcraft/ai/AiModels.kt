@@ -19,9 +19,10 @@ data class AiModelFile(val name: String, val url: String, val bytes: Long, val s
  * and kept on the phone (outside Android's backups). Licences: U²-Netp Apache-2.0 (rembg's export),
  * PP-MobileSeg Apache-2.0 (PaddleSeg, trained on ADE20K), MobileSAM Apache-2.0 (Acly's ONNX export).
  */
-enum class AiFeature(val title: String, val files: List<AiModelFile>) {
+enum class AiFeature(val title: String, val kind: String, val files: List<AiModelFile>) {
     SUBJECT(
         "Select Subject",
+        "subject",
         listOf(
             AiModelFile(
                 "u2netp.onnx",
@@ -33,6 +34,7 @@ enum class AiFeature(val title: String, val files: List<AiModelFile>) {
     ),
     SKY(
         "Select Sky",
+        "sky",
         listOf(
             AiModelFile(
                 "pp-mobileseg-base.onnx",
@@ -44,6 +46,7 @@ enum class AiFeature(val title: String, val files: List<AiModelFile>) {
     ),
     OBJECT(
         "Select Object",
+        "object",
         listOf(
             AiModelFile(
                 "mobile_sam_image_encoder.onnx",
@@ -62,6 +65,11 @@ enum class AiFeature(val title: String, val files: List<AiModelFile>) {
     ;
 
     val bytes: Long get() = files.sumOf { it.bytes }
+
+    companion object {
+        /** What finds a preset's selection [kind] (`PresetInfo.selects`). */
+        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && it != OBJECT }
+    }
 }
 
 object AiModels {

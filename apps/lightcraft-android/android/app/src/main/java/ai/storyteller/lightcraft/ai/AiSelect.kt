@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ai
 
+import ai.storyteller.lightcraft.core.MobileSession
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -56,6 +57,17 @@ class AiSelect(private val context: Context) {
             for (i in 0 until n) out[c * n + i] = (out[c * n + i] / div - m) / s
         }
         return out
+    }
+
+    /**
+     * What photo [photo] needs of [kinds] ([AiFeature.kind]: a preset's `selects`) for a preset's masks,
+     * worked out unless [session] has it already. The models must be on the phone.
+     */
+    fun fill(session: MobileSession, photo: ULong, kinds: List<String>) {
+        val missing = kinds.mapNotNull(AiFeature::of).filter { !session.hasSelection(photo, it.kind) }
+        if (missing.isEmpty()) return
+        val img = session.renderSegmentInput(photo, INPUT_EDGE).let { SegInput(it.width.toInt(), it.height.toInt(), it.rgba) }
+        for (f in missing) session.setSelection(photo, f.kind, if (f == AiFeature.SKY) sky(img) else subject(img))
     }
 
     /** Select Subject: U²-Netp's salient object, 320 × 320. */
@@ -199,6 +211,7 @@ class AiSelect(private val context: Context) {
     }
 
     private companion object {
+        const val INPUT_EDGE = 512u
         val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
         const val CLASSES = 150

@@ -386,6 +386,9 @@ pub struct PresetInfo {
     pub favorite: bool,
     /// Ships with LightCraft (can't be changed or deleted).
     pub builtin: bool,
+    /// What it selects by itself on each photo ("subject", "sky"): to be worked out for a photo
+    /// ([`MobileSession::set_selection`]) before it is applied there.
+    pub selects: Vec<String>,
 }
 
 /// A colour profile (`profiles.list`).
@@ -822,7 +825,14 @@ impl MobileSession {
         self.lock()
             .presets
             .iter()
-            .map(|p| PresetInfo { id: p.id.clone(), name: p.name.clone(), group: p.group.clone(), favorite: p.favorite, builtin: p.builtin })
+            .map(|p| PresetInfo {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                group: p.group.clone(),
+                favorite: p.favorite,
+                builtin: p.builtin,
+                selects: wanted(&p.settings),
+            })
             .collect()
     }
 
@@ -836,7 +846,26 @@ impl MobileSession {
     pub fn preset_settings(&self, preset: String) -> Result<String, MobileError> {
         let s = self.lock();
         let p = s.presets.iter().find(|p| p.id == preset).ok_or_else(|| MobileError::Command(format!("unknown preset `{preset}`")))?;
-        Ok(p.settings.to_string())
+        Ok(lightcraft_engine::ai_selections::portable(&p.settings).to_string())
+    }
+
+    /// [`PresetInfo::selects`] of a preset's settings ([`Self::preset_settings`]).
+    pub fn look_selections(&self, look_json: String) -> Vec<String> {
+        let v: Value = serde_json::from_str(&look_json).unwrap_or_default();
+        wanted(&v)
+    }
+
+    /// Whether photo `id`'s `kind` ("subject", "sky") has been worked out in this session.
+    pub fn has_selection(&self, id: u64, kind: String) -> bool {
+        self.lock().has_ai_selection(PhotoId(id), &kind)
+    }
+
+    /// What the phone's model found on photo `id` (from [`Self::render_segment_input`]), as a
+    /// `SegMask`'s JSON: presets that select `kind` use it on this photo from now on, in their
+    /// previews and exports too.
+    pub fn set_selection(&self, id: u64, kind: String, seg_json: String) -> Result<(), MobileError> {
+        let seg = serde_json::from_str(&seg_json).map_err(|e| MobileError::Command(format!("selection: {e}")))?;
+        if self.lock().set_ai_selection(PhotoId(id), &kind, seg) { Ok(()) } else { Err(MobileError::Command(format!("unknown selection `{kind}`"))) }
     }
 
     /// Photo `id` with preset `preset` applied on top of its edits, as the desktop's preset browser
@@ -851,7 +880,7 @@ impl MobileSession {
             let mut s = self.lock();
             let pr = s.presets.iter().find(|p| p.id == preset).cloned().ok_or_else(|| MobileError::Command(format!("unknown preset `{preset}`")))?;
             let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
-            let look = pr.apply(&d, percent(amount));
+            let look = s.preset_for(PhotoId(id), &pr).apply(&d, percent(amount));
             s.variant_job(PhotoId(id), &look, edge as usize).ok_or(MobileError::NoPhoto(id))?
         };
         self.run_variant(id, job)
@@ -1713,6 +1742,7 @@ impl MobileSession {
         }
         // (`Preset::apply` keeps the photo as it is when the settings can't be read: say so instead)
         lightcraft_engine::develop::DevelopSettings::default().merged(&settings).map_err(|e| MobileError::Command(format!("look: {e}")))?;
+        let settings = self.lock().with_ai_selections(PhotoId(id), &settings).into_owned();
         let look = lightcraft_engine::develop::Preset { id: String::new(), name: String::new(), group: String::new(), settings, favorite: false, builtin: false };
         self.export_as(id, &options_json, |d| Ok(look.apply(d, percent(amount))))
     }
@@ -1735,6 +1765,11 @@ impl MobileSession {
 }
 
 /// Export options from their JSON (`""` = full-size JPEG, quality 90).
+/// What the masks in a preset's settings select by themselves.
+fn wanted(settings: &Value) -> Vec<String> {
+    lightcraft_engine::ai_selections::wanted(settings).into_iter().map(str::to_string).collect()
+}
+
 /// A preset's strength in percent as the engine counts it (1 = as made).
 fn percent(amount: f64) -> f64 {
     if amount.is_finite() { amount.clamp(0.0, 200.0) / 100.0 } else { 1.0 }

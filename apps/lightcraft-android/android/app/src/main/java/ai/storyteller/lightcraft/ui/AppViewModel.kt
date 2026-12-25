@@ -1196,6 +1196,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** What the presets just imported had that LightCraft can't do (empty: nothing to tell). */
+    var importGaps by mutableStateOf<List<PresetGap>>(emptyList())
+
     /** Import Presets: preset files (and zips and folders of them) staged and read in, in their own groups. */
     fun importPresets(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -1215,8 +1218,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { e.command { presets() } }.onSuccess { presets = it }
                 val done = r.optJSONArray("imported")?.length() ?: 0
                 val failed = r.optJSONArray("failed")?.length() ?: 0
+                importGaps = PresetGaps.of(r)
                 say(
                     when {
+                        done == 0 && failed == 0 && r.optInt("skipped") > 0 -> "You already have these presets"
                         done == 0 -> "No presets imported: the files aren't presets"
                         failed > 0 -> "Imported ${plural(done, "preset")}; $failed couldn't be read"
                         else -> "Imported ${plural(done, "preset")}"
@@ -3039,7 +3044,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { AiModels.download(getApplication(), p.feature) { d, _ -> p.done = d } }
                 .onSuccess {
                     if (aiPrompt === p) aiPrompt = null
-                    runAi(p.feature, p.op)
+                    if (p.preset != null) applyPreset(p.preset) else runAi(p.feature, p.op)
                 }
                 .onFailure {
                     if (it is CancellationException) return@onFailure
@@ -4454,6 +4459,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyPreset(preset: PresetInfo) {
         val ed = editor ?: return
+        if (preset.selects.isEmpty()) return putPreset(ed, preset)
+        // its masks are for this photo's own subject or sky: found first, by the phone's models
+        val e = engine ?: return
+        if (aiBusy != null) return
+        preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) }?.let {
+            aiPrompt = AiPrompt(it, null, preset)
+            return
+        }
+        aiBusy = if ("subject" in preset.selects) "Finding the subject…" else "Finding the sky…"
+        viewModelScope.launch {
+            val r = runCatching { withContext(aiRuns) { aiSelect.fill(e.session, ed.photoId, preset.selects) } }
+            aiBusy = null
+            if (editor !== ed) return@launch
+            r.onFailure { say(aiProblem(it)) }.onSuccess { putPreset(ed, preset) }
+        }
+    }
+
+    private fun putPreset(ed: EditorState, preset: PresetInfo) {
         ed.lastPreset = preset
         ed.presetAmount = 100f
         edit(after = { say("Preset: ${preset.name}") }) { it.applyPreset(preset.id, 100.0) }

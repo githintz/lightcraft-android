@@ -969,3 +969,76 @@ fn real_nefs_are_developed_with_a_look() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Lightroom preset with a subject and a background mask, on a photo whose subject the phone found:
+/// each half of the photo gets its own mask's change, in a preview and in an export, and nothing is
+/// asked of a preset without one.
+#[test]
+fn a_presets_masks_use_the_photos_own_subject() {
+    let dir = temp_dir("selections");
+    let s = MobileSession::open_looks(dir.join("looks").to_string_lossy().into(), dir.join("none").to_string_lossy().into()).unwrap();
+    assert!(s.presets().iter().all(|p| p.selects.is_empty()), "none of LightCraft's own needs a model");
+    let correction = |sub: &str, cat: &str, ev: &str| {
+        format!(
+            r#"<rdf:li><rdf:Description crs:What="Correction" crs:CorrectionAmount="1" crs:LocalExposure2012="{ev}"><crs:CorrectionMasks><rdf:Seq>
+<rdf:li crs:What="Mask/Image" crs:MaskSubType="{sub}" crs:MaskSubCategoryID="{cat}"/></rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>"#
+        )
+    };
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""
+ xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Vibrance="+5"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Halves</rdf:li></rdf:Alt></crs:Name>
+<crs:MaskGroupBasedCorrections><rdf:Seq>{}{}</rdf:Seq></crs:MaskGroupBasedCorrections></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        correction("1", "0", "0.4"),
+        correction("0", "22", "-0.4")
+    );
+    let file = dir.join("halves.xmp");
+    std::fs::write(&file, xmp).unwrap();
+    s.execute("preset.import".into(), json!({"paths": [file]}).to_string()).unwrap();
+    let preset = s.presets().into_iter().find(|p| p.name == "Halves").unwrap();
+    assert_eq!(preset.selects, ["subject"]);
+    let look = s.preset_settings(preset.id.clone()).unwrap();
+    assert_eq!(s.look_selections(look.clone()), ["subject"]);
+    assert!(s.look_selections("{}".into()).is_empty() && s.look_selections("nonsense".into()).is_empty());
+
+    let lib = MobileSession::open(dir.join("library").to_string_lossy().into(), true).unwrap();
+    let made = lib.export(lib.photos()[0].id, r#"{"format":"jpeg","quality":90,"longEdge":600}"#.into()).unwrap();
+    drop(lib);
+    let photo = dir.join("photo.jpg");
+    std::fs::write(&photo, made.bytes).unwrap();
+    let id = s.import(vec![photo.to_string_lossy().into()], false, true).unwrap().imported[0];
+    // the subject is the left half
+    let logits: Vec<f32> = (0..64 * 64).map(|i| if i % 64 < 32 { 12.0 } else { -12.0 }).collect();
+    let seg = serde_json::to_string(&lightcraft_engine::develop::SegMask::from_logits(64, &logits)).unwrap();
+    assert!(!s.has_selection(id, "subject".into()));
+    assert!(s.set_selection(id, "dog".into(), seg.clone()).is_err() && s.set_selection(id, "subject".into(), "x".into()).is_err());
+    s.set_selection(id, "subject".into(), seg).unwrap();
+    assert!(s.has_selection(id, "subject".into()));
+    // how bright the left or the right of it is (a strip in the middle left out)
+    let half = |img: &RenderedImage, right: bool| {
+        let (mut sum, mut n) = (0u64, 0u64);
+        for (i, px) in img.rgba.chunks_exact(4).enumerate() {
+            let x = (i as u32 % img.width) as f32 / img.width as f32;
+            if if right { x > 0.55 } else { x < 0.45 } {
+                sum += px[..3].iter().map(|v| u64::from(*v)).sum::<u64>();
+                n += 3;
+            }
+        }
+        sum as f64 / n as f64
+    };
+    let was = s.try_preset(id, preset.id.clone(), 0.0, 300).unwrap();
+    let seen = s.try_preset(id, preset.id.clone(), 100.0, 300).unwrap();
+    assert!(half(&seen, false) > half(&was, false) * 1.15, "the subject is brighter: {} was {}", half(&seen, false), half(&was, false));
+    assert!(half(&seen, true) < half(&was, true) * 0.85, "all the rest is darker: {} was {}", half(&seen, true), half(&was, true));
+    let opts = r#"{"format":"png","longEdge":300}"#;
+    let out = s.export_look(id, opts.into(), look, 100.0).unwrap();
+    let plain = s.export(id, opts.into()).unwrap();
+    assert_ne!(out.bytes, plain.bytes);
+    // applied, it is in the photo's own edits, and one step back takes it out
+    s.open_photo(id).unwrap();
+    s.apply_preset(preset.id, 100.0).unwrap();
+    assert_eq!(s.masks(id).len(), 2);
+    s.undo().unwrap();
+    assert!(s.masks(id).is_empty());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -497,8 +497,13 @@ pub fn to_partial_report(props: &Props, values: Option<&crate::crs_masks::Values
     // Point Color slots that are all empty (-1)
     let value_is = |k: &str, f: &dyn Fn(&[String]) -> bool| props.get(&format!("crs:{k}")).is_some_and(|v| f(v));
     let empty_points = |v: &[String]| v.iter().all(|s| s.split(',').all(|n| n.trim().parse::<f64>().is_ok_and(|x| x == -1.0) || n.trim().is_empty()));
+    // set to nothing: Lightroom writes every slider it has, moved or not
+    let untouched = |v: &[String]| {
+        !v.is_empty() && v.iter().all(|s| s.trim().eq_ignore_ascii_case("false") || s.trim().parse::<f64>().is_ok_and(|x| x == 0.0))
+    };
     let quiet = |k: &str| {
         k.starts_with("Enable")
+            || value_is(k, &untouched)
             || k.starts_with("ToneCurveName")
             || k == "AutoTone"
             || k == "AutoGrayscaleMix"

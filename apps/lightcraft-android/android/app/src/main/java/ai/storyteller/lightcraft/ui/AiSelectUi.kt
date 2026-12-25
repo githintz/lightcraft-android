@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.core.PresetInfo
 import ai.storyteller.lightcraft.ai.AiFeature
 import ai.storyteller.lightcraft.core.RenderedImage
 import androidx.compose.foundation.background
@@ -38,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 /** Asking to download a model the first time an AI selection is used: -1 asking, else bytes done. */
-class AiPrompt(val feature: AiFeature, val op: String?) {
+class AiPrompt(val feature: AiFeature, val op: String?, val preset: PresetInfo? = null) {
     var done by mutableLongStateOf(-1L)
     var error by mutableStateOf<String?>(null)
 }
@@ -62,7 +63,9 @@ private fun mb(bytes: Long): String = String.format(Locale.ROOT, "%.1f MB", byte
 @Composable
 fun AiModelDialog(vm: AppViewModel) {
     val p = vm.aiPrompt ?: return
-    val what = when (p.feature) {
+    val what = if (p.preset != null) {
+        "“${p.preset.name}” changes only a part of each photo, and first has to find ${if (p.feature == AiFeature.SKY) "the sky" else "the subject"}."
+    } else when (p.feature) {
         AiFeature.SUBJECT -> "Select Subject finds the main subject of a photo."
         AiFeature.SKY -> "Select Sky finds the sky in a photo."
         AiFeature.OBJECT -> "Select Object finds the thing you tap."

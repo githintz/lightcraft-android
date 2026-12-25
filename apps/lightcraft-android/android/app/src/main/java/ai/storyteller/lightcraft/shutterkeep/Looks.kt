@@ -1,5 +1,9 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import ai.storyteller.lightcraft.ai.AiFeature
+import ai.storyteller.lightcraft.ai.AiModels
+import ai.storyteller.lightcraft.ai.AiSelect
+import java.io.IOException
 import ai.storyteller.lightcraft.core.MobileSession
 import ai.storyteller.lightcraft.engine.AppLog
 import ai.storyteller.lightcraft.engine.Engine
@@ -163,6 +167,11 @@ object Looks {
                 val id = r.imported.firstOrNull() ?: return@withTrial LookAnswer.Sorry("LightCraft can't read this photo.")
                 id.toLong().also { t.picture = hash; t.photo = it }
             }
+            // (with the photo's own subject or sky, when the phone has what finds it: a preview doesn't download anything)
+            val asked = q.ids.take(MAX_TRIES).toSet()
+            val kinds = t.session.presets().filter { it.id in asked }.flatMap { it.selects }.distinct()
+                .filter { k -> AiFeature.of(k)?.let { AiModels.ready(context, it) } == true }
+            if (kinds.isNotEmpty()) runCatching { find(context, t.session, photo.toULong(), kinds) }.onFailure { Log.w(TAG, "nothing found for a preset's masks", it) }
             LookAnswer.Tried(q.ids.take(MAX_TRIES).mapNotNull { id ->
                 val r = runCatching { t.session.tryPreset(photo.toULong(), id, q.amount.toDouble(), q.edge.toUInt()) }.getOrNull() ?: return@mapNotNull null
                 val b = Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888)
@@ -172,13 +181,36 @@ object Looks {
         }
     }
 
+    /** Finds what presets' masks are for (a photo's subject, its sky). */
+    private var select: AiSelect? = null
+
+    @Synchronized
+    private fun find(context: Context, session: MobileSession, photo: ULong, kinds: List<String>) =
+        (select ?: AiSelect(context.applicationContext).also { select = it }).fill(session, photo, kinds)
+
+    /** The models a look's masks need, downloaded the first time. */
+    private suspend fun models(context: Context, kinds: List<String>) {
+        for (f in kinds.mapNotNull(AiFeature::of)) if (!AiModels.ready(context, f)) {
+            try {
+                AiModels.download(context, f) { _, _ -> }
+            } catch (e: IOException) {
+                throw CloudException.Transient("the model that finds the ${f.kind} couldn't be downloaded", e)
+            }
+        }
+    }
+
     /** [original] with [recipe]'s look, in its size: a JPEG. [work] is a folder for nothing else. */
-    fun develop(context: Context, original: File, recipe: LookRecipe, work: File): ByteArray {
+    suspend fun develop(context: Context, original: File, recipe: LookRecipe, work: File): ByteArray {
         val dir = File(work, "library")
         val session = open(context, dir)
         try {
             val r = session.import(listOf(original.absolutePath), false, true)
             val id = r.imported.firstOrNull() ?: throw IllegalArgumentException("couldn't read it: ${r.failed.firstOrNull() ?: ""}")
+            val kinds = session.lookSelections(recipe.look.settings)
+            if (kinds.isNotEmpty()) {
+                models(context, kinds)
+                find(context, session, id, kinds)
+            }
             return session.exportLook(id, options(recipe), recipe.look.settings, recipe.look.amount.toDouble()).bytes
         } finally {
             session.destroy()
@@ -319,7 +351,7 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     } catch (e: Exception) {
         // a RAW it can't read: the JPEG the camera saved with it
         val other = job.other
-        if (e is CancellationException || other == null) throw e
+        if (e is CancellationException || e is CloudException.Transient || other == null) throw e
         log("the RAW couldn't be read (${e.message?.take(120)}): its JPEG is used")
         val jpeg = fetch(other, dir)
         try {

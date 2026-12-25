@@ -1249,6 +1249,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     // a hand-written preset may name one white balance number only, and then it means the same as
                     // a partial: bring the photo onto that scale first, with its own as-shot white, and put the
                     // result back on the scale the photo is edited on (issue #2910) — the merge `develop.merge` uses
+                    let preset = s.preset_for(id, &preset);
                     let info = s.source_info(id);
                     let prepared = prepare_photo_for_wb_partial(&d, &preset.settings, &info);
                     let on_kelvin_scale = prepared.is_some() && info.raw && !info.relative_wb;

@@ -501,19 +501,35 @@ pub fn group_from_dir(dir: &str) -> Option<String> {
     dir.split(['/', '\\']).rev().find(|p| !p.is_empty() && !generic(p) && !bundle(p)).map(str::to_string)
 }
 
-pub(crate) fn build(props: &Props, values: &crate::crs_masks::Values, name: String, group: Option<String>, from_photo: bool) -> Option<Imported> {
+/// Where a preset's settings were found.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Carrier {
+    /// A preset file.
+    Preset,
+    /// A DNG that carries its edits: how presets are handed on for mobile apps. Its framing is its own
+    /// photo's, but a white balance set on it is taken for the look's, as in a preset file.
+    Dng,
+    /// Any other photo that carries its edits: its framing and custom white balance are its own.
+    Photo,
+}
+
+pub(crate) fn build(props: &Props, values: &crate::crs_masks::Values, name: String, group: Option<String>, from: Carrier) -> Option<Imported> {
     let (mut settings, mut unmapped) = crate::crs::to_partial_report(props, Some(values), crate::crs::Target::Any, crate::crs_masks::DEFAULT_ASPECT);
-    if from_photo && let Some(o) = settings.as_object_mut() {
-        // a photo's own framing and absolute white balance don't belong in a look
+    if from != Carrier::Preset && let Some(o) = settings.as_object_mut() {
+        // a photo's own framing doesn't belong in a look, nor does its absolute white balance
         o.remove("crop");
         o.remove("geometry");
         let mode = o.get("wb").and_then(|w| w.get("mode")).and_then(Value::as_str);
-        if mode == Some("custom") {
+        let custom = from == Carrier::Photo && mode == Some("custom");
+        if custom {
             unmapped.push("Temperature, Tint (custom white balance of a photo: not kept in a look)".into());
         }
-        if mode.is_none_or(|m| m == "custom" || m == "asShot") {
+        if custom || mode.is_none_or(|m| m == "asShot") {
             o.remove("wb");
         }
+        // (left behind on purpose, so no loss: its framing, how bright its screen was, and the profile
+        // its camera starts from, which `Look` builds on)
+        unmapped.retain(|u| !["Crop", "Upright", "HDRMaxValue", "CameraProfile"].iter().any(|own| u.starts_with(own)));
     }
     // the profile it names, resolved against the user's imported profiles by `preset.import`
     if let Some(look) = crate::profile_refs::look_ref(props)
@@ -568,7 +584,7 @@ pub fn read_presets(name: &str, bytes: &[u8], group: Option<String>) -> Result<V
         "lrtemplate" => {
             let text = String::from_utf8_lossy(bytes);
             let (title, props, values) = lrtemplate_props(text.trim_start_matches('\u{feff}'))?;
-            build(&props, &values, title.unwrap_or(stem), group, false)
+            build(&props, &values, title.unwrap_or(stem), group, Carrier::Preset)
                 .map(|i| vec![i])
                 .ok_or_else(|| "no develop settings we can use in this template".into())
         }
@@ -577,13 +593,13 @@ pub fn read_presets(name: &str, bytes: &[u8], group: Option<String>) -> Result<V
             let d = lightcraft_meta::parse_xmp(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
             let props = &d.properties;
             let name = props.get("crs:Name").and_then(|v| v.first()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(stem);
-            build(props, &d.values, name, group, false).map(|i| vec![i]).ok_or_else(|| "no develop settings in this XMP file".into())
+            build(props, &d.values, name, group, Carrier::Preset).map(|i| vec![i]).ok_or_else(|| "no develop settings in this XMP file".into())
         }
         // a photo carrying its edits (mobile "DNG presets", edited JPEG / TIFF)
         "dng" | "jpg" | "jpeg" | "tif" | "tiff" => {
             let xmp = embedded_xmp(bytes).ok_or("this photo carries no edits (no XMP)")?;
             let d = lightcraft_meta::parse_xmp(&xmp).map_err(|e| e.to_string())?;
-            build(&d.properties, &d.values, stem, group, true).map(|i| vec![i]).ok_or_else(|| "this photo carries no edits we can use".into())
+            build(&d.properties, &d.values, stem, group, if ext == "dng" { Carrier::Dng } else { Carrier::Photo }).map(|i| vec![i]).ok_or_else(|| "this photo carries no edits we can use".into())
         }
         _ => crate::presets::parse_preset_file(name, bytes).map(|v| {
             v.into_iter()
@@ -754,6 +770,27 @@ text]], z = ZSTR "loc" }"#,
         assert!(read_presets("plain.jpg", b"\xff\xd8 no xmp", None).is_err());
     }
 
+    /// Everything Lightroom writes into a DNG it exports (laid out as its own, values made up).
+    const LIGHTROOM_DNG: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+ crs:Version="18.1" crs:CompatibleVersion="285212672" crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:Temperature="5000" crs:Tint="-12" crs:Exposure2012="0.00" crs:Contrast2012="-7" crs:Highlights2012="-59" crs:Shadows2012="+89" crs:Whites2012="+54" crs:Blacks2012="-41" crs:Texture="0" crs:Clarity2012="+7" crs:Dehaze="+7" crs:Vibrance="0" crs:Saturation="0" crs:ParametricShadows="0" crs:ParametricDarks="0" crs:ParametricLights="0" crs:ParametricHighlights="0" crs:ParametricShadowSplit="25" crs:ParametricMidtoneSplit="50" crs:ParametricHighlightSplit="75" crs:Sharpness="82" crs:SharpenRadius="+2.5" crs:SharpenDetail="75" crs:SharpenEdgeMasking="47" crs:LuminanceSmoothing="0" crs:ColorNoiseReduction="34" crs:ColorNoiseReductionDetail="50" crs:ColorNoiseReductionSmoothness="50" crs:HueAdjustmentRed="0" crs:HueAdjustmentOrange="0" crs:SaturationAdjustmentRed="0" crs:LuminanceAdjustmentRed="0" crs:SplitToningShadowHue="0" crs:SplitToningShadowSaturation="0" crs:SplitToningHighlightHue="0" crs:SplitToningHighlightSaturation="0" crs:SplitToningBalance="0" crs:ColorGradeMidtoneHue="0" crs:ColorGradeMidtoneSat="0" crs:ColorGradeShadowLum="0" crs:ColorGradeMidtoneLum="0" crs:ColorGradeHighlightLum="0" crs:ColorGradeBlending="50" crs:ColorGradeGlobalHue="0" crs:ColorGradeGlobalSat="0" crs:ColorGradeGlobalLum="0" crs:AutoLateralCA="0" crs:LensProfileEnable="1" crs:LensManualDistortionAmount="0" crs:VignetteAmount="0" crs:DefringePurpleAmount="0" crs:DefringePurpleHueLo="30" crs:DefringePurpleHueHi="70" crs:DefringeGreenAmount="0" crs:DefringeGreenHueLo="40" crs:DefringeGreenHueHi="60" crs:PerspectiveUpright="0" crs:PerspectiveVertical="0" crs:PerspectiveHorizontal="0" crs:PerspectiveRotate="0.0" crs:PerspectiveAspect="0" crs:PerspectiveScale="100" crs:PerspectiveX="0.00" crs:PerspectiveY="0.00" crs:GrainAmount="0" crs:PostCropVignetteAmount="0" crs:ShadowTint="0" crs:RedHue="0" crs:RedSaturation="0" crs:GreenHue="0" crs:GreenSaturation="0" crs:BlueHue="0" crs:BlueSaturation="0" crs:HDREditMode="0" crs:HDRMaxValue="+4.0" crs:SDRBrightness="0" crs:SDRContrast="0" crs:SDRClarity="0" crs:SDRHighlights="0" crs:SDRShadows="0" crs:SDRWhites="0" crs:SDRBlend="0" crs:CurveRefineSaturation="100" crs:ConvertToGrayscale="False" crs:OverrideLookVignette="False" crs:ToneCurveName2012="Custom" crs:CameraProfile="Adobe Standard" crs:CameraProfileDigest="AA" crs:HasSettings="True" crs:CropTop="0" crs:CropLeft="0" crs:CropBottom="1" crs:CropRight="1" crs:CropAngle="0" crs:CropConstrainToWarp="0" crs:HasCrop="False" crs:AlreadyApplied="False" crs:UprightVersion="151388160" crs:UprightCenterMode="0" crs:UprightCenterNormX="0.5" crs:UprightCenterNormY="0.5" crs:UprightFocalMode="0" crs:UprightFocalLength35mm="35" crs:UprightPreview="False" crs:UprightTransformCount="6" crs:LensProfileSetup="LensDefaults" crs:LensProfileDistortionScale="100" crs:LensProfileVignettingScale="100" crs:RawFileName="x" crs:DepthBlur="0" crs:Glow="0" crs:LensBlurActive="false" crs:EnhanceDenoiseAlreadyApplied="False" crs:EnhanceDetailsAlreadyApplied="False" crs:PointColors="-1">
+<crs:Look><rdf:Description crs:Name="Adobe Color" crs:Amount="1" crs:UUID="B952C231111CD8E0ECCF14B86BAA7077" crs:SupportsAmount="false" crs:SupportsMonochrome="false"><crs:Group><rdf:Alt><rdf:li xml:lang="x-default">Profiles</rdf:li></rdf:Alt></crs:Group><crs:Parameters><rdf:Description crs:Version="18.1" crs:ProcessVersion="15.4" crs:ConvertToGrayscale="False" crs:CameraProfile="Adobe Standard" crs:LookTable="E1095149FDB39D7A057BAB208837E2E1"/></crs:Parameters></rdf:Description></crs:Look>
+<crs:MaskGroupBasedCorrections><rdf:Seq><rdf:li><rdf:Description crs:What="Correction" crs:CorrectionAmount="1" crs:CorrectionActive="true" crs:CorrectionName="Mask 1" crs:CorrectionSyncID="A" crs:LocalExposure="0" crs:LocalHue="0" crs:LocalSaturation="0.1" crs:LocalContrast="0" crs:LocalClarity="0" crs:LocalSharpness="0" crs:LocalBrightness="0" crs:LocalToningHue="0" crs:LocalToningSaturation="0" crs:LocalExposure2012="0" crs:LocalContrast2012="0" crs:LocalHighlights2012="0" crs:LocalShadows2012="0" crs:LocalWhites2012="0" crs:LocalBlacks2012="0" crs:LocalClarity2012="0" crs:LocalDehaze="0" crs:LocalLuminanceNoise="0" crs:LocalMoire="0" crs:LocalDefringe="0" crs:LocalTemperature="0" crs:LocalTint="0" crs:LocalTexture="0" crs:LocalGrain="0" crs:LocalCurveRefineSaturation="100"><crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Image" crs:MaskActive="true" crs:MaskName="Background 1" crs:MaskBlendMode="0" crs:MaskInverted="false" crs:MaskSyncID="B" crs:MaskValue="1" crs:MaskVersion="1" crs:MaskSubType="0" crs:MaskSubCategoryID="22" crs:ReferencePoint="0.5 0.5" crs:InputDigest="X" crs:MaskDigest="Y" crs:ErrorReason="0"/></rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li></rdf:Seq></crs:MaskGroupBasedCorrections>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    #[test]
+    fn a_lightroom_dng_keeps_its_masks_and_reports_only_what_is_lost() {
+        let read = |x: String| read_presets("/x/Portrait.dng", x.as_bytes(), None).unwrap().remove(0);
+        let it = read(LIGHTROOM_DNG.into());
+        assert_eq!(it.preset.name, "Portrait");
+        assert_eq!(it.preset.settings["wb"], json!({"mode": "custom", "temp": 5000.0, "tint": -12.0, "scale": "kelvin"}));
+        assert_eq!(it.preset.settings["masks"][0]["components"][0]["shape"], json!({"kind": "background"}));
+        assert_eq!(it.preset.settings["masks"][0]["adjust"]["saturation"], json!(10.0));
+        // (`Look` is resolved to one of our profiles, or named, by `preset.import`)
+        assert_eq!(it.unmapped, ["Look"]);
+        let lost = read(LIGHTROOM_DNG.replace("crs:Glow=\"0\"", "crs:Glow=\"20\"").replace("crs:MaskSubCategoryID=\"22\"", "crs:MaskSubCategoryID=\"2\""));
+        assert_eq!(lost.unmapped, ["Glow", "Look", "Mask: AI mask (people)"]);
+    }
+
     #[test]
     fn photo_custom_white_balance_left_out_is_reported() {
         // issue #2938: a photo's custom Kelvin that the look leaves out is reported
@@ -764,6 +801,12 @@ text]], z = ZSTR "loc" }"#,
         };
         let custom = photo(r#"crs:WhiteBalance="Custom" crs:Temperature="8000" crs:Tint="+16""#);
         assert!(custom.unmapped.iter().any(|u| u.starts_with("Temperature, Tint (")), "{:?}", custom.unmapped);
+        // a DNG is how presets are handed on for phones: the white balance it sets is the look's
+        let mut dng = b"II*\0".to_vec();
+        dng.extend_from_slice(XMP.replace(r#"crs:WhiteBalance="As Shot" crs:Temperature="5600""#, r#"crs:WhiteBalance="Custom" crs:Temperature="4850" crs:Tint="+8""#).as_bytes());
+        let look = read_presets("/x/Portrait.dng", &dng, None).unwrap().remove(0);
+        assert_eq!(look.preset.settings["wb"], json!({"mode": "custom", "temp": 4850.0, "tint": 8.0, "scale": "kelvin"}));
+        assert!(look.preset.settings.get("crop").is_none() && look.unmapped.is_empty(), "{:?}", look.unmapped);
         // a named white balance stays, unreported; As Shot is no loss
         let daylight = photo(r#"crs:WhiteBalance="Daylight""#);
         assert_eq!(daylight.preset.settings["wb"]["mode"], json!("daylight"));

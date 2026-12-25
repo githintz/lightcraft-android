@@ -327,3 +327,44 @@ fn spots_render() {
         |d: &DevelopSettings| lightcraft_pipeline::render(&img, &Default::default(), d, &lightcraft_pipeline::RenderRequest::fit(96, 64)).image.data;
     assert_ne!(render(&DevelopSettings { light: s.light, ..Default::default() }), render(&s), "the spots change the picture");
 }
+
+/// What Lightroom's Select Background, its landscape sky and its groups of components look like.
+#[test]
+fn background_sky_and_groups_of_masks() {
+    let correction = |masks: &str| {
+        let xmp = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"><crs:MaskGroupBasedCorrections><rdf:Seq>
+ <rdf:li><rdf:Description crs:What="Correction" crs:LocalSaturation="-0.2"><crs:CorrectionMasks><rdf:Seq>{masks}</rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>
+</rdf:Seq></crs:MaskGroupBasedCorrections></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        );
+        let d = lightcraft_meta::parse_xmp(&xmp).unwrap();
+        let (partial, unmapped) = crate::crs::to_partial_report(&d.properties, Some(&d.values), crate::crs::Target::Any, 1.5);
+        (DevelopSettings::default().merged(&partial).expect("valid settings").masks, unmapped)
+    };
+    let image = |sub: &str, cat: &str, more: &str| format!(r#"<rdf:li crs:What="Mask/Image" crs:MaskSubType="{sub}" crs:MaskSubCategoryID="{cat}" {more}/>"#);
+    let shape = |masks: &str| {
+        let (m, un) = correction(masks);
+        assert!(un.is_empty(), "{un:?}");
+        (m[0].components[0].shape.clone(), m[0].components[0].invert, m[0].invert)
+    };
+    assert_eq!(shape(&image("0", "22", "")), (MaskShape::Background, false, false));
+    assert_eq!(shape(&image("0", "50006", "")).0, MaskShape::Sky);
+    assert_eq!(shape(&image("1", "0", r#"crs:MaskInverted="true""#)), (MaskShape::Subject, true, false));
+    for (sub, cat, what) in [("0", "50003", "landscape"), ("3", "2", "people"), ("0", "0", "object"), ("9", "1", "9")] {
+        let (m, un) = correction(&image(sub, cat, ""));
+        assert!(m.is_empty());
+        assert_eq!(un, [format!("Mask: AI mask ({what})")]);
+    }
+
+    let group = |attrs: &str, inner: &str| format!(r#"<rdf:li><rdf:Description crs:What="Mask/Aggregate" {attrs}><crs:Masks><rdf:Seq>{inner}</rdf:Seq></crs:Masks></rdf:Description></rdf:li>"#);
+    let two = image("1", "0", "") + &image("2", "0", r#"crs:MaskBlendMode="1""#);
+    let (m, un) = correction(&group(r#"crs:MaskInverted="true""#, &two));
+    assert!(un.is_empty() && m[0].invert, "a group that is the whole mask: {m:?} {un:?}");
+    assert_eq!(m[0].components.iter().map(|c| c.op).collect::<Vec<_>>(), [MaskOp::Add, MaskOp::Subtract]);
+    let (m, un) = correction(&(image("2", "0", "") + &group(r#"crs:MaskBlendMode="1" crs:MaskInverted="true""#, &image("1", "0", ""))));
+    assert!(un.is_empty());
+    assert_eq!((m[0].components[1].op, m[0].components[1].invert, m[0].invert), (MaskOp::Subtract, true, false));
+    let (m, un) = correction(&(image("2", "0", "") + &group("", &two)));
+    assert_eq!((m[0].components.len(), un), (1, vec!["Mask: group of masks".to_string()]));
+}

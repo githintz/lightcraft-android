@@ -441,7 +441,7 @@ pub fn read_lmp(path: &str, bytes: &[u8], group: Option<String>) -> Result<Impor
         props.insert("crs:UUID".into(), vec![u.trim().to_string()]);
     }
     let name = root.get("Name").and_then(Plist::str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| look_name(path));
-    match build(&props, &Default::default(), name, group, false) {
+    match build(&props, &Default::default(), name, group, crate::preset_import::Carrier::Preset) {
         Some(mut i) => {
             i.preset.id = i.preset.id.replacen("user.xmp.", "user.lmp.", 1);
             i.unmapped.extend(acc.unmapped);

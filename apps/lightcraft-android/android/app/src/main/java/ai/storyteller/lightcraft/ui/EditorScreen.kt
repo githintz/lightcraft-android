@@ -247,6 +247,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
             },
         ) { ed.presetOptions = false }
     }
+    PresetGapsDialog(vm)
     OverlayHost(ed.managePresets.takeIf { it }) { ManagePresetsPage(vm) { ed.managePresets = false } }
     OverlayHost(ed.spotMenu.takeIf { it && ed.selectedSpot != null }) { SpotMenuSheet(vm, ed) { ed.spotMenu = false } }
     OverlayHost(ed.maskOptions.takeIf { it }) {

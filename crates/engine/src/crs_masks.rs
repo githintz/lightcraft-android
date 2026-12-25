@@ -161,15 +161,31 @@ fn radial_feather(m: &XmpValue, container: &str) -> f64 {
     (if versionless_group { f / 2.0 } else { f }).clamp(0.0, 100.0)
 }
 
+/// How a component joins those before it.
+fn blend(m: &XmpValue) -> &'static str {
+    match num(m, "crs:MaskBlendMode").unwrap_or(0.0) as i64 {
+        1 => "subtract",
+        2 => "intersect",
+        _ => "add",
+    }
+}
+
+/// `crs:MaskSubCategoryID` of Select Background, and of the sky among the landscape masks (50001 to 50008).
+const BACKGROUND: i64 = 22;
+const LANDSCAPE_SKY: i64 = 50006;
+
+/// The components a correction's `Mask/Aggregate` holds (Lightroom puts some in a group), and
+/// whether the group selects everything else.
+fn group(m: &XmpValue) -> Option<(&[XmpValue], bool)> {
+    (text(m, "crs:What") == Some("Mask/Aggregate"))
+        .then(|| (m.field("crs:Masks").map(XmpValue::items).unwrap_or_default(), flag(m, "crs:MaskInverted").unwrap_or(false)))
+}
+
 /// One mask component of a correction in `container` → our component JSON; `Err(kind)` names an
 /// unsupported one.
 fn component(m: &XmpValue, container: &str, aspect: f64) -> Result<Value, String> {
     let what = text(m, "crs:What").unwrap_or("");
-    let op = match num(m, "crs:MaskBlendMode").unwrap_or(0.0) as i64 {
-        1 => "subtract",
-        2 => "intersect",
-        _ => "add",
-    };
+    let op = blend(m);
     let invert = flag(m, "crs:MaskInverted").unwrap_or(false);
     // positions are fractions of the image's width / height; our radii are in long-edge units
     let (sx, sy) = if aspect >= 1.0 { (1.0, 1.0 / aspect) } else { (aspect, 1.0) };
@@ -217,10 +233,15 @@ fn component(m: &XmpValue, container: &str, aspect: f64) -> Result<Value, String
                 "erase": erase,
             }]})
         }
-        "Mask/Image" => match text(m, "crs:MaskSubType") {
-            Some("1") => json!({"kind": "subject"}),
-            Some("2") => json!({"kind": "sky"}),
-            other => return Err(format!("AI mask ({})", other.unwrap_or("?"))),
+        // Lightroom names what it looks for by a type and, within it, a category
+        "Mask/Image" => match (text(m, "crs:MaskSubType"), num(m, "crs:MaskSubCategoryID").unwrap_or(0.0) as i64) {
+            (Some("1"), _) => json!({"kind": "subject"}),
+            (Some("2"), _) | (Some("0"), LANDSCAPE_SKY) => json!({"kind": "sky"}),
+            (Some("0"), BACKGROUND) => json!({"kind": "background"}),
+            (Some("0"), 50001..=50008) => return Err("AI mask (landscape)".into()),
+            (Some("0"), 0) => return Err("AI mask (object)".into()),
+            (Some("0" | "3"), _) => return Err("AI mask (people)".into()),
+            (other, _) => return Err(format!("AI mask ({})", other.unwrap_or("?"))),
         },
         "Mask/RangeMask" => {
             let r = m.field("crs:CorrectionRangeMask").unwrap_or(m);
@@ -260,9 +281,24 @@ pub fn masks(values: &Values, aspect: f64) -> (Vec<Value>, Vec<String>) {
                 continue;
             }
             let comps = c.field("crs:CorrectionMasks").map(XmpValue::items).unwrap_or_default();
+            // a group that is all there is: its components, and the whole mask inverted with it
+            let (comps, invert) = match comps {
+                [only] => group(only).unwrap_or((comps, false)),
+                _ => (comps, false),
+            };
             let mut parts = Vec::new();
             for m in comps {
-                match component(m, container, aspect) {
+                let part = match group(m) {
+                    None => component(m, container, aspect),
+                    // a group of one beside others: that one, joined as the group is
+                    Some(([one], inverted)) if group(one).is_none() => component(one, container, aspect).map(|mut v| {
+                        v["op"] = json!(blend(m));
+                        v["invert"] = json!((v["invert"] == true) != inverted);
+                        v
+                    }),
+                    Some(_) => Err("group of masks".into()),
+                };
+                match part {
                     Ok(v) => parts.push(v),
                     Err(kind) => skipped.push(kind),
                 }
@@ -286,7 +322,7 @@ pub fn masks(values: &Values, aspect: f64) -> (Vec<Value>, Vec<String>) {
             }
             let n = out.len() + 1;
             let name = text(c, "crs:CorrectionName").map(str::to_string).unwrap_or_else(|| format!("Mask {n}"));
-            out.push(json!({"id": n, "name": name, "visible": true, "invert": false, "components": merged, "adjust": adjust(c)}));
+            out.push(json!({"id": n, "name": name, "visible": true, "invert": invert, "components": merged, "adjust": adjust(c)}));
         }
     }
     skipped.sort();

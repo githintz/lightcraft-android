@@ -98,6 +98,8 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 | `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
 | `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
+| `ai/AiSelect.kt` `fill`, engine `ai_selections.rs` | presets whose masks select the subject, background or sky: worked out on each photo by the phone's models (`PresetInfo.selects`, `set_selection`) before the preset is applied, previewed or exported with; the engine keeps the last 24 |
+| `ui/PresetGaps.kt` | after Import Presets: what a preset had that LightCraft can't do, in plain words |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
@@ -172,6 +174,19 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-25 — Lightroom presets with masks (Claude, CI dev-67)
+- What and why: the owner's portrait presets, exported from Lightroom as DNGs. Four things were wrong: a preset's subject mask was a guess around the middle of the
+  photo, a background mask was left out, a DNG's own white balance was dropped, and nobody was told. Now: (1) `ai_selections.rs` keeps what the phone's
+  models found on a photo, and `preset.apply`, previews, `try_preset` and `export_look` put it into the preset's masks (background = the subject, inverted). `applyPreset`
+  works it out first and asks to download the model when it is missing; `Looks.develop` downloads it by itself (no connection: tried again later). (2) `crs_masks.rs` reads
+  background and sky by Lightroom's category, and masks in a group. (3) A DNG's custom white balance is kept; other photos' still isn't. (4) `PresetGapsDialog`
+  lists what was left out; settings at zero and a photo's framing aren't reported.
+- Files: `crates/engine/src/ai_selections.rs` (new), `crs_masks.rs`, `crs.rs`, `preset_import.rs`, `preset_luminar.rs`, `presets.rs`, `cmd/develop.rs`, `lib.rs`;
+  `apps/lightcraft-android/src/lib.rs`; app `ai/AiSelect.kt`, `AiModels.kt`, `ui/AppViewModel.kt`, `AiSelectUi.kt`, `PresetGaps.kt` (new), `EditorScreen.kt`, `shutterkeep/Looks.kt`.
+- Tests run / results: engine 1667 and phone library 34 pass (new ones: selections, grouped and background masks, a DNG laid out as Lightroom writes it, a preset on a
+  photo with a known subject); `lctest.sh` passes. A made-up 50 MB DNG imports. No real Lightroom DNG was at hand.
+- Not yet checked (needs a phone): Shutterkeep's ROADMAP 0zzq. In the preset list, small pictures use the guess until the photo's subject has been found once.
+
 ### 2026-12-25 — Presets for Shutterkeep's rolling client albums (Claude, CI dev-66)
 - What and why: Shutterkeep dev-133 can have each new photo of an album developed with a preset before it goes to a client. It asks through the new
   `LookProvider`: preset names, settings, how a small picture looks with them, a list of photos to develop, and each finished JPEG. Only an app with the library's
