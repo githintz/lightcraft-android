@@ -73,6 +73,11 @@ expect() { # $1 on screen within $2 seconds, else fail with what is there
 }
 
 adb install -r "$APK" || { echo "FAIL: install"; exit 1; }
+# On a slow emulator its own apps (the home screen, Messages) freeze, and the system's box about it
+# comes back over LightCraft as often as it is answered. No such boxes: a frozen app is closed
+# instead. LightCraft freezing still fails the test (the log is searched for it at the end).
+adb shell settings put global hide_error_dialogs 1
+adb logcat -G 16M
 adb logcat -c
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 
@@ -132,6 +137,6 @@ if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
   FAIL=1
 fi
 grep -E "ANR in|Input dispatching timed out" "$OUT/logcat.txt" | head -5
-[ -f "$OUT/lightcraft-anr" ] && { echo "FAIL: LightCraft wasn't responding"; FAIL=1; }
+{ [ -f "$OUT/lightcraft-anr" ] || grep -q "ANR in $PKG" "$OUT/logcat.txt"; } && { echo "FAIL: LightCraft wasn't responding"; FAIL=1; }
 [ "$FAIL" = 0 ] && echo "SMOKE TEST PASSED"
 exit $FAIL

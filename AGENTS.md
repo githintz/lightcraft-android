@@ -178,7 +178,10 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - What and why: copied from storage-distributor (9f224ca, Shutterkeep dev-134). Files read in place on an account can leave the library and stay on the drive
   (`meta.leftout`, a new optional record; no level change), folder lists are checked more carefully, and stored copies no longer needed go only once the new index is on
   every account. No change in the app itself. Install it with Shutterkeep dev-134.
-- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (copy).
+- The emulator test of dev-68 failed twice: the emulator's home screen app froze and the system's "isn't responding" box kept covering LightCraft (57 times in the second
+  run, in which all 8 instrumented tests passed). `smoke.sh` now turns those boxes off (`hide_error_dialogs`: a frozen app is closed) and looks for LightCraft's own
+  freezes in the log, which still fail it.
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (copy), `.github/scripts/smoke.sh`.
 - Tests run / results: app unit tests pass and the instrumented tests compile.
 - Not yet checked: nothing to see here.
 
