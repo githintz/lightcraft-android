@@ -499,6 +499,26 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         internal fun stateOf(sync: com.githin.nikontransfer.cloud.DriveSync): com.githin.nikontransfer.cloud.MergeState =
             if (sync.mergeRecords().isEmpty()) com.githin.nikontransfer.cloud.MergeState.EMPTY else book(sync).state()
 
+        /**
+         * The user's answer to a set found: [merge] it, or leave its photos as they are (it isn't
+         * offered again). Saved for every device, as an answer given in Shutterkeep is; a merge
+         * starts here when this phone may make it now.
+         */
+        suspend fun answer(context: Context, key: String, merge: Boolean) = withContext(Dispatchers.IO) {
+            CloudLibrary.withLibrary(context) { sync ->
+                if (!sync.writable) throw IllegalStateException("a newer Shutterkeep changed this library. Update LightCraft first")
+                val b = book(sync)
+                val s = b.state().sets[key] ?: throw IllegalStateException("that set isn't there any more")
+                val at = maxOf(now(), s.decisionAt + 1)
+                val decision = if (merge) MergeDecision.MERGE else MergeDecision.SKIP
+                // (this device's own work on it, its preview, stays with it)
+                val own = b.own(key)?.set
+                b.writeSet(key, own?.copy(decision = decision, decisionAt = at, leaveOut = s.leaveOut, shape = s.shape, again = false, auto = null) ?: MergeSet(s.kind, s.album, s.photos, s.bracket, s.foundAt, decision, at, s.leaveOut, s.shape, work = MergeWork.FOUND, workAt = s.foundAt))
+                sync.save()
+            }
+            if (merge) schedule(context)
+        }
+
         private fun now() = System.currentTimeMillis()
 
         internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/(originals|small)/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"

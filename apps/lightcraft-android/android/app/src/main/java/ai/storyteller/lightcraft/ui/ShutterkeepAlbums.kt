@@ -3,14 +3,9 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,14 +16,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,26 +36,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.NumberFormat
 import java.util.Locale
 
-/** What of the Shutterkeep section is open in the albums menu. */
-class SkMenuState {
-    var open by mutableStateOf(true)
-    var tripsOpen by mutableStateOf(true)
-    var allTrips by mutableStateOf(false)
-    var yearsOpen by mutableStateOf(false)
-    var openYears by mutableStateOf(setOf<Int?>())
-}
-
 private const val TRIPS_SHOWN = 4
 private val skTile = Color(0xFF303030)
-private val skCount = Color(0xFF8A8A8A)
-private val skBadge = Color(0xFF1E3A5F)
-
 private fun count(n: Int) = NumberFormat.getIntegerInstance(Locale.getDefault()).format(n)
 
 private fun days(n: Int) = if (n == 1) "1 day" else "$n days"
@@ -73,116 +51,9 @@ private fun days(n: Int) = if (n == 1) "1 day" else "$n days"
 fun tripLine(vm: AppViewModel, t: SkTrip): String =
     listOf(SkAlbums.span(t.first, t.last), if (t.days.isEmpty()) "no days yet" else days(t.days.size), count(vm.tiles(t.days))).filter { it.isNotEmpty() }.joinToString(" · ")
 
-/**
- * The albums menu's Shutterkeep section: its trips and every day album by year. Tapping a trip or
- * day shows its photos; a long press opens a trip's options or a day's card.
- */
-fun LazyListScope.shutterkeepSection(vm: AppViewModel, state: SkMenuState, start: Dp, onPicked: () -> Unit) {
-    item(key = "sk") {
-        val a = vm.skAlbums
-        Row(Modifier.fillMaxWidth().padding(top = 18.dp).height(48.dp).padding(start = start), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(MdIcon.CloudUpload, null, tint = Lc.selected, size = 22.dp)
-            Spacer(Modifier.width(10.dp))
-            Text("Shutterkeep", color = Lc.text, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-            Text(if (a == null) "Reading…" else updated(a.made), color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
-            BarButton(if (state.open) MdIcon.ExpandMore else MdIcon.ChevronLeft, if (state.open) "Collapse" else "Expand", size = 48.dp, iconSize = 26.dp, tint = Lc.text) {
-                state.open = !state.open
-            }
-        }
-    }
-    val a = vm.skAlbums ?: return
-    if (!state.open) return
-    // trips
-    item(key = "sk:trips") {
-        SkRow(
-            title = "Trips",
-            subtitle = if (a.trips.size == 1) "1 trip" else "${a.trips.size} trips",
-            picture = { SkTile { GlyphIcon(MdIcon.Folder, null, tint = Lc.icon, size = 24.dp) } },
-            trailing = { GlyphIcon(if (state.tripsOpen) MdIcon.ExpandMore else MdIcon.ChevronRight, null, tint = Lc.text, size = 24.dp) },
-        ) { state.tripsOpen = !state.tripsOpen }
-    }
-    if (state.tripsOpen) {
-        val shown = if (state.allTrips) a.trips else a.trips.take(TRIPS_SHOWN)
-        items(shown, key = { "sk:trip:${it.id}" }) { t ->
-            Box(Modifier.padding(start = 16.dp)) {
-                SkRow(
-                    title = t.name,
-                    subtitle = tripLine(vm, t),
-                    selected = vm.view.trip == t.id,
-                    picture = { SkCover(vm, t.cover) },
-                    badge = if (t.growing) "Adding days" else null,
-                    onLongClick = { vm.tripMenu = t },
-                ) {
-                    vm.showTrip(t)
-                    onPicked()
-                }
-            }
-        }
-        item(key = "sk:trips:more") {
-            Column(Modifier.padding(start = 16.dp)) {
-                if (a.trips.size > TRIPS_SHOWN) {
-                    SkLink(if (state.allTrips) "Show fewer" else "Show all ${a.trips.size} trips") { state.allTrips = !state.allTrips }
-                }
-                SkLink("New trip") { vm.tripDays = TripDaysEdit(null) }
-            }
-        }
-    }
-    // years
-    item(key = "sk:years") {
-        val span = a.years.mapNotNull { it.year }.let { ys -> if (ys.isEmpty()) "" else "${ys.min()} to ${ys.max()} · " }
-        SkRow(
-            title = "Years",
-            subtitle = span + "every day album",
-            picture = { SkTile { GlyphIcon(LcIcon.Calendar, null, tint = Lc.icon, size = 24.dp) } },
-            trailing = { GlyphIcon(if (state.yearsOpen) MdIcon.ExpandMore else MdIcon.ChevronRight, null, tint = Lc.text, size = 24.dp) },
-        ) { state.yearsOpen = !state.yearsOpen }
-    }
-    if (state.yearsOpen) {
-        for (y in a.years) {
-            item(key = "sk:year:${y.year}") {
-                val open = y.year in state.openYears
-                Box(Modifier.padding(start = 16.dp)) {
-                    SkRow(
-                        title = y.year?.toString() ?: "No date",
-                        subtitle = "${if (y.days.size == 1) "1 album" else "${count(y.days.size)} albums"} · ${count(vm.tiles(y.days))}",
-                        picture = { SkCover(vm, y.days.firstOrNull()?.photos?.firstOrNull()) },
-                        trailing = { GlyphIcon(if (open) MdIcon.ExpandMore else MdIcon.ChevronRight, null, tint = Lc.text, size = 24.dp) },
-                    ) { state.openYears = if (open) state.openYears - y.year else state.openYears + y.year }
-                }
-            }
-            if (y.year in state.openYears) {
-                items(y.days, key = { "sk:day:${it.album}" }) { d ->
-                    Box(Modifier.padding(start = 32.dp)) {
-                        SkRow(
-                            title = d.label,
-                            subtitle = count(vm.tiles(d)) + a.tripsOf(d.album).firstOrNull()?.let { " · ${it.name}" }.orEmpty(),
-                            selected = vm.view.day == d.album && vm.view.trip == null,
-                            picture = { SkCover(vm, d.photos.firstOrNull()) },
-                            onLongClick = { vm.dayMenu = d to null },
-                        ) {
-                            vm.showDay(d)
-                            onPicked()
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun updated(ms: Long): String {
-    val min = (System.currentTimeMillis() - ms) / 60_000
-    return when {
-        min < 1 -> "Updated just now"
-        min < 60 -> "Updated $min min ago"
-        min < 24 * 60 -> "Updated ${min / 60} h ago"
-        else -> "Updated ${min / (24 * 60)} d ago"
-    }
-}
-
 @Composable
 private fun SkTile(content: @Composable () -> Unit) {
-    Box(Modifier.size(51.1.dp).clip(RoundedCornerShape(2.dp)).background(skTile), contentAlignment = Alignment.Center) { content() }
+    Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(skTile), contentAlignment = Alignment.Center) { content() }
 }
 
 @Composable
@@ -207,84 +78,7 @@ private fun SkLink(text: String, onClick: () -> Unit) {
     )
 }
 
-/** A row of the section, like the menu's album rows, with a line under the name and maybe a badge. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SkRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean = false,
-    picture: @Composable () -> Unit,
-    badge: String? = null,
-    trailing: (@Composable () -> Unit)? = null,
-    onLongClick: (() -> Unit)? = null,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(67.6.dp)
-            .padding(horizontal = 12.5.dp, vertical = 0.5.dp)
-            .clip(RoundedCornerShape(3.9.dp))
-            .background(if (selected) Lc.divider else Color.Transparent)
-            .combinedClickable(role = Role.Button, onLongClickLabel = onLongClick?.let { "Options" }, onLongClick = onLongClick, onClick = onClick)
-            .padding(start = 7.9.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        picture()
-        Spacer(Modifier.width(20.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Lc.text, fontFamily = Inter, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = skCount, fontFamily = Inter, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        badge?.let {
-            Text(it, color = Color.White, fontFamily = Inter, fontSize = 11.sp, modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(skBadge).padding(horizontal = 8.dp, vertical = 3.dp))
-        }
-        trailing?.invoke()
-    }
-}
-
 // ------------------------------------------------------------------ the trip on screen: its days
-
-/** Over a trip's photos: All days, then a chip per day; a long press on a day opens its card. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun TripDayChips(vm: AppViewModel) {
-    val trip = vm.shownTrip ?: return
-    Column {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SkChip("All days", vm.view.day == null, onClick = { vm.showTrip(trip) })
-            trip.days.forEach { d ->
-                SkChip(d.label.substringBefore(" · "), vm.view.day == d.album, onLongClick = { vm.dayMenu = d to trip }, onClick = { vm.showTrip(trip, d.album) })
-            }
-            BarButton(MdIcon.MoreVert, "Trip options", size = 34.dp, tint = Lc.text) { vm.tripMenu = trip }
-        }
-        Text(
-            listOfNotNull(tripLine(vm, trip), if (trip.growing) "adding new days" else null).joinToString(" · "),
-            color = Lc.textDim,
-            fontFamily = Inter,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(start = 14.dp, bottom = 4.dp),
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun SkChip(text: String, on: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
-    Text(
-        text,
-        color = if (on) Color.Black else Lc.text,
-        fontFamily = Inter,
-        fontSize = 14.sp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(17.dp))
-            .background(if (on) Color(0xFFE6E6E6) else Color.Transparent)
-            .border(1.dp, if (on) Color.Transparent else Color(0xFF5A5A5A), RoundedCornerShape(17.dp))
-            .combinedClickable(role = Role.Button, onLongClick = onLongClick, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-    )
-}
 
 // ------------------------------------------------------------------ trip options, a day's card, picking days
 
@@ -437,10 +231,4 @@ private fun SkCoverSmall(vm: AppViewModel, photo: Long?) {
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(2.dp)).background(skTile)) {
         image?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
     }
-}
-
-/** Start following the trips when the albums menu shows. */
-@Composable
-fun WatchTrips(vm: AppViewModel) {
-    LaunchedEffect(Unit) { vm.watchTrips() }
 }

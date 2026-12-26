@@ -2,8 +2,6 @@ package ai.storyteller.lightcraft.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -20,16 +18,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -52,7 +41,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
@@ -200,46 +188,4 @@ class SheetDrag(private val onDismiss: () -> Unit) {
 fun rememberSheetDrag(onDismiss: () -> Unit): SheetDrag {
     val dismiss by rememberUpdatedState(onDismiss)
     return remember { SheetDrag { dismiss() } }
-}
-
-/**
- * Where a sheet shows as a card instead (sideways, as the reference's filter, sort and more): its
- * right edge and top in the window, and its width.
- */
-class PopupPlacement(val right: Dp, val top: Dp, val width: Dp)
-
-/** Set by the screen that shows a sheet sideways ([LcSheet] then draws [LcPopupCard]). */
-val LocalPopupPlacement = staticCompositionLocalOf<PopupPlacement?> { null }
-
-/**
- * A sheet as the reference shows it sideways: a card with 8 dp corners by the button that opened
- * it, on no dim (a tap beside it closes it), there and gone at once (recorded).
- */
-@Composable
-fun LcPopupCard(onDismiss: () -> Unit, at: PopupPlacement, content: @Composable ColumnScope.() -> Unit) {
-    val own = remember { MutableTransitionState(false) }
-    LaunchedEffect(own) { own.targetState = true }
-    val visible = LocalOverlayVisible.current ?: own
-    BackHandler(enabled = visible.targetState, onBack = onDismiss)
-    // no motion, but the host still learns when it's gone
-    AnimatedVisibility(visible, enter = EnterTransition.None, exit = ExitTransition.None) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
-                .semantics { contentDescription = "Close sheet" },
-        ) {
-            Column(
-                Modifier
-                    .offset(x = (at.right - at.width).coerceAtLeast(0.dp), y = at.top)
-                    .width(at.width)
-                    .heightIn(max = (maxHeight - at.top - 8.dp).coerceAtLeast(120.dp))
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Lc.bar)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                    .verticalScroll(rememberScrollState()),
-                content = content,
-            )
-        }
-    }
 }

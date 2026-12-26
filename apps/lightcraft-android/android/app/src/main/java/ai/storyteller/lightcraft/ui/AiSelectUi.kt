@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 /** Asking to download a model the first time an AI selection is used: -1 asking, else bytes done. */
-class AiPrompt(val feature: AiFeature, val op: String?, val preset: PresetInfo? = null) {
+class AiPrompt(val feature: AiFeature, val op: String?, val preset: PresetInfo? = null, val then: (() -> Unit)? = null) {
     var done by mutableLongStateOf(-1L)
     var error by mutableStateOf<String?>(null)
 }

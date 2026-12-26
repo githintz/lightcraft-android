@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.MergeKind
 import com.githin.nikontransfer.cloud.MergeState
 import ai.storyteller.lightcraft.core.CloudPhoto
 import ai.storyteller.lightcraft.engine.Engine
@@ -360,10 +361,41 @@ object CloudLibrary {
         if (stacks.value == null && Shutterkeep.linked(context)) stacks.compareAndSet(null, PhotoStacks.read(stacksFile(context)))
     }
 
+    /** An HDR set or panorama found in an album that nobody has answered yet: its photos here, and the merge as it would look. */
+    class AskingSet(val key: String, val hdr: Boolean, val photos: List<Long>, val preview: ByteArray, val note: String?)
+
+    private val asking = MutableStateFlow<Map<String, List<AskingSet>>>(emptyMap())
+
+    /** The sets to ask about, by the day album they are in (as the last refresh found them). */
+    fun asking(): StateFlow<Map<String, List<AskingSet>>> = asking.asStateFlow()
+
+    private fun makeAsking(merges: MergeState, photoOf: Map<String, Long>) {
+        asking.value = merges.sets.values.mapTo(HashSet()) { it.album }.associateWith { album ->
+            merges.asking(album).mapNotNull { (key, s) -> s.preview?.let { AskingSet(key, s.kind == MergeKind.HDR, s.used.mapNotNull(photoOf::get), it, s.note) } }
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    private val filed = MutableStateFlow<Set<Long>?>(null)
+
+    /** The photos whose edit was saved as a file in their album's `Edited` folder (null: not read yet). */
+    fun filed(): StateFlow<Set<Long>?> = filed.asStateFlow()
+
+    /** The same, with those whose file still waits to be sent. */
+    fun filedPhotos(context: Context): Set<Long>? {
+        val known = filed.value ?: return null
+        val records = records(context).all()
+        return known + Shutterkeep.outbox(context).pending().mapNotNull { it.forEntry?.let(records::get)?.photo }
+    }
+
+    /** LightCraft's ids of the library's photos. */
+    fun linkedPhotos(context: Context): Set<Long> = records(context).all().values.mapNotNullTo(HashSet()) { r -> r.photo.takeIf { !r.removed } }
+
     private fun makeStacks(context: Context, sync: DriveSync, media: MediaLibrary, photoOf: Map<String, Long>) {
         val before = stacks.value ?: PhotoStacks.read(stacksFile(context)) ?: PhotoStacks.NONE
         // (the records of merges couldn't be read now: the ones known stay)
         val merges = runCatching { MergeWorker.stateOf(sync) }.onFailure { Log.w(TAG, "reading the merges", it) }.getOrNull()
+        if (merges != null) makeAsking(merges, photoOf)
+        filed.value = EditedFiles.of(media.items, photoOf::get)
         val now = PhotoStacks.of(media.items.filter(CloudPlanner::shows), merges ?: MergeState.EMPTY, photoOf::get)
             .let { if (merges == null) PhotoStacks(it.pairs, before.merges) else it }
         if (now == before && stacks.value != null) return
@@ -426,6 +458,8 @@ object CloudLibrary {
         stacksFile(context).delete()
         albums.value = null
         stacks.value = null
+        asking.value = emptyMap()
+        filed.value = null
     }
 
     /** The trips and day albums, made from the index on the phone and the trips as last read (the menu opens at once). */

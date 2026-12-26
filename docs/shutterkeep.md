@@ -31,7 +31,7 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   preset or another device) shows on the preview as the change from what the camera used; when the
   file doesn't say, the preview keeps its colours until the original is used.
 - **New photos arrive by themselves.** LightCraft checks the library when it opens and comes back
-  to the front (at most every ten minutes), and Menu › Shutterkeep › Refresh checks now. A
+  to the front (at most every ten minutes), and Settings › Shutterkeep › Refresh checks now. A
   background job fetches the previews of new photos every few hours, even with LightCraft closed.
 - **Photos taken out of the library** leave LightCraft too, unless you opened them here: those stay.
   A library photo you delete in LightCraft isn't added back.
@@ -63,7 +63,7 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
 1. In Shutterkeep: **Settings › Library › Link an app**. Choose LightCraft and enter your passphrase.
    Shutterkeep shows a code.
 2. On the same phone, tap **Open LightCraft on this phone** there. On another one, open
-   **Menu › Shutterkeep › Link to Shutterkeep** in LightCraft and scan the code or paste it.
+   **Settings › Link to Shutterkeep** in LightCraft and scan the code or paste it.
 3. LightCraft names the library's accounts. Go on only if they are yours. If saves are still waiting
    for another library, it asks what to do with them.
 4. LightCraft shows a number. Tap the same number in Shutterkeep.
@@ -82,7 +82,7 @@ Before each run, LightCraft reads its link again.
   Library photos stay in LightCraft. The ones not downloaded can't be opened until you link again.
 - **Newer Shutterkeep:** if a newer Shutterkeep changed the library, LightCraft keeps the waiting
   saves and asks you to update it.
-- **Unlinking here:** Menu › Shutterkeep › Unlink only forgets the link on this phone.
+- **Unlinking here:** Settings › Shutterkeep › Unlink only forgets the link on this phone.
 
 ## What is stored in the library
 

@@ -23,6 +23,7 @@ class LightcraftApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.start(this)
+        ai.storyteller.lightcraft.ui.Lk.load(this)
     }
 
     // (the RUNNING_ levels: phones before Android 14 also say when memory runs low in the foreground)

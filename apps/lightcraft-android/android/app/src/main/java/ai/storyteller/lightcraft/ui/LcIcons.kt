@@ -35,6 +35,7 @@ fun GlyphIcon(glyph: Glyph, contentDescription: String?, modifier: Modifier = Mo
     when (glyph) {
         is LcIcon -> LcIcon(glyph, contentDescription, modifier, tint, size ?: 22.dp)
         is MdIcon -> MdIcon(glyph, contentDescription, modifier, tint, size ?: 24.dp)
+        is LkIcon -> LkIcon(glyph, contentDescription, modifier, tint, size ?: 22.dp)
     }
 }
 

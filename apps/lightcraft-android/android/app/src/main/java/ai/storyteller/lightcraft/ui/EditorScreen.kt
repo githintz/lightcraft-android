@@ -1416,8 +1416,8 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     }
     val sliderDrag = LocalSliderDrag.current
     // the neighbours a swipe brings in, shown from their thumbnails until they're open
-    val next = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(1) }
-    val previous = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(-1) }
+    val next = remember(ed.photoId, vm.photos) { vm.neighbourInfo(1) }
+    val previous = remember(ed.photoId, vm.photos) { vm.neighbourInfo(-1) }
     val nextLook by produceState<ImageBitmap?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
     val previousLook by produceState<ImageBitmap?>(null, previous?.id) { value = previous?.let { vm.thumbnail(it) } }
     Box(
@@ -2016,7 +2016,7 @@ fun ViewOptionsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
  */
 @Composable
 private fun FileInfo(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
-    val at = vm.placeOf(ed.photoId)
+    val (at, among) = remember(ed.photoId, vm.photos) { vm.walkPlace() }
     val variant = vm.fileInfoVariant
     // the library keeps when a photo was added in UTC, without saying so
     val taken = remember(ed.info.captured, ed.info.imported) { ed.info.captured?.let(::takenAt) ?: takenAt(ed.info.imported.take(19) + "Z") }
@@ -2059,7 +2059,7 @@ private fun FileInfo(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
             .semantics { contentDescription = "File info: tap for other details" },
         verticalArrangement = Arrangement.spacedBy(5.5.dp),
     ) {
-        if (at >= 0) Text("${at + 1} of ${vm.photos.size}", style = style)
+        if (at > 0) Text("$at of $among", style = style)
         lines.forEach { Text(it, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         // the first set: its flag and stars, when it has any (16 dp each)
         if (variant == 0 && (ed.info.rating > 0u || ed.info.flag != PhotoFlag.UNFLAGGED)) {

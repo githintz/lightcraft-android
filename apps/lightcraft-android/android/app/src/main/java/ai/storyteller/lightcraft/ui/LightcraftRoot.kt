@@ -3,7 +3,6 @@ package ai.storyteller.lightcraft.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -16,7 +15,7 @@ import androidx.compose.runtime.remember
 fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onCamera: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     // kept here so the grid's scroll position survives a visit to the editor
-    val grid = rememberLazyListState()
+    val lists = remember { HomeLists() }
     LaunchedEffect(vm) {
         for (m in vm.messages) {
             val result = snackbar.showSnackbar(
@@ -38,7 +37,7 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
     Box {
         Crossfade(targetState = editor != null, label = "screen") { editing ->
             val ed = if (editing) vm.editor ?: last[0] else null
-            if (ed == null) LibraryScreen(vm, snackbar, grid, onPickPhotos, onPickFiles, onCamera) else EditorScreen(vm, ed, snackbar)
+            if (ed == null) LibraryHome(vm, snackbar, lists, onPickPhotos, onPickFiles, onCamera) else EditorScreen(vm, ed, snackbar)
         }
         if (vm.slideshow != null) Slideshow(vm)
         CloudDownloadDialog(vm)

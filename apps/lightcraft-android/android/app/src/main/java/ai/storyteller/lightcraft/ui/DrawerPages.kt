@@ -3,9 +3,6 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.core.engineVersion
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.EditSync
-import ai.storyteller.lightcraft.shutterkeep.LibrarySettings
-import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
-import ai.storyteller.lightcraft.shutterkeep.MergeWorker
 import ai.storyteller.lightcraft.shutterkeep.LinkDialog
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import androidx.activity.compose.BackHandler
@@ -69,8 +66,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** A page's row text and its notes under it, sampled from the reference's preferences. */
-private val pageText = Color(0xFFEBEBEB)
-private val pageNote = Color(0xFF8D8D8D)
+private val pageText get() = Lk.text
+private val pageNote get() = Lk.dim
 
 /**
  * A page from the menu drawer, as the reference's (Preferences, Local storage, About): over the
@@ -88,11 +85,11 @@ fun DrawerPage(title: String, onBack: () -> Unit, content: @Composable ColumnSco
     Column(
         Modifier
             .fillMaxSize()
-            .background(Lc.canvas)
+            .background(Lk.back)
             // taps stay on the page
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
     ) {
-        Column(Modifier.fillMaxWidth().background(Lc.bar)) {
+        Column(Modifier.fillMaxWidth().background(Lk.card)) {
             StatusStrip()
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 BarButton(MdIcon.ArrowBack, "Back", size = 55.9.dp, tint = Lc.text, onClick = onBack)
@@ -126,7 +123,7 @@ private fun PageDialog(title: String, onBack: () -> Unit, content: @Composable C
                 .width(500.dp)
                 .height(420.3.dp)
                 .clip(RoundedCornerShape(9.7.dp))
-                .background(Lc.bar)
+                .background(Lk.card)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
             Box(Modifier.fillMaxWidth().height(56.dp)) {
@@ -135,7 +132,7 @@ private fun PageDialog(title: String, onBack: () -> Unit, content: @Composable C
                     BarButton(MdIcon.Close, "Close", size = 48.dp, iconSize = 22.5.dp, tint = Lc.text, onClick = onBack)
                 }
             }
-            Box(Modifier.fillMaxWidth().height(2.dp).background(Lc.divider))
+            Box(Modifier.fillMaxWidth().height(2.dp).background(Lk.line))
             CompositionLocalProvider(LocalInDialog provides true) {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp), content = content)
             }
@@ -151,7 +148,7 @@ private val LocalInDialog = staticCompositionLocalOf { false }
 private fun PageGroup(content: @Composable ColumnScope.() -> Unit) {
     Spacer(Modifier.height(7.8.dp))
     val margin = if (LocalInDialog.current) 0.dp else 12.6.dp
-    Column(Modifier.padding(horizontal = margin).widthIn(max = 500.dp).fillMaxWidth().background(Lc.bar), content = content)
+    Column(Modifier.padding(horizontal = margin).widthIn(max = 500.dp).fillMaxWidth().background(Lk.card), content = content)
 }
 
 /** A setting with a switch, and what it does under it (the reference's: 16 sp, its note 13 sp). */
@@ -187,7 +184,7 @@ private fun PageRow(label: String, value: String?, onClick: () -> Unit) {
     }
 }
 
-private val pageValue = Color(0xFF848484)
+private val pageValue get() = Lk.dim
 
 /** A row of the raw defaults sheet, as the reference's: 48 dp, the label 16 dp in (17 sp), a tick or a chevron at the end. */
 @Composable
@@ -204,38 +201,13 @@ private fun OptionRow(label: String, selected: Boolean = false, chevron: Boolean
     }
 }
 
-/** Preferences: how photos come in, how the grid looks and how photos render. */
-@Composable
-fun PreferencesPage(vm: AppViewModel, onBack: () -> Unit) {
-    var gpu by remember { mutableStateOf<Boolean?>(null) }
-    var sub by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { gpu = vm.gpuEnabled() }
-    if (sub == "import") {
-        ImportOptionsPage(vm) { sub = null }
-        return
-    }
-    DrawerPage("Preferences", onBack) {
-        // the reference's rows that open pages come first
-        PageGroup { PageRow("Photo import options", null) { sub = "import" } }
-        gpu?.let { on ->
-            PageGroup {
-                PageHeading("Rendering")
-                PageSwitch("Render with the GPU", "Faster where the phone's graphics driver can run LightCraft's shaders. Turn it off if photos look wrong.", on) { v ->
-                    gpu = v
-                    vm.setGpu(v)
-                }
-            }
-        }
-    }
-}
-
 /**
  * Photo import options, as the reference's: the raw defaults (LightCraft's own, or a preset of
  * yours or LightCraft's, on a sheet as the reference's) and a copyright given to photos that come in
  * without one. The library keeps them; they apply as photos are added.
  */
 @Composable
-private fun ImportOptionsPage(vm: AppViewModel, onBack: () -> Unit) {
+internal fun ImportOptionsPage(vm: AppViewModel, onBack: () -> Unit) {
     LaunchedEffect(Unit) { vm.loadImportDefaults() }
     val d = vm.importDefaults
     val rawPreset = d?.optString("rawPreset")?.takeIf { it.isNotBlank() && it != "null" }
@@ -313,10 +285,10 @@ fun StoragePage(vm: AppViewModel, onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             // the phone's space: used, of which LightCraft's library in blue
             val total = s?.deviceTotal?.coerceAtLeast(1L) ?: 1L
-            Box(Modifier.fillMaxWidth().height(7.8.dp).background(Lc.divider)) {
+            Box(Modifier.fillMaxWidth().height(7.8.dp).background(Lk.line)) {
                 if (s != null) {
                     Box(Modifier.fillMaxWidth(((s.deviceTotal - s.deviceFree).toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Lc.textDim))
-                    Box(Modifier.fillMaxWidth((s.libraryBytes.toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Lc.highlight))
+                    Box(Modifier.fillMaxWidth((s.libraryBytes.toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Lk.main))
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -335,9 +307,9 @@ fun StoragePage(vm: AppViewModel, onBack: () -> Unit) {
                 Text("Details", color = pageText, fontFamily = Inter, fontSize = 15.sp)
             }
             if (details && s != null) {
-                DetailRow(Lc.highlight, "LightCraft's library (${s.photos} photos)", gb(s.libraryBytes))
+                DetailRow(Lk.main, "LightCraft's library (${s.photos} photos)", gb(s.libraryBytes))
                 DetailRow(Lc.textDim, "Everything else", gb((s.deviceTotal - s.deviceFree - s.libraryBytes).coerceAtLeast(0L)))
-                DetailRow(Lc.divider, "Free", gb(s.deviceFree))
+                DetailRow(Lk.line, "Free", gb(s.deviceFree))
                 Spacer(Modifier.height(12.dp))
                 Text(s.libraryPath, color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
             }
@@ -373,7 +345,7 @@ fun AboutPage(vm: AppViewModel, onBack: () -> Unit) {
                 Text("v${engineVersion()}", color = pageText, fontFamily = Inter, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
-            Text("Open source under the MIT or Apache-2.0 licence. Your photos stay on this phone: LightCraft sends nothing anywhere, unless you link it to Shutterkeep (in the menu). Then only the photos you save to Shutterkeep go, encrypted, to your own storage accounts.", color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
+            Text("Open source under the MIT or Apache-2.0 licence. Your photos stay on this phone: LightCraft sends nothing anywhere, unless you link it to Shutterkeep (in Settings). Then only the photos you save to Shutterkeep go, encrypted, to your own storage accounts.", color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
             Spacer(Modifier.height(16.dp))
             Text(text, color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)
             AboutLink("SOURCE CODE", HELP_URL) { runCatching { uri.openUri(HELP_URL) } }
@@ -390,7 +362,7 @@ private fun AboutLink(heading: String, link: String, onClick: () -> Unit) {
     Text(heading, color = pageNote, fontFamily = Inter, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     Text(
         link.removePrefix("https://"),
-        color = Lc.highlight,
+        color = Lk.main,
         fontFamily = Inter,
         fontSize = 13.sp,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 14.dp),
@@ -458,9 +430,9 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                 if (library.refreshing) {
                     val bar = Modifier.fillMaxWidth().padding(start = 13.7.dp, end = 12.7.dp, bottom = 10.dp)
                     if (library.total > 0) {
-                        LinearProgressIndicator(progress = { library.done.toFloat() / library.total }, modifier = bar, color = Lc.selected, trackColor = Lc.bar)
+                        LinearProgressIndicator(progress = { library.done.toFloat() / library.total }, modifier = bar, color = Lk.main, trackColor = Lk.line)
                     } else {
-                        LinearProgressIndicator(modifier = bar, color = Lc.selected, trackColor = Lc.bar)
+                        LinearProgressIndicator(modifier = bar, color = Lk.main, trackColor = Lk.line)
                     }
                 }
                 library.note?.let { PageNote(it) }
@@ -478,51 +450,6 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
                 if (state.linked && !library.refreshing) PageRow("Refresh", null) { onRefresh() }
             }
             if (state.linked) {
-                val settings by remember { LibrarySettings.values(context) }.collectAsState()
-                PageGroup {
-                    PageHeading("Downloads")
-                    PageSwitch(
-                        "Use mobile data",
-                        if (settings.mobileData) "Pictures, new photos and changes come over any network. Mobile data may cost you, and roaming more."
-                        else "Over mobile data LightCraft gets only the photos you open or scroll to. The rest wait for Wi-Fi.",
-                        settings.mobileData,
-                    ) {
-                        LibrarySettings.set(context, settings.copy(mobileData = it))
-                        LibraryWorker.schedule(context)
-                        // sets waiting for Wi-Fi to be merged go now (or wait for it from now on)
-                        MergeWorker.schedule(context)
-                        if (it) onRefresh()
-                    }
-                    PageSwitch(
-                        "Small pictures of the whole library",
-                        "A small picture of every photo, fetched once (about 6 MB per 1,000 photos), so the grid never shows empty tiles. The sharp picture comes when you scroll to a photo.",
-                        settings.smallPictures,
-                    ) {
-                        LibrarySettings.set(context, settings.copy(smallPictures = it))
-                        if (it) onRefresh()
-                    }
-                    PageSwitch(
-                        "Check for new photos in the background",
-                        "Every few hours, even when LightCraft is closed${if (settings.mobileData) "" else ", on Wi-Fi"}.",
-                        settings.background,
-                    ) {
-                        LibrarySettings.set(context, settings.copy(background = it))
-                        LibraryWorker.schedule(context)
-                    }
-                }
-                PageGroup {
-                    PageHeading("HDR and panoramas")
-                    PageSwitch(
-                        "Merge only while charging",
-                        if (settings.mergeCharging) "Sets you chose to merge in Shutterkeep wait for the charger. Their small previews are made at once."
-                        else "Sets you chose to merge in Shutterkeep are made right away, also on battery. Each takes a few minutes and uses extra battery. Below ${MergeWorker.LEAST_BATTERY} % they wait for the charger.",
-                        settings.mergeCharging,
-                    ) {
-                        LibrarySettings.set(context, settings.copy(mergeCharging = it))
-                        // sets waiting for the charger start now
-                        MergeWorker.schedule(context)
-                    }
-                }
                 PageGroup {
                     PageHeading("On this phone")
                     val onPhone by produceState<CloudLibrary.OnPhone?>(null, library.lastMs, library.done) {
@@ -624,7 +551,7 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
 private fun PageNote(text: String, problem: Boolean = false) {
     Text(
         text,
-        color = if (problem) Color(0xFFFF8A80) else pageNote,
+        color = if (problem) Lk.problem else pageNote,
         fontFamily = Inter,
         fontSize = 13.sp,
         lineHeight = 16.sp,

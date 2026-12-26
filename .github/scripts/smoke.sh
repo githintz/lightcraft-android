@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Emulator smoke test: installs the debug APK, opens the library, the menu's Shutterkeep page and
+# Emulator smoke test: installs the debug APK, opens the library, Settings' Shutterkeep page and
 # its link page, and hands LightCraft link codes it can't use (as Shutterkeep hands over a real one);
 # then, with the test APK, runs the instrumented tests (Save to Shutterkeep end to end, on a
 # library of folders made in the test). Fails on a crash or when a screen doesn't show.
@@ -12,10 +12,11 @@ PKG=io.github.artcraftandroid.lightcraft.debug
 mkdir -p "$OUT"
 FAIL=0
 
-bounds_in() { # "x y" of the first element in $2 whose text or description is exactly $1
-  python3 - "$1" "$2" <<'PY'
+bounds_in() { # "x y" of the first element in $2 whose text or description is exactly $1 ($3 "last": the last, on top of the others)
+  python3 - "$1" "$2" "${3:-}" <<'PY'
 import re, sys
-want, path = sys.argv[1], sys.argv[2]
+want, path, last = sys.argv[1], sys.argv[2], sys.argv[3] == "last"
+found = None
 try:
     xml = open(path, encoding="utf-8", errors="replace").read()
 except OSError:
@@ -24,7 +25,9 @@ for node in re.findall(r"<node [^>]*>", xml):
     t = re.search(r' text="([^"]*)"', node); d = re.search(r' content-desc="([^"]*)"', node)
     if want in ((t.group(1) if t else None), (d.group(1) if d else None)):
         x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
-        print((x1 + x2) // 2, (y1 + y2) // 2); break
+        found = ((x1 + x2) // 2, (y1 + y2) // 2)
+        if not last: break
+if found: print(*found)
 PY
 }
 
@@ -43,9 +46,9 @@ dump() { # the screen, after waiting out an "isn't responding" dialog of the emu
   done
 }
 
-find_text() { # "x y" of the first element whose text or description is exactly $1
+find_text() { # "x y" of the first (or, with "last", the last) element whose text or description is exactly $1
   dump
-  bounds_in "$1" "$OUT/ui.xml"
+  bounds_in "$1" "$OUT/ui.xml" "${2:-}"
 }
 
 has_text() { # some element's text holds $1
@@ -60,7 +63,7 @@ wait_text() { # wait up to $2 seconds for an element whose text holds $1
 
 tap_text() {
   local b
-  b=$(find_text "$1")
+  b=$(find_text "$1" "${3:-}")
   if [ -n "$b" ]; then echo "tap '$1' at $b"; adb shell input tap $b; else echo "could not find '$1' on screen"; fi
   sleep "${2:-2}"
 }
@@ -88,17 +91,18 @@ sleep 10
 for b in "Allow" "Don’t allow" "Don't allow"; do [ -n "$(find_text "$b")" ] && tap_text "$b"; done
 shot 01-library
 alive || { echo "FAIL: LightCraft isn't running"; FAIL=1; }
-expect "Menu" 30
+expect "Photos" 30
+expect "Albums" 5
 
-echo "===== the menu's Shutterkeep page ====="
-tap_text "Menu"
-expect "Shutterkeep" 10
-shot 02-menu
-tap_text "Shutterkeep"
+echo "===== the Shutterkeep page, from Settings ====="
+tap_text "Settings"
 expect "Link to Shutterkeep" 10
+shot 02-settings
+tap_text "Link to Shutterkeep"
 expect "own storage accounts" 5
 shot 03-shutterkeep-page
-tap_text "Link to Shutterkeep"
+# (the row of Settings below the page has the same words)
+tap_text "Link to Shutterkeep" 2 last
 expect "Get a code from Shutterkeep" 10
 expect "Scan the code" 5
 expect "Or paste it here" 5

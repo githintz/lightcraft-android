@@ -1,5 +1,8 @@
 package ai.storyteller.lightcraft.ui
 
+import androidx.compose.runtime.mutableStateListOf
+import ai.storyteller.lightcraft.shutterkeep.MergeWorker
+import ai.storyteller.lightcraft.shutterkeep.BatchSaveWorker
 import ai.storyteller.lightcraft.shutterkeep.PhotoStacks
 import ai.storyteller.lightcraft.LightcraftApplication
 import ai.storyteller.lightcraft.core.AlbumInfo
@@ -409,9 +412,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var loadError by mutableStateOf<String?>(null)
         private set
-    var photos by mutableStateOf<List<PhotoInfo>>(emptyList())
-        private set
 
+    /** What the grid shows: the view's photos, stacked, filtered and under their headings. */
+    var grid by mutableStateOf(LibraryGrid.EMPTY)
+        private set
+    val photos: List<PhotoInfo> get() = grid.photos
+
+    /** The grid is of the view on show (false for the moment another view takes to be put together). */
+    val gridReady: Boolean get() = photosLoaded && grid.of == view.key
+
+    /** The Edits tab's photos and counts, of the whole library. */
+    var desk by mutableStateOf(LibraryPlan.Desk())
+        private set
 
     /** The photo list has been read from the library at least once (until then the grid says it is opening). */
     var photosLoaded by mutableStateOf(false)
@@ -428,19 +440,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("library", Application.MODE_PRIVATE)
 
-    /** The view's photos before those that belong together were put together ([photos] is what the grid shows). */
+    /**
+     * The photos as the engine last listed them for the view, in the order chosen: before those that
+     * belong together were put together, and before the filters LightCraft applies itself ([photos] is
+     * what the grid shows). [listedFor]: which album and which of the engine's filters that list is of.
+     */
     private var unstacked: List<PhotoInfo> = emptyList()
+    private var listedFor = ""
+
+    /** The whole library's photos: what trips, the search and the Edits tab are made from. */
+    private var whole: List<PhotoInfo> = emptyList()
     private var arranged = 0
+
+    /** What the engine's own list is of now (read and written among its commands only). */
+    @Volatile private var engineList = ""
 
     /** RAW+JPG pairs and merged HDRs and panoramas shown as one photo each, as in Shutterkeep (the grid's options turn it off). */
     var stacking by mutableStateOf(prefs.getBoolean("stacks", true))
         private set
     private var stacks: PhotoStacks = PhotoStacks.NONE
 
+    /** The sets waiting for an answer, by day album, and those answered here ([setsToCheck]; above init, which follows them). */
+    private var askingSets by mutableStateOf<Map<String, List<CloudLibrary.AskingSet>>>(emptyMap())
+    private var answered = emptySet<String>()
+
     /** What a stack's tile says ("HDR ⧉ 3", "RAW+JPG"). */
-    var stackBadges by mutableStateOf<Map<ULong, String>>(emptyMap())
-        private set
-    private var under: Map<ULong, ULong> = emptyMap()
+    val stackBadges: Map<ULong, String> get() = grid.badges
 
     /** How many tiles each Shutterkeep day album shows, by album. */
     private var dayTiles by mutableStateOf<Map<String, Int>>(emptyMap())
@@ -457,22 +482,76 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setStacked(on: Boolean) {
         stacking = on
         prefs.edit().putBoolean("stacks", on).apply()
-        viewModelScope.launch { showPhotos(unstacked) }
+        viewModelScope.launch { makeGrid() }
         countTiles()
+        makeDesk()
     }
 
-    /** [list], the view's photos, on the grid: what belongs together as one. */
-    private suspend fun showPhotos(list: List<PhotoInfo>) {
+    /** The engine's part of what is listed: the album or Deleted, and the filters only it knows (words, people, places, keywords, cameras). */
+    private fun listKey(v: LibraryView = view, f: LibraryFilter = filter): String = listSource(v).toString() + listFilter(f)
+
+    private fun listSource(v: LibraryView) = JSONObject().put(
+        "kind",
+        when (v.kind) {
+            "deleted" -> "recentlyDeleted"
+            "album" -> "album"
+            else -> "all" // a Shutterkeep trip or day: all photos, narrowed to its own here
+        },
+    ).also { s -> v.albumId?.let { s.put("id", it.toLong()) } }
+
+    private fun listFilter(f: LibraryFilter): String {
+        val json = JSONObject()
+        f.camera?.let { json.put("camera", it) }
+        f.person?.let { json.put("person", it) }
+        f.place?.let { json.put("place", it) }
+        f.keyword?.let { json.put("keyword", it) }
+        if (f.text.isNotBlank()) json.put("text", f.text.trim())
+        return if (json.length() == 0) "" else json.toString()
+    }
+
+    private val wholeKey = listKey(LibraryView.ALL, LibraryFilter())
+
+    /** The grid made again from what is listed (when that is of the view on show): away from the screen's thread, a large library takes a moment. */
+    private suspend fun makeGrid() {
+        val v = view
+        val f = filter
+        if (listedFor != listKey(v, f)) return
         val n = ++arranged
-        unstacked = list
-        // (Deleted lists every file: each is restored or deleted for itself)
-        val s = if (stacking && view.kind != "deleted") stacks else PhotoStacks.NONE
-        val byCapture = sortKey == "captureDate"
-        val shown = if (s.isEmpty) PhotoStacks.Shown(list, emptyMap(), emptyMap()) else withContext(Dispatchers.Default) { s.arrange(list, byCapture) }
-        if (n != arranged) return
-        under = shown.under
-        stackBadges = shown.badges
-        photos = shown.items
+        val list = unstacked
+        val s = if (stacking) stacks else PhotoStacks.NONE
+        val order = GridOrder(sortKey, newestFirst, headings)
+        val a = skAlbums
+        val made = withContext(Dispatchers.Default) { LibraryPlan.make(v, list, s, f, order, a) }
+        if (n == arranged) grid = made
+    }
+
+    private fun remakeGrid() {
+        viewModelScope.launch { makeGrid() }
+    }
+
+    private var deskJob: Job? = null
+
+    /** The Edits tab's lists made again, once the changes under way have come to rest. */
+    private fun makeDesk() {
+        deskJob?.cancel()
+        deskJob = viewModelScope.launch {
+            delay(DESK_AFTER_MS)
+            val app = getApplication<Application>()
+            val all = whole
+            val s = if (stacking) stacks else PhotoStacks.NONE
+            desk = withContext(Dispatchers.Default) {
+                val linked = if (Shutterkeep.linked(app)) CloudLibrary.linkedPhotos(app) else emptySet()
+                LibraryPlan.desk(all, s, linked, if (linked.isEmpty()) null else CloudLibrary.filedPhotos(app))
+            }
+        }
+    }
+
+    /** What a search of the library finds, as it is typed. */
+    suspend fun findInLibrary(query: String): LibraryFound {
+        val all = whole
+        val a = skAlbums
+        val cameras = desk.cameras
+        return withContext(Dispatchers.Default) { LibrarySearch.find(query, a, all, cameras) }
     }
 
     private fun countTiles() {
@@ -489,7 +568,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The tile that shows photo [id]: itself, or the one it is stacked under. */
-    fun tileOf(id: ULong): ULong = under[id]?.let { under[it] ?: it } ?: id
+    fun tileOf(id: ULong): ULong = grid.under.let { under -> under[id]?.let { under[it] ?: it } ?: id }
 
     /** Where photo [id] is in the grid's list, stacked or not (−1: not there). */
     fun placeOf(id: ULong): Int = tileOf(id).let { t -> photos.indexOfFirst { it.id == t } }
@@ -531,7 +610,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Another photo of the open one's stack. */
     fun openPart(id: ULong) {
         if (editor?.photoId == id) return
-        viewModelScope.launch { photoInfo(id)?.let { openEditor(it) } }
+        viewModelScope.launch { photoInfo(id)?.let { openEditor(it, walking = true) } }
     }
 
     /** What the grid shows (the title's menu). */
@@ -542,8 +621,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var filter by mutableStateOf(LibraryFilter())
         private set
 
-    /** A search is being typed (its sent words are the filter's; the Gallery tab has no search). */
+    /** The search page is open; and the latest searches, kept between launches. */
     var searching by mutableStateOf(false)
+    var searches by mutableStateOf(prefs.getString("searches", null)?.lines()?.filter { it.isNotBlank() }.orEmpty())
+        private set
+
+    fun keepSearch(query: String) {
+        searches = rememberSearch(searches, query.replace('\n', ' '))
+        prefs.edit().putString("searches", searches.joinToString("\n")).apply()
+    }
 
     /** The sort sheet's key (as the engine names it) and direction. */
     var sortKey by mutableStateOf("captureDate")
@@ -551,11 +637,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var newestFirst by mutableStateOf(true)
         private set
 
-    /** View options, kept between launches: a justified or a square grid, and its segments. */
-    var justified by mutableStateOf(prefs.getBoolean("justified", true))
+    /** View options, kept between launches: photos at their own shape or square, where the headings are, and what is drawn on a photo. */
+    var ownShape by mutableStateOf(prefs.getBoolean("ownShape", false))
         private set
-    var segmentBy by mutableStateOf(prefs.getString("segmentBy", "none") ?: "none")
+    var headings by mutableStateOf(prefs.getString("headings", "day")?.takeIf { h -> headingChoices.any { it.first == h } } ?: "day")
         private set
+    var showMarks by mutableStateOf(prefs.getBoolean("showMarks", true))
+        private set
+    var showTypes by mutableStateOf(prefs.getBoolean("showTypes", false))
+        private set
+
+    fun setGridShape(own: Boolean) {
+        ownShape = own
+        prefs.edit().putBoolean("ownShape", own).apply()
+    }
+
+    fun setGridHeadings(at: String) {
+        headings = at
+        prefs.edit().putString("headings", at).apply()
+        folded = emptySet()
+        remakeGrid()
+    }
+
+    fun setGridMarks(on: Boolean) {
+        showMarks = on
+        prefs.edit().putBoolean("showMarks", on).apply()
+    }
+
+    fun setGridTypes(on: Boolean) {
+        showTypes = on
+        prefs.edit().putBoolean("showTypes", on).apply()
+    }
+
+    /** The headings whose photos are folded away (by [GridSection.key]). */
+    var folded by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun toggleFold(section: String) {
+        folded = if (section in folded) folded - section else folded + section
+    }
+
+    /** Every heading of the grid folded, or all open again. */
+    fun foldAll() {
+        val all = grid.sections.mapTo(HashSet()) { it.key }
+        folded = if (folded.containsAll(all)) folded - all else folded + all
+    }
 
     /** The profiles starred as favourites (by id), kept between launches: the reference's Favorites group. */
     var favoriteProfiles by mutableStateOf(prefs.getStringSet("favoriteProfiles", null)?.toSet() ?: setOf("lc.color", "lc.mono"))
@@ -609,19 +735,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putStringSet("hiddenProfileGroups", groups).apply()
     }
 
-    /** How large the grid's photos are: one of [GRID_SIZES] (pinched in or out a step at a time), kept between launches. */
-    var gridSize by mutableIntStateOf(prefs.getInt("gridSize", 2).coerceIn(0, GRID_SIZES.lastIndex))
+    /** How large the grids' photos are: one of [PhotoSteps] (pinched, a step at a time), kept between launches. */
+    var photoStep by mutableIntStateOf(prefs.getInt("photoStep", PhotoSteps.DEFAULT).coerceIn(0, PhotoSteps.ACROSS.lastIndex))
         private set
 
-    fun stepGridSize(by: Int) {
-        val next = (gridSize + by).coerceIn(0, GRID_SIZES.lastIndex)
-        if (next == gridSize) return
-        gridSize = next
-        prefs.edit().putInt("gridSize", next).apply()
-    }
+    /** Photos [by] steps larger (the first step is one photo across); true when there was one to take. */
+    fun stepPhotos(by: Int): Boolean = setPhotoStep(photoStep - by)
 
-    /** Ratings, flags and the edited mark on the grid's cells: off, clean cells, as the reference app (it has no switch for them). */
-    val showBadges = false
+    fun setPhotoStep(step: Int): Boolean {
+        val next = step.coerceIn(0, PhotoSteps.ACROSS.lastIndex)
+        if (next == photoStep) return false
+        photoStep = next
+        prefs.edit().putInt("photoStep", next).apply()
+        return true
+    }
 
     /** What Save a copy and Share write (the export sheet's choices). */
     var exportChoice by mutableStateOf(loadExportChoice())
@@ -686,9 +813,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var overview by mutableStateOf<LibraryOverview?>(null)
         private set
 
-    /** The home screen's tab: `device` (the phone's gallery) or `library` (LightCraft's), kept between launches. */
-    var homeTab by mutableStateOf(prefs.getString("homeTab", "library") ?: "library")
+    /** The library's tab: `photos`, `albums`, `edits` or `settings`, kept between launches. */
+    var homeTab by mutableStateOf(prefs.getString("homeTab", "photos")?.takeIf { it in homeTabs } ?: "photos")
         private set
+
+    /** The Albums tab's list: `trips`, `days`, `mine` or `phone`, kept between launches; and the year its days are of. */
+    var albumsPage by mutableStateOf(prefs.getString("albumsPage", "trips")?.takeIf { it in albumPages } ?: "trips")
+        private set
+    var daysYear by mutableStateOf<Int?>(null)
+
+    fun showAlbumsPage(page: String) {
+        albumsPage = page
+        prefs.edit().putString("albumsPage", page).apply()
+        if (page == "phone") refreshDevice()
+    }
+
+    /** One of the phone's folders is open ([deviceAlbum], null: all of them). */
+    var phoneFolderOpen by mutableStateOf(false)
+        private set
+
+    fun openPhoneFolder(album: String?) {
+        endSelecting()
+        deviceAlbum = album
+        phoneFolderOpen = true
+        // (on a wide window the albums are beside the photos, whatever the tab)
+        putTab("albums")
+    }
+
+    fun closePhoneFolder() {
+        endSelecting()
+        phoneFolderOpen = false
+    }
+
+    /** The phone's own photos are on screen (a choice there is of them, not of the library's). */
+    val onDevice: Boolean get() = homeTab == "albums" && albumsPage == "phone" && phoneFolderOpen
 
     /** What the Device tab may see of the gallery, its photos, and the album (folder) it shows (null: all). */
     var deviceAccess by mutableStateOf(DeviceAccess.NONE)
@@ -708,10 +866,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The Gallery tab's headings: `none`, `year`, `month`, `day` (at first) or `hour` (kept between launches). */
     var deviceSegment by mutableStateOf(prefs.getString("deviceSegment", "day")?.takeIf { u -> segmentUnits.any { it.first == u } } ?: "day")
-        private set
-
-    /** How large the Gallery tab's photos are (pinched, as the library's grid), kept between launches. */
-    var deviceGridSize by mutableIntStateOf(prefs.getInt("deviceGridSize", 2).coerceIn(0, GRID_SIZES.lastIndex))
         private set
 
     /** A kind of photo is left out. */
@@ -745,13 +899,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setDeviceSegments(unit: String) {
         deviceSegment = unit
         prefs.edit().putString("deviceSegment", unit).apply()
-    }
-
-    fun stepDeviceGridSize(by: Int) {
-        val next = (deviceGridSize + by).coerceIn(0, GRID_SIZES.lastIndex)
-        if (next == deviceGridSize) return
-        deviceGridSize = next
-        prefs.edit().putInt("deviceGridSize", next).apply()
     }
 
     /** The gallery's thumbnails. */
@@ -801,18 +948,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             stacks = CloudLibrary.stacks().value ?: PhotoStacks.NONE
             if (kept != null && !listFromLibrary && kept.isNotEmpty()) {
-                showPhotos(kept)
+                whole = kept
+                unstacked = kept
+                listedFor = wholeKey
                 photosLoaded = true
+                makeGrid()
+                makeDesk()
             }
             // what belongs together, as each refresh finds it
             CloudLibrary.stacks().collect { s ->
                 val now = s ?: PhotoStacks.NONE
                 if (now != stacks) {
                     stacks = now
-                    showPhotos(unstacked)
+                    makeGrid()
+                    makeDesk()
                 }
                 countTiles()
             }
+        }
+        viewModelScope.launch { CloudLibrary.asking().collect { askingSets = without(it) } }
+        viewModelScope.launch {
+            // edits saved as files, here or elsewhere
+            CloudLibrary.filed().drop(1).collect { makeDesk() }
         }
         viewModelScope.launch {
             // pictures that came with a tile's own, for the tiles around it
@@ -877,13 +1034,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshPhotos() {
         val e = engine ?: return
-        runCatching { e.command { photos() to libraryOverview() } }.also { photosLoaded = true }.onSuccess { (p, o) ->
+        runCatching { e.command { Triple(engineList.ifEmpty { wholeKey }, photos(), libraryOverview()) } }.also { photosLoaded = true }.onSuccess { (of, p, o) ->
             listFromLibrary = true
-            showPhotos(view.photoIds?.let { ids -> p.filter { it.id in ids } } ?: p)
             overview = o
-            if (view == LibraryView.ALL && filter == LibraryFilter()) keepQuickStart(p)
-            // photos that left the view leave the selection
-            if (selected.isNotEmpty()) selected = selected.intersect(photos.map { it.id }.toSet())
+            if (of == wholeKey) {
+                whole = p
+                keepQuickStart(p)
+            } else if (whole.isNotEmpty()) {
+                // an album or a search is on show: what changed in it is new in the whole too
+                val now = p.associateBy { it.id }
+                whole = withContext(Dispatchers.Default) { whole.map { now[it.id] ?: it } }
+            }
+            // (the view may have changed since this list was asked for: its own is on its way)
+            if (of == listKey()) {
+                unstacked = p
+                listedFor = of
+                makeGrid()
+                // photos that left the view leave the selection
+                if (selected.isNotEmpty()) selected = selected.intersect(photos.map { it.id }.toSet())
+            }
+            makeDesk()
         }
     }
 
@@ -905,7 +1075,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** A photo by id (an album's cover, say), when the library has it. */
     suspend fun photoInfo(id: ULong): PhotoInfo? {
         // before the library is open: from the grid's kept list (album covers show at once)
-        val e = engine ?: return unstacked.firstOrNull { it.id == id }
+        val e = engine ?: return whole.firstOrNull { it.id == id }
         return runCatching { e.command { photo(id) } }.getOrNull()
     }
 
@@ -1713,11 +1883,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ the phone's gallery
 
+    /** A tap on a tab: its first page (the Photos tab: all photos, as they were filtered). */
     fun showHomeTab(tab: String) {
+        endSelecting()
+        choosing = null
+        // (again on Photos: to their top)
+        if (tab == "photos" && homeTab == tab && view.isLibrary) toTop++
+        phoneFolderOpen = false
+        if (!view.isLibrary) showView(LibraryView.ALL)
+        putTab(tab)
+        if (tab == "albums" && albumsPage == "phone") refreshDevice()
+    }
+
+    /** Counts the taps on the Photos tab while it was on show: the photos go to their top. */
+    var toTop by mutableIntStateOf(0)
+        private set
+
+    private fun putTab(tab: String) {
+        if (tab == homeTab) return
         homeTab = tab
         prefs.edit().putString("homeTab", tab).apply()
+    }
+
+    /** Back from a trip or an album: to the albums (beside the photos on a wide window: to all photos). */
+    fun closeAlbum() {
         endSelecting()
-        if (tab == "device") refreshDevice()
+        val tab = homeTab
+        showView(LibraryView.ALL)
+        putTab(tab)
+    }
+
+    /** All photos under one of the chips (the Edits tab's See all). */
+    fun showQuick(q: QuickFilter?) {
+        showView(LibraryView.ALL)
+        updateFilter(filter.copy(text = "").with(q))
     }
 
     fun showDeviceAlbum(album: String?) {
@@ -1791,7 +1990,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // the view model takes the engine a moment after it's up
             repeat(100) { if (engine == null) kotlinx.coroutines.delay(50) }
             val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "photo"
-            showHomeTab("library")
             openDevicePhoto(DevicePhoto(-1L, uri, name, System.currentTimeMillis(), 1.0, ""))
         }
     }
@@ -1811,7 +2009,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val e = engine ?: return@launch
             val app = getApplication<Application>()
             if (!Shutterkeep.linked(app)) {
-                say("Link LightCraft to Shutterkeep first: menu › Shutterkeep")
+                say("Link LightCraft to Shutterkeep first: Settings › Shutterkeep")
                 return@launch
             }
             suspend fun here(): PhotoInfo? {
@@ -1832,11 +2030,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (info != null) refreshPhotos()
             }
             if (info == null) {
-                say("LightCraft doesn't have this photo yet. Try again once it has read the library: menu › Shutterkeep")
+                say("LightCraft doesn't have this photo yet. Try again once it has read the library: tap the line under Photos to see how far it is")
                 return@launch
             }
             if (editor?.photoId == info.id) return@launch
-            showHomeTab("library")
             openEditor(info)
         }
     }
@@ -1852,70 +2049,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshPhotos()
     }
 
-    /** Show [v] (a view of the library or an album); the filter stays. */
+    /** The Photos tab's filter while an album or trip, which opens unfiltered, is on show. */
+    private var photosFilter = LibraryFilter()
+
+    /** Show [v]: all photos (filtered as they were), an album, a trip, a day or Deleted (all of it). */
     fun showView(v: LibraryView, afterLoad: (() -> Unit)? = null) {
-        val e = engine ?: return
+        val was = view
+        if (was.isLibrary) photosFilter = filter
         view = v
+        phoneFolderOpen = false
+        // (a trip whose days changed keeps its tab)
+        filter = if (v.isLibrary) photosFilter else if (v.key == was.key) filter else LibraryFilter()
         endSelecting()
-        val source = JSONObject().put(
-            "kind",
-            when (v.kind) {
-                "recentlyAdded" -> "recentlyAdded"
-                "deleted" -> "recentlyDeleted"
-                "album" -> "album"
-                else -> "all" // a Shutterkeep trip or day: all photos, narrowed to its own
-            },
-        )
-        v.albumId?.let { source.put("id", it.toLong()) }
+        if (!v.isLibrary) choosing = null
+        putTab(if (v.isLibrary) "photos" else "albums")
         viewModelScope.launch {
-            runCatching { e.command { execute("library.source", source.toString()) } }.onFailure { say(it.message) }
             applyFilter()
             afterLoad?.invoke()
         }
     }
 
     fun updateFilter(f: LibraryFilter) {
+        // (what matches is read from its top)
+        if (f != filter) toTop++
         filter = f
         viewModelScope.launch { applyFilter() }
     }
 
-    /** The filter sheet's choices, the search words and the view's own condition (edited or not), as one engine filter. */
+    /**
+     * The view's list, filtered: from what is listed already when that will do (all photos and the
+     * trips and days, which are parts of them), else asked of the engine.
+     */
     private suspend fun applyFilter() {
-        val e = engine ?: return
-        val f = filter
-        val json = JSONObject()
-        if (f.rating > 0) json.put("rating", f.rating).put("ratingOp", f.ratingOp)
-        f.flag?.let { json.put("flag", it) }
-        f.kind?.let { json.put("kind", it) }
-        f.camera?.let { json.put("camera", it) }
-        f.person?.let { json.put("person", it) }
-        f.place?.let { json.put("place", it) }
-        f.keyword?.let { json.put("keyword", it) }
-        if (f.text.isNotBlank()) json.put("text", f.text.trim())
-        val edited = f.edited ?: when (view.kind) {
-            "edited" -> true
-            "unedited" -> false
-            else -> null
+        val want = listKey()
+        if (want != listedFor && want == wholeKey && whole.isNotEmpty()) {
+            unstacked = whole
+            listedFor = want
         }
-        edited?.let { json.put("edited", it) }
-        runCatching {
+        if (want == listedFor) makeGrid()
+        val e = engine ?: return
+        val source = listSource(view).toString()
+        val narrow = listFilter(filter)
+        val changed = runCatching {
             e.command {
-                execute("library.clearFilter", "{}")
-                if (json.length() > 0) execute("library.filter", json.toString())
+                if (engineList.ifEmpty { wholeKey } == want) false
+                else {
+                    execute("library.source", source)
+                    execute("library.clearFilter", "{}")
+                    if (narrow.isNotEmpty()) execute("library.filter", narrow)
+                    engineList = want
+                    true
+                }
             }
-        }.onFailure { say(it.message) }
-        refreshPhotos()
+        }.onFailure { say(it.message) }.getOrDefault(true)
+        if (changed) refreshPhotos()
     }
 
-    /** Sort by [key] (the sort sheet's keys), keeping the direction. */
-    fun sortBy(key: String) {
+    /** Sort by [key] (as the engine names it), the newest, latest or most first, or the other way round. */
+    fun sortBy(key: String, newest: Boolean) {
         sortKey = key
-        applySort()
-    }
-
-    /** The sort sheet's Reverse order. */
-    fun reverseSort() {
-        newestFirst = !newestFirst
+        newestFirst = newest
+        toTop++
         applySort()
     }
 
@@ -1927,18 +2121,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refreshPhotos()
         }
     }
-
-    fun setJustifiedGrid(on: Boolean) {
-        justified = on
-        prefs.edit().putBoolean("justified", on).apply()
-    }
-
-    /** `none`, `year`, `month`, `day` or `hour`. */
-    fun setSegments(unit: String) {
-        segmentBy = unit
-        prefs.edit().putString("segmentBy", unit).apply()
-    }
-
 
     /** A new album named [name], with the selected photos in it when selecting. */
     fun createAlbum(name: String) {
@@ -2188,7 +2370,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 CloudLibrary.albums().collect { a ->
                     skAlbums = a
                     countTiles()
+                    makeDesk()
                     if (a != null) followTripView(a)
+                    // (the headings name the trips)
+                    makeGrid()
                 }
             }
         }
@@ -2201,13 +2386,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (v.kind != "shutterkeep") return
         val trip = v.trip?.let { a.trip(it) }
         val next = when {
-            v.trip != null && trip == null -> LibraryView.ALL
+            v.trip != null && trip == null -> null
             trip != null -> tripView(trip, v.day)
-            v.day != null -> a.day(v.day)?.let(::dayView) ?: LibraryView.ALL
+            v.day != null -> a.day(v.day)?.let(::dayView)
             else -> return
         }
         // unchanged (most refreshes): the grid and a selection stay as they are
-        if (next != v) showView(next)
+        if (next == null) closeAlbum() else if (next != v) showView(next)
     }
 
     private fun tripView(trip: SkTrip, day: String?): LibraryView {
@@ -2224,24 +2409,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The trip on screen, as the trips now have it. */
     val shownTrip: SkTrip? get() = view.trip?.let { skAlbums?.trip(it) }
-
-    /** A trip's photos under a heading per day ("Day 2 · Fri 13 Jun · Venice"); null when no trip is shown. */
-    fun tripSegments(): List<Segment>? {
-        val trip = shownTrip ?: return null
-        val byId = unstacked.associateBy { it.id }
-        val s = if (stacking) stacks else PhotoStacks.NONE
-        return trip.days.mapIndexedNotNull { i, d ->
-            if (view.day != null && view.day != d.album) return@mapIndexedNotNull null
-            val list = s.arrange(d.photos.mapNotNull { byId[it.toULong()] }).items
-            if (list.isEmpty()) null else Segment("trip:${d.album}", "Day ${i + 1} · " + dayHeading(d), list)
-        }
-    }
-
-    private fun dayHeading(d: SkDay): String {
-        val date = d.day ?: return d.label
-        val rest = d.label.substringAfter(" · ", "")
-        return date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.getDefault())) + if (rest.isNotEmpty()) " · $rest" else ""
-    }
 
     /** Change the trips and save them for every device; [done] says what happened. */
     private fun changeTrips(done: String, change: (com.githin.nikontransfer.cloud.AlbumFolders, com.githin.nikontransfer.cloud.MediaLibrary, java.time.LocalDate, Long) -> Unit) {
@@ -2361,6 +2528,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selected = ids
     }
 
+    /** All photos of a heading, or (all chosen already) none of them. */
+    fun toggleSection(s: GridSection) {
+        val ids = s.photos.map { it.id }
+        selected = if (selected.containsAll(ids)) selected - ids.toSet() else selected + ids
+    }
+
     fun toggleSelected(id: ULong) {
         selected = if (id in selected) selected - id else selected + id
     }
@@ -2395,6 +2568,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess { depth ->
                     if (done) endSelecting()
                     after?.invoke(depth)
+                    // (what changed goes to the library's other devices at once)
+                    shareEdits((0 until ids.length()).map { ids.getLong(it).toULong() })
                 }
                 .onFailure { say(it.message) }
             refreshPhotos()
@@ -2485,7 +2660,196 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun flagSelected(flag: String) = onSelected("photo.flag", JSONObject().put("flag", flag), done = false)
 
-    fun pasteToSelected() = onSelected("develop.paste") { say("Settings pasted") }
+    private fun chosen(n: Int) = if (n == 1) "1 photo" else "$n photos"
+
+    fun pasteToSelected() {
+        val n = selected.size
+        onSelected("develop.paste") { depth -> sayUndoable("Edit pasted on ${chosen(n)}", depth) }
+    }
+
+    /** The chosen photos as they were shot (their edits wait on Undo, and in each photo's history). */
+    fun resetSelected() {
+        val n = selected.size
+        onSelected("develop.reset") { depth -> sayUndoable("Edits removed from ${chosen(n)}", depth) }
+    }
+
+    /** What is being done to the chosen photos ("Finding the subject: 2 of 5"; null: nothing). */
+    var batchBusy by mutableStateOf<String?>(null)
+        private set
+
+    /** [preset] on every chosen photo; when its masks are for the subject or sky, each photo's own is found first. */
+    fun presetOnSelected(preset: PresetInfo) {
+        val e = engine ?: return
+        val ids = selected.toList()
+        if (ids.isEmpty() || batchBusy != null) return
+        preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) }?.let {
+            aiPrompt = AiPrompt(it, null, preset) { presetOnSelected(preset) }
+            return
+        }
+        batchBusy = "Applying ${preset.name}…"
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            var missed = 0
+            if (preset.selects.isNotEmpty()) {
+                val what = if ("subject" in preset.selects) "Finding the subject" else "Finding the sky"
+                ids.forEachIndexed { i, id ->
+                    batchBusy = "$what: ${i + 1} of ${ids.size}"
+                    runCatching {
+                        // (a photo whose original isn't here is looked at on its preview)
+                        photoInfo(id)?.let { withContext(Dispatchers.IO) { prepareOpening(app, e, it) } }
+                        withContext(aiRuns) { aiSelect.fill(e.session, id, preset.selects) }
+                    }.onFailure {
+                        Log.w(TAG, "a preset's masks", it)
+                        missed++
+                    }
+                }
+            }
+            batchBusy = null
+            onSelected("preset.apply", JSONObject().put("id", preset.id)) { depth ->
+                sayUndoable("${preset.name} on ${chosen(ids.size)}" + if (missed > 0) ". The mask couldn't be fitted to $missed" else "", depth)
+            }
+        }
+    }
+
+    /**
+     * The chosen photos ([ids]) saved as files, in the background, as the last export was: those of
+     * the Shutterkeep library into their album's `Edited` folder, the others into Pictures/LightCraft.
+     */
+    fun saveAsFiles(ids: Collection<ULong> = selected) {
+        if (ids.isEmpty()) return
+        val app = getApplication<Application>()
+        BatchSaveWorker.start(app, ids.map { it.toLong() }, exportChoice.json())
+        val linked = Shutterkeep.linked(app)
+        say(if (linked) "Saving ${chosen(ids.size)}. They go to Shutterkeep one by one." else "Saving ${chosen(ids.size)} to Pictures/LightCraft")
+        if (selecting) endSelecting()
+    }
+
+    // ------------------------------------------------------------- choosing photos one by one
+
+    /** Going through photos one by one, to pick and reject: which, and the one on screen. */
+    class Choosing(val title: String, val ids: List<ULong>, first: Int) {
+        var at by mutableIntStateOf(first)
+        /** What was marked, for Undo: the photo, its flag before. */
+        val undo = mutableStateListOf<Pair<ULong, PhotoFlag>>()
+    }
+
+    var choosing by mutableStateOf<Choosing?>(null)
+        private set
+
+    /** The grid's photos one by one, from [from], or from the first without a mark. */
+    fun startChoosing(from: ULong? = null) {
+        val shown = photos
+        if (shown.isEmpty()) return
+        endSelecting()
+        val first = from?.let { f -> shown.indexOfFirst { it.id == f } }?.takeIf { it >= 0 }
+            ?: shown.indexOfFirst { grid.marksOf(it).let { m -> !m.pick && !m.reject } }.takeIf { it >= 0 } ?: 0
+        choosing = Choosing(view.name, shown.map { it.id }, first)
+    }
+
+    fun endChoosing() {
+        val c = choosing ?: return
+        choosing = null
+        if (c.undo.isNotEmpty()) shareEdits(c.undo.map { it.first }.toSet())
+    }
+
+    /** The photo [id] as the library has it now (its marks change while it is looked at). */
+    fun shownPhoto(id: ULong): PhotoInfo? = photos.firstOrNull { it.id == id } ?: whole.firstOrNull { it.id == id }
+
+    /** Mark photo [id] (with its pair's other file): a flag, or stars. */
+    private fun mark(id: ULong, command: String, params: JSONObject) {
+        val e = engine ?: return
+        params.put("ids", JSONArray(withPartners(listOf(id)).map { it.toLong() }))
+        viewModelScope.launch {
+            runCatching { e.command { execute(command, params.toString()) } }.onFailure { say(it.message) }
+            refreshPhotos()
+        }
+    }
+
+    /** Pick, reject or clear (`pick`, `reject`, `none`) the photo on screen, and on to the next. */
+    fun chooseFlag(flag: String) {
+        val c = choosing ?: return
+        val id = c.ids.getOrNull(c.at) ?: return
+        c.undo += id to (shownPhoto(id)?.flag ?: PhotoFlag.UNFLAGGED)
+        mark(id, "photo.flag", JSONObject().put("flag", flag))
+        if (c.at < c.ids.lastIndex) c.at++
+    }
+
+    fun chooseStars(stars: Int) {
+        val c = choosing ?: return
+        val id = c.ids.getOrNull(c.at) ?: return
+        mark(id, "photo.rate", JSONObject().put("rating", if (shownPhoto(id)?.rating?.toInt() == stars) 0 else stars))
+    }
+
+    /** The last mark taken back, its photo on screen again. */
+    fun undoChoice() {
+        val c = choosing ?: return
+        val (id, flag) = c.undo.removeLastOrNull() ?: return
+        mark(id, "photo.flag", JSONObject().put("flag", when (flag) { PhotoFlag.PICK -> "pick"; PhotoFlag.REJECT -> "reject"; else -> "none" }))
+        c.ids.indexOf(id).takeIf { it >= 0 }?.let { c.at = it }
+    }
+
+    /** Photo [id] at the screen's size, with its edits; from its preview while its original isn't here. */
+    suspend fun largePicture(id: ULong, size: IntSize): ImageBitmap? {
+        val e = engine ?: return null
+        val p = shownPhoto(id) ?: return null
+        val app = getApplication<Application>()
+        // (nothing is downloaded whole just to look at a photo)
+        if (withContext(Dispatchers.IO) { prepareOpening(app, e, p) } == Opening.DOWNLOAD) return null
+        return withContext(e.viewRenders) {
+            runCatching { e.session.renderView(id, size.width.toUInt(), size.height.toUInt(), false, false, null).toImageBitmap() }.getOrNull()
+        }
+    }
+
+    /** The photo opened last and when, for the Edits tab's Carry on (null: none, or gone). */
+    var lastOpen by mutableStateOf<Pair<PhotoInfo, Long>?>(null)
+        private set
+
+    fun readLastOpen() {
+        val id = prefs.getLong("lastOpen", -1L).takeIf { it >= 0 } ?: return
+        viewModelScope.launch { lastOpen = photoInfo(id.toULong())?.let { it to prefs.getLong("lastOpenAt", 0L) } }
+    }
+
+    /** Open [p] from a list of its own ([among]): swipes go through that. */
+    fun editFrom(p: PhotoInfo, among: List<PhotoInfo>) {
+        walk = among.map { it.id }
+        openEditor(p, walking = true)
+    }
+
+    /** The first pick of the album on show without an edit, the others a swipe away. */
+    fun editPicks() {
+        val todo = photos.filter { p -> grid.marksOf(p).let { it.pick && !it.edited } }
+        todo.firstOrNull()?.let { editFrom(it, todo) }
+    }
+
+    /** Whether LightCraft is linked to a Shutterkeep library. */
+    val linkedLibrary: Boolean get() = Shutterkeep.linked(getApplication())
+
+    suspend fun decode(jpeg: ByteArray): ImageBitmap? = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap() }.getOrNull() }
+
+    // ------------------------------------------------------------- HDR sets waiting for an answer
+
+    /** The sets found in the trip or day on show that nobody has answered yet. */
+    val setsToCheck: List<CloudLibrary.AskingSet>
+        get() {
+            val days = shownTrip?.days?.filter { view.day == null || it.album == view.day }?.map { it.album } ?: listOfNotNull(view.day)
+            return if (days.isEmpty()) emptyList() else days.flatMap { askingSets[it].orEmpty() }
+        }
+
+    fun answerSet(set: CloudLibrary.AskingSet, merge: Boolean) {
+        answered = answered + set.key
+        askingSets = askingSets.mapValues { (_, l) -> l.filter { it.key != set.key } }
+        viewModelScope.launch {
+            runCatching { MergeWorker.answer(getApplication(), set.key, merge) }
+                .onSuccess { if (merge) say("Merging in the background. The merged photo takes the place of its shots.") }
+                .onFailure {
+                    answered = answered - set.key
+                    askingSets = without(CloudLibrary.asking().value)
+                    say("Not saved: ${it.message ?: it.javaClass.simpleName}")
+                }
+        }
+    }
+
+    private fun without(sets: Map<String, List<CloudLibrary.AskingSet>>) = sets.mapValues { (_, l) -> l.filter { it.key !in answered } }
 
     fun addSelectedToAlbum(album: AlbumInfo) =
         onSelected("album.addPhotos", JSONObject().put("id", album.id.toLong())) { say("Added to ${album.name}") }
@@ -2574,7 +2938,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             deviceTotal = stat?.totalBytes ?: 0L,
             deviceFree = stat?.availableBytes ?: 0L,
             libraryBytes = library?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L,
-            photos = photos.size,
+            photos = whole.size,
             libraryPath = library?.absolutePath ?: "The demo library (in memory)",
         )
     }
@@ -2596,7 +2960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val used = it.optLong("engineBytes", it.optLong("engine_bytes"))
                 appendLine("Memory: ${used shr 20} MB cached of a ${it.optLong("budget") shr 20} MB budget")
             }
-            appendLine("${photos.size} photos in the library")
+            appendLine("${whole.size} photos in the library")
             e.problem?.let { appendLine("Library problem: $it") }
             appendLine()
             append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0.")
@@ -2605,7 +2969,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ editor
 
-    fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null) {
+    /** Open [p]; [walking]: a swipe from the photo before it, among the same photos. */
+    fun openEditor(p: PhotoInfo, device: DeviceOrigin? = null, walking: Boolean = false) {
+        if (!walking) walk = photos.map { it.id }.let { shown -> if (tileOf(p.id) in shown) shown else listOf(p.id) }
         val e = engine ?: run {
             // tapped on the kept grid while the library still opens: opens once it has
             if (waitingToOpen?.isActive == true) return
@@ -2613,7 +2979,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             waitingToOpen = viewModelScope.launch {
                 lightcraft.engine.await().getOrNull() ?: return@launch
                 while (!listFromLibrary) delay(100)
-                unstacked.firstOrNull { it.id == p.id }?.let { openEditor(it, device) }
+                whole.firstOrNull { it.id == p.id }?.let { openEditor(it, device) }
             }
             return
         }
@@ -2667,6 +3033,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         ed.image = thumbnails.peek(thumbnailKey(p)) // a stand-in until the view is rendered
         editor = ed
+        if (device == null) prefs.edit().putLong("lastOpen", p.id.toLong()).putLong("lastOpenAt", System.currentTimeMillis()).apply()
         watchEdits(ed)
         if (prepare == null) ed.ready = true
         viewModelScope.launch {
@@ -2675,7 +3042,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 Opening.CLOUD -> if (editor === ed) startCloud(e, ed)
                 Opening.DOWNLOAD -> {
                     if (editor === ed) editor = null
-                    downloadThen(e, p) { openEditor(it) }
+                    downloadThen(e, p) { openEditor(it, walking = true) }
                     return@launch
                 }
             }
@@ -2918,39 +3285,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * decoded, view rendered and cached), as the desktop does, so swiping to them is instant.
      */
     private fun prefetchNeighbours(e: Engine, ed: EditorState, width: Int, height: Int) {
-        val shown = gridPhotos()
-        val tile = tileOf(ed.photoId)
-        val i = shown.indexOfFirst { it.id == tile }
-        if (i < 0) return
-        for (n in listOfNotNull(shown.getOrNull(i + 1), shown.getOrNull(i - 1))) {
+        for (n in listOfNotNull(neighbourInfo(1), neighbourInfo(-1))) {
             if (!prefetched.add("${n.id}:${n.settingsHash}:${width}x$height")) continue
             viewModelScope.launch(e.prefetch) { runCatching { e.session.prefetchView(n.id, width.toUInt(), height.toUInt()) } }
         }
     }
 
-    private var gridCache: Pair<List<Any?>, List<PhotoInfo>>? = null
-
     /**
-     * The library photos in the order the grid shows them. A trip is shown day by day, oldest day
-     * first, which is not the library's sort order, so swiping follows this list, not [photos].
+     * The tiles a swipe in the editor walks through: the grid's, as they were when the editor opened.
+     * (Working through "To edit", a photo leaves that list with its first edit; its neighbours are
+     * still the ones the grid showed.)
      */
-    private fun gridPhotos(): List<PhotoInfo> {
-        val key = listOf(photos, view, skAlbums)
-        gridCache?.let { (k, list) -> if (k.indices.all { k[it] === key[it] }) return list }
-        val list = tripSegments()?.flatMap { it.photos } ?: photos
-        gridCache = key to list
-        return list
-    }
+    private var walk: List<ULong> = emptyList()
 
     /** The library photo a swipe in the editor would open (+1 next, −1 previous), for its preview; none for a gallery photo. */
     fun neighbourInfo(step: Int): PhotoInfo? {
         val ed = editor ?: return null
         if (ed.device != null) return null
-        val shown = gridPhotos()
-        val tile = tileOf(ed.photoId)
-        val i = shown.indexOfFirst { it.id == tile }
-        return if (i < 0) null else shown.getOrNull(i + step)
+        val i = walk.indexOf(tileOf(ed.photoId)).takeIf { it >= 0 } ?: walk.indexOf(ed.photoId)
+        val id = if (i < 0) return null else walk.getOrNull(i + step) ?: return null
+        return photos.firstOrNull { it.id == id } ?: whole.firstOrNull { it.id == id }
     }
+
+    /** "3 of 9": where the open photo is among them (0 when it isn't one of them), and how many there are. */
+    fun walkPlace(): Pair<Int, Int> = (editor?.let { ed -> walk.indexOf(tileOf(ed.photoId)).takeIf { it >= 0 } ?: walk.indexOf(ed.photoId) } ?: -1) + 1 to walk.size
 
     /** There's a photo a swipe that way would open (+1 next, −1 previous). */
     fun hasNeighbour(step: Int): Boolean {
@@ -2980,17 +3338,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             openDevicePhoto(next)
             return
         }
-        val shown = gridPhotos()
-        val tile = tileOf(ed.photoId)
-        val i = shown.indexOfFirst { it.id == tile }
-        if (i < 0) return
-        val next = shown.getOrNull(i + step) ?: return
+        val next = neighbourInfo(step) ?: return
         val e = engine ?: return
         if (ed.adjusting != null) {
             ed.adjusting = null
             viewModelScope.launch { runCatching { e.command { endAdjustment() } } }
         }
-        openEditor(next)
+        openEditor(next, walking = true)
     }
 
     /** A main tool: opens it, or closes it when it is open (back to just the photo and the row). Crop is a mode. */
@@ -3270,7 +3624,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { AiModels.download(getApplication(), p.feature) { d, _ -> p.done = d } }
                 .onSuccess {
                     if (aiPrompt === p) aiPrompt = null
-                    if (p.preset != null) applyPreset(p.preset) else runAi(p.feature, p.op)
+                    if (p.then != null) p.then.invoke() else if (p.preset != null) applyPreset(p.preset) else runAi(p.feature, p.op)
                 }
                 .onFailure {
                     if (it is CancellationException) return@onFailure
@@ -4874,8 +5228,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         /** How long a photo Shutterkeep asks for is waited for, while the library is read. */
         const val OPEN_ENTRY_MS = 180_000L
 
-        /** The grid's photo sizes, against the middle one, as the reference's pinch steps (0.15, 0.22, 0.30, 0.45, 0.90 of its scale). */
-        val GRID_SIZES = listOf(0.5f, 0.733f, 1f, 1.5f, 3f)
+        /** The Edits tab's lists are made again this long after the last change (ms). */
+        const val DESK_AFTER_MS = 250L
+        val homeTabs = listOf("photos", "albums", "edits", "settings")
+        val albumPages = listOf("trips", "days", "mine", "phone")
 
         /** The most photos the system is asked to delete at once. */
         const val DELETE_BATCH = 500

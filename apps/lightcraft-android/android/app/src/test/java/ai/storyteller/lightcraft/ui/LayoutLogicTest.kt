@@ -2,9 +2,7 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.CropFrame
 import ai.storyteller.lightcraft.core.DevelopControl
-import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.SliderTrack
-import ai.storyteller.lightcraft.core.PhotoInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
@@ -12,51 +10,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** The screens' pure helpers: the grid's days and the white balance selector's point on the photo. */
+/** The screens' pure helpers: the grid's rows and the white balance selector's point on the photo. */
 class LayoutLogicTest {
-    private fun photo(id: Int, captured: String?, aspect: Double = 1.5) = PhotoInfo(
-        id.toULong(), "IMG_$id.jpg", "JPEG", false, 4000u, 3000u, captured, 0u, PhotoFlag.UNFLAGGED, false, 0u, "", "", "", aspect, "2026-10-01T10:00:00", null,
-    )
-
-    private val days = listOf(
-        photo(1, "2025-09-10T18:00:00"),
-        photo(2, "2025-09-10T09:30:00"),
-        photo(3, "2025-09-09T12:00:00"),
-        photo(4, "2024-12-31T23:00:00"),
-    )
-
-    @Test
-    fun photosSegmentByTheUnitOfTheSortDate() {
-        val byDay = segments(days, "captureDate", "day")
-        assertEquals(listOf("2025-09-10", "2025-09-09", "2024-12-31"), byDay.map { it.key })
-        assertEquals(listOf(2, 1, 1), byDay.map { it.photos.size })
-        assertEquals(listOf(1, 2), byDay[0].photos.map { it.id.toInt() })
-        assertEquals(listOf("2025-09", "2024-12"), segments(days, "captureDate", "month").map { it.key })
-        assertEquals(listOf("2025", "2024"), segments(days, "captureDate", "year").map { it.key })
-        assertEquals(4, segments(days, "captureDate", "hour").size)
-        // every photo here was imported at the same hour
-        assertEquals(1, segments(days, "importDate", "day").size)
-    }
-
-    @Test
-    fun noSegmentsWithoutAUnitOrADateSort() {
-        listOf(segments(days, "captureDate", "none"), segments(days, "fileName", "day")).forEach {
-            assertEquals(1, it.size)
-            assertEquals(null, it[0].label)
-            assertEquals(4, it[0].photos.size)
-        }
-        assertEquals(0, segments(emptyList(), "captureDate", "day").size)
-    }
-
-    @Test
-    fun photosWithoutAUsableDateShareOneHeading() {
-        val runs = segments(listOf(photo(1, null), photo(2, "not a date"), photo(3, "")), "captureDate", "day")
-        assertEquals(1, runs.size)
-        assertEquals("", runs[0].key)
-        assertEquals("Unknown date", runs[0].label)
-        assertEquals(3, runs[0].photos.size)
-    }
-
     @Test
     fun justifiedRowsFillTheWidthAtMostTheTargetTall() {
         // four 3:2 photos in a 400 wide grid, 120 tall at most, gaps of 4
@@ -66,12 +21,6 @@ class LayoutLogicTest {
         // the rest keeps the target height, at the left
         assertEquals(GridRow(3, 5, 120f), rows[1])
         assertEquals(0, justify(listOf(1.0), 0f, 120f, 4f).size)
-    }
-
-    @Test
-    fun squareRowsHoldColumnsEach() {
-        assertEquals(listOf(GridRow(0, 4, 100f), GridRow(4, 8, 100f), GridRow(8, 9, 100f)), squareRows(9, 4, 100f))
-        assertEquals(0, squareRows(3, 0, 100f).size)
     }
 
     @Test

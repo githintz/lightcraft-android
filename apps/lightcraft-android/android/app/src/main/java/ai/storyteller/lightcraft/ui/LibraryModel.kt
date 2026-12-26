@@ -1,6 +1,5 @@
 package ai.storyteller.lightcraft.ui
 
-import ai.storyteller.lightcraft.core.PhotoInfo
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -19,11 +18,14 @@ data class LibraryView(
     /** The Shutterkeep day album shown (alone, or a day of [trip]). */
     val day: String? = null,
 ) {
+    /** Tells it from every other view (a trip keeps it when days join it). */
+    val key: String get() = listOf(kind, albumId ?: "", trip ?: "", day ?: "").joinToString("/")
+
+    /** All photos: the Photos tab. The others open from the albums. */
+    val isLibrary: Boolean get() = kind == "all"
+
     companion object {
-        val ALL = LibraryView("all", "All photos")
-        val EDITED = LibraryView("edited", "Your edits")
-        val UNEDITED = LibraryView("unedited", "Unedited")
-        val RECENT = LibraryView("recentlyAdded", "Recently added")
+        val ALL = LibraryView("all", "Photos")
         val DELETED = LibraryView("deleted", "Deleted")
 
         fun album(id: ULong, name: String) = LibraryView("album", name, id)
@@ -40,7 +42,7 @@ data class LibraryFilter(
     val ratingOp: String = "atLeast",
     /** `pick`, `none` (unflagged) or `reject`. */
     val flag: String? = null,
-    /** `image`, `raw` or `video`. */
+    /** `raw`, `image` (JPEG and the like), `video`, `hdr` or `panorama`. */
     val kind: String? = null,
     val camera: String? = null,
     val person: String? = null,
@@ -48,12 +50,15 @@ data class LibraryFilter(
     val place: String? = null,
     val keyword: String? = null,
     val edited: Boolean? = null,
+    /** Taken on or after, and on or before, these days ("2026-12-26"). */
+    val from: String? = null,
+    val until: String? = null,
     /** The search field's words. */
     val text: String = "",
 ) {
     /** The sheet's own choices narrow the view (the filter button turns blue; the search shows apart). */
     val narrowed: Boolean
-        get() = rating > 0 || flag != null || kind != null || camera != null || person != null || place != null || keyword != null || edited != null
+        get() = rating > 0 || flag != null || kind != null || camera != null || person != null || place != null || keyword != null || edited != null || from != null || until != null
 
     val active: Boolean
         get() = narrowed || text.isNotBlank()
@@ -71,58 +76,9 @@ val sortKeys = listOf(
 /** "Segment by" choices: none, or how much of the date starts a new heading. */
 val segmentUnits = listOf("none" to "None", "year" to "Year", "month" to "Month", "day" to "Day", "hour" to "Hour")
 
-/** Photos of the grid under one heading ([label] null: no heading, the grid isn't segmented). */
-class Segment(val key: String, val label: String?, val photos: List<PhotoInfo>)
-
 private val dayFormat: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG)
 
-/** The date the sort orders [p] by (ISO 8601), or null when the sort isn't by a date. */
-private fun sortDate(p: PhotoInfo, sortKey: String): String? = when (sortKey) {
-    "captureDate" -> p.captured.orEmpty()
-    "importDate" -> p.imported
-    "editDate" -> p.modified ?: p.imported
-    else -> null
-}
-
-/**
- * The grid's photos (already in sort order) cut into segments at each new year, month, day or
- * hour of the date the sort uses. Not segmented (one segment without a heading) for `none` or a
- * sort that isn't by date.
- */
-fun segments(photos: List<PhotoInfo>, sortKey: String, unit: String): List<Segment> {
-    val length = when (unit) {
-        "year" -> 4
-        "month" -> 7
-        "day" -> 10
-        "hour" -> 13
-        else -> 0
-    }
-    if (length == 0 || photos.isEmpty() || sortKeys.none { it.first == sortKey } || sortDate(photos.first(), sortKey) == null) {
-        return if (photos.isEmpty()) emptyList() else listOf(Segment("", null, photos))
-    }
-    val out = mutableListOf<Segment>()
-    var key: String? = null
-    var run = mutableListOf<PhotoInfo>()
-    fun flush() {
-        val k = key ?: return
-        out += Segment(k, segmentLabel(k), run)
-    }
-    for (p in photos) {
-        val k = sortDate(p, sortKey)?.takeIf { validDate(it) }?.take(length).orEmpty()
-        if (k != key) {
-            flush()
-            key = k
-            run = mutableListOf()
-        }
-        run += p
-    }
-    flush()
-    return out
-}
-
-private fun validDate(iso: String) = iso.length >= 10 && runCatching { LocalDate.parse(iso.take(10)) }.isSuccess
-
-/** A segment's heading: `2025`, `September 2025`, `September 10, 2025` or `September 10, 2025, 2 PM`. */
+/** A day's heading on the phone's own photos: `2025`, `September 2025`, `September 10, 2025` or `September 10, 2025, 2 PM`. */
 fun segmentLabel(key: String): String = runCatching {
     when (key.length) {
         4 -> key
@@ -135,7 +91,7 @@ fun segmentLabel(key: String): String = runCatching {
     }
 }.getOrDefault("Unknown date")
 
-/** One row of the grid: photos [start] until [end] of a segment, [height] dp tall. */
+/** One row of the grid: photos [start] until [end] of a section, [height] dp tall. */
 data class GridRow(val start: Int, val end: Int, val height: Float)
 
 /**
@@ -161,10 +117,6 @@ fun justify(aspects: List<Double>, width: Float, target: Float, gap: Float): Lis
     if (start < aspects.size) rows += GridRow(start, aspects.size, target)
     return rows
 }
-
-/** A square grid's rows: [columns] photos each, [cell] dp tall. */
-fun squareRows(count: Int, columns: Int, cell: Float): List<GridRow> =
-    if (columns <= 0) emptyList() else (0 until count step columns).map { GridRow(it, minOf(it + columns, count), cell) }
 
 /** What Local storage shows: the phone's space (bytes) and what LightCraft's library takes. */
 class StorageInfo(val deviceTotal: Long, val deviceFree: Long, val libraryBytes: Long, val photos: Int, val libraryPath: String)

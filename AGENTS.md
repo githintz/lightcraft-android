@@ -95,14 +95,28 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
-| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`) | the library's trips (`meta.folders`) and day albums by year in the albums menu; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
+| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`, `ui/AlbumsTab.kt`) | the library's trips (`meta.folders`) and day albums by year on the Albums tab; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 | `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
 | `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
 | `ai/AiSelect.kt` `fill`, engine `ai_selections.rs` | presets whose masks select the subject, background or sky: worked out on each photo by the phone's models (`PresetInfo.selects`, `set_selection`) before the preset is applied, previewed or exported with; the engine keeps the last 24 |
 | `ui/PresetGaps.kt` | after Import Presets: what a preset had that LightCraft can't do, in plain words |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `PhotoStacks.kt` (+ `ui/StackChips.kt`) | merges and RAW+JPG pairs as one tile: made at each refresh from the media list and the merge records, kept in `shutterkeep/stacks.bin`; `arrange` folds a view's list |
+| `EditedFiles.kt`, `BatchSaveWorker.kt` | which photos have their edit saved as a file (the Edits tab lists the others); saving several photos as files in the background, one after the other |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
+
+**The library's screens** (`ui/`, our own; the editor is upstream's with our changes):
+
+| File | What it does |
+|---|---|
+| `LibraryHome.kt` | the shell: four tabs (Photos, Albums, Edits, Settings), the layout by the window's width (`LibraryLayout`: under 600 dp tabs below, from 600 at the side, from 840 albums beside the photos and sheets at the side), what Back does, which sheet is open |
+| `LibraryPlan.kt` | the pure part, tested in `LibraryPlanTest`: filters and chips, headings, counts, rows (`GridRows`), the steps of a pinch (`PhotoSteps`, `PinchSteps`), the date handle, the search |
+| `LibraryLook.kt` | colours (as in Shutterkeep, with an accent to choose), icons and the small parts every screen is made of (`Lk…`) |
+| `PhotosTab.kt` | the grid: a top that slides away (`SlidingPage`), headings that fold, tiles, pinching, the date handle |
+| `AlbumsTab.kt`, `ChoosePage.kt`, `EditsTab.kt`, `SettingsTab.kt` | trips, days, own albums, the phone's photos and an album's page; picking one by one; what to edit next; settings and the Shutterkeep sheet |
+| `LibraryFilters.kt`, `SearchPage.kt`, `SelectBar.kt` | the one sheet for filters and view; the search; what can be done with several photos |
+
+The grid is made away from the screen (`AppViewModel.makeGrid` → `LibraryPlan.make`): a filter LightCraft can answer itself doesn't ask the engine.
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
 
@@ -202,6 +216,21 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — A new library: four tabs, for phone and tablet (Claude, CI dev-79)
+- What and why: the owner found the library cluttered on a small screen and asked for something closer to Shutterkeep, for tablets too, with a pinch that changes the size of the photos. Built as in the approved mockup. The ☰ menu, the three menus of the grid,
+  the title's album menu and the Gallery tab are gone: Photos, Albums (Trips, Days, Mine, Phone), Edits and Settings take their place. New: a top that slides away, day headings that fold (with their trip), chips, one sheet for filters and view, a date handle, search for
+  trips and days, a trip's page (All, Picks, To edit, Edited; HDR sets can be answered there), picking one by one, the Edits tab, a preset or saving as files for several photos, "Stop for now" for a refresh.
+- Pinching: six steps (1, 2, 3, 4, 5, 7 across on a phone), taken while the fingers move; the photo under them stays there. The phone's own photos do the same.
+- Decisions: the layout goes by the window's width only, so split screen gets the phone's. A stack has the marks of all its photos. A new filter or order begins at the top. Changing the width keeps the first photo in place.
+- When changing code: see "The library's screens" above. `LcSheet` inside the library draws the library's own sheet (`LocalLibraryLook`). A state that `init` follows has to be declared above it in `AppViewModel`.
+- An answer to an HDR set is written as Shutterkeep writes it (`MergeWorker.answer`). No format change.
+- Files: the ones in that table (new), `shutterkeep/EditedFiles.kt`, `BatchSaveWorker.kt` (new), `CloudLibrary.kt`, `MergeWorker.kt`, `ui/AppViewModel.kt`, `DeviceTab.kt`, `LibrarySheets.kt`, `ShutterkeepAlbums.kt`, `DrawerPages.kt`, `Overlays.kt`, `LibraryModel.kt`; `ui/LibraryScreen.kt` is gone;
+  `.github/scripts/smoke.sh`, `docs/shutterkeep.md`. Tests: `LibraryPlanTest` (new, 17), `EditedFilesTest` (new, 3).
+- Tests run / results: the app's unit tests pass; the emulator tests compile. The real screens under Robolectric (not committed) at 360 x 780, 800 x 360, 800 x 1200 and 1120 x 720 dp: every tab, sheet and page drawn and looked at, linked and not linked; pinching, holding and dragging to choose, folding, the
+  date handle and Back tried; the earlier tests of stacks, sliders, masks and pinching in the editor pass. 100,000 photos are put under headings in well under a second on a computer.
+- Shared library: no change.
+- Not yet checked (needs phone): how it feels with 93,000 photos; a real tablet; split screen; the phone's own photos with pictures in them (drawn only before access is allowed).
+
 ### 2026-12-26 — Shared library update 2 (Claude, no build)
 - What and why: copying photos to a main account stops with the real reason when that account couldn't be asked how much room it has. Nothing changes in this app.
 - Files: `apps/lightcraft-android/android/lightcraft-cloud/` (synced), `AGENTS.md`.
