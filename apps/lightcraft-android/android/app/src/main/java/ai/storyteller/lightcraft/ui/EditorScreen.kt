@@ -346,6 +346,7 @@ private fun UprightEditor(vm: AppViewModel, ed: EditorState, createPreset: () ->
                 heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
             }
             if (before) BeforePill(Modifier.align(Alignment.TopCenter))
+            else if (ed.tool == null) StackChips(vm, ed, Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { rows.toDp() }).windowInsetsPadding(horizontalInsets))
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -413,6 +414,11 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
                 if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)))
             }
             if (before) Box(Modifier.width(with(density) { photoEnd.toDp() })) { BeforePill(Modifier.align(Alignment.TopCenter)) }
+            if (!before && ed.tool == null) {
+                Box(Modifier.align(Alignment.BottomStart).width(with(density) { photoEnd.toDp() }).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start + WindowInsetsSides.Bottom)).padding(bottom = 8.dp)) {
+                    StackChips(vm, ed, Modifier.align(Alignment.BottomCenter))
+                }
+            }
             if (ed.without != null) {
                 Box(Modifier.width(with(density) { photoEnd.toDp() }).windowInsetsPadding(WindowInsets.statusBars).padding(top = 64.dp)) {
                     heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.TopCenter)) }
@@ -866,7 +872,7 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
                         previous = true
                     }
                     LcMenuDivider()
-                    if (inLibrary && vm.photos.any { it.id == ed.photoId }) {
+                    if (inLibrary && vm.placeOf(ed.photoId) >= 0) {
                         LcMenuItem(LcIcon.Play, "Start Slideshow") {
                             more = false
                             vm.startSlideshow(ed.photoId)
@@ -2010,7 +2016,7 @@ fun ViewOptionsSheet(vm: AppViewModel, onDismiss: () -> Unit) {
  */
 @Composable
 private fun FileInfo(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
-    val at = vm.photos.indexOfFirst { it.id == ed.photoId }
+    val at = vm.placeOf(ed.photoId)
     val variant = vm.fileInfoVariant
     // the library keeps when a photo was added in UTC, without saying so
     val taken = remember(ed.info.captured, ed.info.imported) { ed.info.captured?.let(::takenAt) ?: takenAt(ed.info.imported.take(19) + "Z") }

@@ -21,6 +21,7 @@
         <exclude domain="file" path="shutterkeep/trips.json" />
         <exclude domain="file" path="shutterkeep/trips.seen" />
         <exclude domain="file" path="shutterkeep/albums.bin" />
+        <exclude domain="file" path="shutterkeep/stacks.bin" />
         <exclude domain="file" path="shutterkeep/cull.json" />
         <exclude domain="file" path="shutterkeep/looks" />
     </device-transfer>

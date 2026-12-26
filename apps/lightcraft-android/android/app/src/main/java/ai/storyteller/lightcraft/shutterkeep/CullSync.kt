@@ -100,16 +100,23 @@ class CullState(private val file: File?) {
 
     /**
      * The library's marks that changed since they were last agreed, for photos LightCraft has
-     * ([photoOf]); not one changed here and still waiting (it is saved first).
+     * ([photoOf]); not one changed here and still waiting (it is saved first). A RAW and its JPEG
+     * ([partner]: the pair's other file) are marked as one: Shutterkeep marks the JPEG, the later
+     * mark of either goes for both.
      */
-    fun incoming(marks: Map<String, CullMark>, photoOf: (String) -> Long?): List<Pair<CullMark, Long>> =
-        marks.values.mapNotNull { m ->
-            val photo = photoOf(m.item) ?: return@mapNotNull null
-            if (m.item in out) return@mapNotNull null
-            val a = agreed[m.item]
-            if (a != null && a.modified >= m.modified) return@mapNotNull null
-            if (a == null && m.flag == CullFlag.NONE && m.rating == 0) return@mapNotNull null
-            m to photo
+    fun incoming(marks: Map<String, CullMark>, photoOf: (String) -> Long?, partner: (String) -> String? = { null }): List<Pair<CullMark, Long>> =
+        marks.values.flatMap { m ->
+            val other = partner(m.item)
+            val theirs = other?.let { marks[it] }
+            if (theirs != null && (theirs.modified > m.modified || (theirs.modified == m.modified && other < m.item))) return@flatMap emptyList()
+            if (m.item in out || (other != null && other in out)) return@flatMap emptyList()
+            listOfNotNull(m.item, other).mapNotNull { entry ->
+                val photo = photoOf(entry) ?: return@mapNotNull null
+                val a = agreed[entry]
+                if (a != null && (a.modified >= m.modified || (entry != m.item && a.sameAs(m.flag.key, m.rating)))) return@mapNotNull null
+                if (a == null && m.flag == CullFlag.NONE && m.rating == 0) return@mapNotNull null
+                m.copy(item = entry) to photo
+            }
         }
 
     fun took(m: CullMark) {
@@ -174,10 +181,10 @@ object CullSync {
      * ([photoOf]), except those open in the editor ([busy]); the first time, LightCraft's own flags
      * and stars are offered to the library. Returns how many photos changed here.
      */
-    suspend fun take(context: Context, engine: Engine, folders: AlbumFolders, photoOf: Map<String, Long>, busy: Set<Long>): Int {
+    suspend fun take(context: Context, engine: Engine, folders: AlbumFolders, photoOf: Map<String, Long>, busy: Set<Long>, partner: (String) -> String? = { null }): Int {
         val s = state(context)
         if (s.fresh) offerOwn(context, engine, folders, photoOf)
-        val todo = synchronized(this) { s.incoming(folders.cullMarks(), photoOf::get) }.filter { it.second !in busy }
+        val todo = synchronized(this) { s.incoming(folders.cullMarks(), photoOf::get, partner) }.filter { it.second !in busy }
         var changed = 0
         for (chunk in todo.chunked(CHUNK)) {
             val now = engine.command { chunk.associate { (_, photo) -> photo to photo(photo.toULong()) } }

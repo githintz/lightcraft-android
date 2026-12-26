@@ -431,7 +431,7 @@ private fun MetaField(label: String, value: String, note: String? = null, keepsT
 fun OrganizeSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     // as the reference's: add to an album; from an album, move there instead, or make the photo its cover
     var page by remember { mutableStateOf<String?>(null) }
-    val inAlbum = vm.view.kind == "album" && vm.editor?.let { ed -> ed.device == null && vm.photos.any { it.id == ed.photoId } } == true
+    val inAlbum = vm.view.kind == "album" && vm.editor?.let { ed -> ed.device == null && vm.placeOf(ed.photoId) >= 0 } == true
     LcSheet(onDismiss) {
         when (page) {
             null -> {

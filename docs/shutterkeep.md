@@ -12,6 +12,10 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   appears in LightCraft's library, with the ones Shutterlink sends from the camera. That includes
   every folder except `LightCraft/`, where LightCraft's own saves go. The grid shows each one's
   preview. Only that preview is fetched until you open the photo.
+- **One photo, one tile.** A merged HDR or panorama stands in place of the photos it was made from
+  ("HDR ⧉ 3"), and a raw for the JPEG taken with it ("RAW+JPG"), as in Shutterkeep. Chips under the open
+  photo lead to each part. Stars, flags and removing go to both files of a pair. The grid's options have a
+  switch, **Stack HDRs and RAW+JPG**, that shows every file by itself.
 - **Opening a library photo** is immediate. You edit it from its preview: first the grid's, then
   within a few seconds the largest preview the file embeds (a raw's full-size camera JPEG, read
   without the raw data). Meanwhile the original downloads, checked against the library's content

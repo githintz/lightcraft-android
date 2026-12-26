@@ -1,5 +1,12 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.CullFlag
+import com.githin.nikontransfer.cloud.TripFolders
+import com.githin.nikontransfer.cloud.MergeBook
+import com.githin.nikontransfer.cloud.MergeWork
+import com.githin.nikontransfer.cloud.MergeDecision
+import com.githin.nikontransfer.cloud.MergeKind
+import com.githin.nikontransfer.cloud.MergeSet
 import ai.storyteller.lightcraft.LightcraftApplication
 import ai.storyteller.lightcraft.core.CloudPhoto
 import ai.storyteller.lightcraft.core.PhotoFlag
@@ -179,6 +186,49 @@ class LibraryPhotosTest {
      * and one small picture brings the ones packed beside it.
      */
     /** Shutterkeep's "Edit in LightCraft": that photo opens in the editor, also one LightCraft hasn't brought in yet. */
+    @Test
+    fun mergesAndPairsAreShownAsOnePhoto() = runBlocking {
+        val (manager, vault) = library()
+        val day = LocalDate.of(2026, 12, 20)
+        fun add(name: String, colour: Int) = manager.upload(PhotoFile(name, ByteArraySource(jpeg(300, 200, colour)), day), UploadOptions()).entryId
+        // two RAW+JPG pairs, merged into an HDR, and a pair of its own (files only in name: they are never opened here)
+        val raws = (1..3).map { add("DSC_000$it.NEF", Color.rgb(10 * it, 40, 40)) }
+        val jpegs = (1..3).map { add("DSC_000$it.JPG", Color.rgb(10 * it, 90, 40)) }
+        val hdr = add("DSC_0001-HDR.dng", Color.rgb(90, 90, 10))
+        val shots = raws.take(2)
+        val set = MergeSet(
+            MergeKind.HDR, manager.manifest.get(raws[0])!!.parent!!, shots, foundAt = 1, decision = MergeDecision.MERGE, decisionAt = 2,
+            work = MergeWork.DONE, workAt = 3, result = hdr,
+        )
+        MergeBook(manager, "Test").writeSet(MergeSet.keyOf(MergeKind.HDR, shots), set)
+        // Shutterkeep marks a pair's JPEG
+        val trips = TripFolders.read(manager)
+        trips.setFlag(listOf(jpegs[2]), CullFlag.PICK, System.currentTimeMillis())
+        TripFolders.save(manager, trips)
+        manager.save()
+
+        TestShutterkeep.link(context, vault, this@LibraryPhotosTest.folders)
+        val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
+        CloudLibrary.refresh(context, engine, force = true)
+        assertNull(CloudLibrary.status(context).value.problem)
+
+        val photoOf = CloudLibrary.records(context).all().mapValues { it.value.photo }
+        assertEquals(7, photoOf.size)
+        val stacks = CloudLibrary.stacks().value!!
+        assertEquals(raws.zip(jpegs).map { (r, j) -> photoOf[r] to photoOf[j] }.toSet(), stacks.pairs.map { it.raw to it.jpeg }.toSet())
+        assertEquals(listOf(photoOf[hdr]), stacks.merges.map { it.photo })
+        assertEquals(shots.map { photoOf[it] }, stacks.merges.single().shots)
+        val infos = engine.command { photoOf.values.mapNotNull { photo(it.toULong()) } }.sortedBy { it.fileName }
+        val shown = stacks.arrange(infos)
+        assertEquals(setOf(photoOf[hdr], photoOf[raws[2]]), shown.items.map { it.id.toLong() }.toSet())
+        // the mark is on both files here
+        for (entry in listOf(raws[2], jpegs[2])) assertEquals(PhotoFlag.PICK, engine.command { photo(photoOf.getValue(entry).toULong()) }!!.flag)
+        // and unlinked, nothing of it stays
+        Shutterkeep.unlink(context)
+        assertNull(CloudLibrary.stacks().value)
+        assertFalse(File(Shutterkeep.dir(context), "stacks.bin").exists())
+    }
+
     @Test
     fun aPhotoShutterkeepAsksForOpensInTheEditor() = runBlocking {
         val (manager, vault) = library()

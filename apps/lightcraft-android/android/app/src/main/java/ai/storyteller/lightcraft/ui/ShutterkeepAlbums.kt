@@ -70,8 +70,8 @@ private fun count(n: Int) = NumberFormat.getIntegerInstance(Locale.getDefault())
 private fun days(n: Int) = if (n == 1) "1 day" else "$n days"
 
 /** "12 to 16 Jun · 5 days · 1,240". */
-fun tripLine(t: SkTrip): String =
-    listOf(SkAlbums.span(t.first, t.last), if (t.days.isEmpty()) "no days yet" else days(t.days.size), count(t.photoCount)).filter { it.isNotEmpty() }.joinToString(" · ")
+fun tripLine(vm: AppViewModel, t: SkTrip): String =
+    listOf(SkAlbums.span(t.first, t.last), if (t.days.isEmpty()) "no days yet" else days(t.days.size), count(vm.tiles(t.days))).filter { it.isNotEmpty() }.joinToString(" · ")
 
 /**
  * The albums menu's Shutterkeep section: its trips and every day album by year. Tapping a trip or
@@ -107,7 +107,7 @@ fun LazyListScope.shutterkeepSection(vm: AppViewModel, state: SkMenuState, start
             Box(Modifier.padding(start = 16.dp)) {
                 SkRow(
                     title = t.name,
-                    subtitle = tripLine(t),
+                    subtitle = tripLine(vm, t),
                     selected = vm.view.trip == t.id,
                     picture = { SkCover(vm, t.cover) },
                     badge = if (t.growing) "Adding days" else null,
@@ -144,7 +144,7 @@ fun LazyListScope.shutterkeepSection(vm: AppViewModel, state: SkMenuState, start
                 Box(Modifier.padding(start = 16.dp)) {
                     SkRow(
                         title = y.year?.toString() ?: "No date",
-                        subtitle = "${if (y.days.size == 1) "1 album" else "${count(y.days.size)} albums"} · ${count(y.photoCount)}",
+                        subtitle = "${if (y.days.size == 1) "1 album" else "${count(y.days.size)} albums"} · ${count(vm.tiles(y.days))}",
                         picture = { SkCover(vm, y.days.firstOrNull()?.photos?.firstOrNull()) },
                         trailing = { GlyphIcon(if (open) MdIcon.ExpandMore else MdIcon.ChevronRight, null, tint = Lc.text, size = 24.dp) },
                     ) { state.openYears = if (open) state.openYears - y.year else state.openYears + y.year }
@@ -155,7 +155,7 @@ fun LazyListScope.shutterkeepSection(vm: AppViewModel, state: SkMenuState, start
                     Box(Modifier.padding(start = 32.dp)) {
                         SkRow(
                             title = d.label,
-                            subtitle = count(d.photos.size) + a.tripsOf(d.album).firstOrNull()?.let { " · ${it.name}" }.orEmpty(),
+                            subtitle = count(vm.tiles(d)) + a.tripsOf(d.album).firstOrNull()?.let { " · ${it.name}" }.orEmpty(),
                             selected = vm.view.day == d.album && vm.view.trip == null,
                             picture = { SkCover(vm, d.photos.firstOrNull()) },
                             onLongClick = { vm.dayMenu = d to null },
@@ -260,7 +260,7 @@ fun TripDayChips(vm: AppViewModel) {
             BarButton(MdIcon.MoreVert, "Trip options", size = 34.dp, tint = Lc.text) { vm.tripMenu = trip }
         }
         Text(
-            listOfNotNull(tripLine(trip), if (trip.growing) "adding new days" else null).joinToString(" · "),
+            listOfNotNull(tripLine(vm, trip), if (trip.growing) "adding new days" else null).joinToString(" · "),
             color = Lc.textDim,
             fontFamily = Inter,
             fontSize = 12.sp,
@@ -325,7 +325,7 @@ fun TripMenus(vm: AppViewModel) {
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(d.label, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Day album · ${count(d.photos.size)} photos", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+                    Text("Day album · ${count(vm.tiles(d))} photos", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }
             Text(
@@ -380,7 +380,7 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
         if (trip == null) {
             OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name", fontFamily = Inter) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         }
-        val photos = list.filter { it.album in picked }.sumOf { it.photos.size }
+        val photos = list.filter { it.album in picked }.sumOf { vm.tiles(it) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Text("Days in this trip", color = Lc.text, fontFamily = Inter, fontSize = 15.sp, modifier = Modifier.weight(1f))
             Text("${picked.size} picked · ${count(photos)} photos", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
@@ -398,7 +398,7 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(d.day?.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault()))?.let { day -> d.label.substringAfter(" · ", "").let { if (it.isEmpty()) day else "$day · $it" } } ?: d.label, color = Lc.text, fontFamily = Inter, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${count(d.photos.size)} photos" + a.tripsOf(d.album).filter { it.id != trip?.id }.firstOrNull()?.let { " · in ${it.name}" }.orEmpty(), color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+                    Text("${count(vm.tiles(d))} photos" + a.tripsOf(d.album).filter { it.id != trip?.id }.firstOrNull()?.let { " · in ${it.name}" }.orEmpty(), color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }
         }

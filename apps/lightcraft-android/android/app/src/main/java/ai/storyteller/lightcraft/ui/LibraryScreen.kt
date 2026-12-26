@@ -645,7 +645,7 @@ private fun LibraryHeader(
 @Composable
 private fun PhotoGrid(vm: AppViewModel, list: LazyListState) {
     val trip = vm.shownTrip
-    val segs = remember(vm.photos, vm.sortKey, vm.segmentBy, trip, vm.view) { vm.tripSegments(vm.photos) ?: segments(vm.photos, vm.sortKey, vm.segmentBy) }
+    val segs = remember(vm.photos, vm.sortKey, vm.segmentBy, trip, vm.view) { vm.tripSegments() ?: segments(vm.photos, vm.sortKey, vm.segmentBy) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sideways = maxWidth > maxHeight
         // as the reference: 3.9 dp gaps and left margin, 7.8 dp at the right
@@ -791,6 +791,18 @@ private fun PhotoCell(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier) {
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(scrim, RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+        }
+        // photos that belong together, as Shutterkeep's tiles say it
+        vm.stackBadges[photo.id]?.let {
+            Text(
+                it,
+                color = Color.White,
+                fontFamily = Inter,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
             )
         }
         if (vm.selecting) {

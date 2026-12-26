@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.CullMark
 import com.githin.nikontransfer.cloud.AlbumFolders
 import com.githin.nikontransfer.cloud.CullFlag
 import org.junit.Assert.assertEquals
@@ -93,5 +94,27 @@ class CullStateTest {
         assertEquals(Mark("pick", 4, 50), again.agreed["drive.2"])
         again.forget(listOf("drive.1", "drive.2"))
         assertTrue(again.out.isEmpty() && again.agreed.isEmpty())
+    }
+
+    @Test
+    fun `a RAW and its JPEG are marked as one, the later mark for both`() {
+        val pair = { e: String -> mapOf("raw" to "jpg", "jpg" to "raw")[e] }
+        val photos = mapOf("raw" to 1L, "jpg" to 2L)
+        val s = CullState(null)
+        // Shutterkeep marks the JPEG
+        var marks = mapOf("jpg" to CullMark("jpg", CullFlag.PICK, 3, modified = 100))
+        val todo = s.incoming(marks, photos::get, pair)
+        assertEquals(setOf(1L, 2L), todo.map { it.second }.toSet())
+        assertTrue(todo.all { it.first.flag == CullFlag.PICK && it.first.rating == 3 })
+        todo.forEach { s.took(it.first) }
+        assertTrue(s.incoming(marks, photos::get, pair).isEmpty())
+        // what came isn't sent back as if it were marked here
+        assertFalse(s.noteLocal("raw", "pick", 3, 150))
+        // both have a mark: the later one goes for both, whichever comes first
+        marks = mapOf("raw" to CullMark("raw", CullFlag.PICK, 3, modified = 200), "jpg" to CullMark("jpg", CullFlag.REJECT, 0, modified = 300))
+        assertEquals(setOf(1L to CullFlag.REJECT, 2L to CullFlag.REJECT), s.incoming(marks, photos::get, pair).map { it.second to it.first.flag }.toSet())
+        // changed here and waiting: saved first
+        s.noteLocal("raw", "none", 5, 400)
+        assertTrue(s.incoming(marks, photos::get, pair).isEmpty())
     }
 }

@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.shutterkeep.PhotoStacks
 import ai.storyteller.lightcraft.LightcraftApplication
 import ai.storyteller.lightcraft.core.AlbumInfo
 import ai.storyteller.lightcraft.core.Choice
@@ -411,6 +412,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var photos by mutableStateOf<List<PhotoInfo>>(emptyList())
         private set
 
+
     /** The photo list has been read from the library at least once (until then the grid says it is opening). */
     var photosLoaded by mutableStateOf(false)
         private set
@@ -425,6 +427,112 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val wbModes: List<Choice> = runCatching { whiteBalanceModes() }.getOrDefault(emptyList())
 
     private val prefs = app.getSharedPreferences("library", Application.MODE_PRIVATE)
+
+    /** The view's photos before those that belong together were put together ([photos] is what the grid shows). */
+    private var unstacked: List<PhotoInfo> = emptyList()
+    private var arranged = 0
+
+    /** RAW+JPG pairs and merged HDRs and panoramas shown as one photo each, as in Shutterkeep (the grid's options turn it off). */
+    var stacking by mutableStateOf(prefs.getBoolean("stacks", true))
+        private set
+    private var stacks: PhotoStacks = PhotoStacks.NONE
+
+    /** What a stack's tile says ("HDR ⧉ 3", "RAW+JPG"). */
+    var stackBadges by mutableStateOf<Map<ULong, String>>(emptyMap())
+        private set
+    private var under: Map<ULong, ULong> = emptyMap()
+
+    /** How many tiles each Shutterkeep day album shows, by album. */
+    private var dayTiles by mutableStateOf<Map<String, Int>>(emptyMap())
+    fun tiles(d: SkDay): Int = dayTiles[d.album] ?: d.photos.size
+    fun tiles(days: List<SkDay>): Int = days.sumOf(::tiles)
+
+    /** How many photos the library shows in all. */
+    val allTiles: UInt? get() = overview?.all?.let { (it.toLong() - (if (stacking) stackedAway else 0)).coerceAtLeast(0).toUInt() }
+    private var stackedAway by mutableStateOf(0)
+
+    /** Whether there is anything to stack (the switch shows only then). */
+    val hasStacks: Boolean get() = stackedAway > 0
+
+    fun setStacked(on: Boolean) {
+        stacking = on
+        prefs.edit().putBoolean("stacks", on).apply()
+        viewModelScope.launch { showPhotos(unstacked) }
+        countTiles()
+    }
+
+    /** [list], the view's photos, on the grid: what belongs together as one. */
+    private suspend fun showPhotos(list: List<PhotoInfo>) {
+        val n = ++arranged
+        unstacked = list
+        // (Deleted lists every file: each is restored or deleted for itself)
+        val s = if (stacking && view.kind != "deleted") stacks else PhotoStacks.NONE
+        val byCapture = sortKey == "captureDate"
+        val shown = if (s.isEmpty) PhotoStacks.Shown(list, emptyMap(), emptyMap()) else withContext(Dispatchers.Default) { s.arrange(list, byCapture) }
+        if (n != arranged) return
+        under = shown.under
+        stackBadges = shown.badges
+        photos = shown.items
+    }
+
+    private fun countTiles() {
+        val folded = if (stacking) stacks else PhotoStacks.NONE
+        val a = skAlbums
+        viewModelScope.launch {
+            val (away, days) = withContext(Dispatchers.Default) {
+                val f = folded.folded
+                stacks.folded.size to a?.let { x -> (x.years.flatMap { it.days } + x.trips.flatMap { it.days }).associateBy { it.album }.mapValues { (_, d) -> if (f.isEmpty()) d.photos.size else d.photos.count { it !in f } } }.orEmpty()
+            }
+            stackedAway = away
+            dayTiles = days
+        }
+    }
+
+    /** The tile that shows photo [id]: itself, or the one it is stacked under. */
+    fun tileOf(id: ULong): ULong = under[id]?.let { under[it] ?: it } ?: id
+
+    /** Where photo [id] is in the grid's list, stacked or not (−1: not there). */
+    fun placeOf(id: ULong): Int = tileOf(id).let { t -> photos.indexOfFirst { it.id == t } }
+
+    /** [ids] with the other file of each RAW+JPG pair: they are marked, sorted into albums and deleted together. */
+    private fun withPartners(ids: Collection<ULong>): Set<ULong> {
+        if (!stacking || view.kind == "deleted") return ids.toSet()
+        return ids.flatMapTo(LinkedHashSet()) { id -> listOfNotNull(id, stacks.partnerOf(id.toLong())?.toULong()) }
+    }
+
+    /** The stack the open photo belongs to: its files, one tap from each other. */
+    class OpenStack(
+        /** The merged photo's id and what it is ("HDR"); null: a RAW+JPG pair. */
+        val merged: Pair<ULong, String>?,
+        /** The shots, or a pair's RAW and JPEG, with their names. */
+        val parts: List<Pair<ULong, String>>,
+        /** "Merged on … from 3 photos · the originals are kept". */
+        val line: String?,
+    )
+
+    suspend fun openStack(photo: ULong): OpenStack? {
+        val s = stacks.takeIf { stacking && !it.isEmpty } ?: return null
+        s.mergeOf(photo.toLong())?.let { m ->
+            val merged = photoInfo(m.photo.toULong()) ?: return@let
+            val shots = m.shots.mapNotNull { photoInfo(it.toULong()) }.map { it.id to it.fileName.substringBeforeLast('.') }
+            val on = m.device.removePrefix("LightCraft on ").let { if (it.isEmpty()) "" else " on $it" }
+            val line = "Merged$on from ${m.count} photos" + (if (m.note.isNotEmpty()) " · ${m.note}" else "") + " · the originals are kept"
+            return OpenStack(merged.id to m.kind, shots, line)
+        }
+        val p = s.pairOf(photo.toLong()) ?: return null
+        // (one of them was deleted here)
+        if (listOf(p.raw, p.jpeg).any { photoInfo(it.toULong()) == null }) return null
+        return OpenStack(null, listOf(p.raw.toULong() to "RAW", p.jpeg.toULong() to p.label), null)
+    }
+
+    /** Photo [open] is [part], or (with [pairs]) the other file of its pair. */
+    fun samePhoto(open: ULong, part: ULong, pairs: Boolean): Boolean = open == part || (pairs && stacks.partnerOf(part.toLong())?.toULong() == open)
+
+    /** Another photo of the open one's stack. */
+    fun openPart(id: ULong) {
+        if (editor?.photoId == id) return
+        viewModelScope.launch { photoInfo(id)?.let { openEditor(it) } }
+    }
 
     /** What the grid shows (the title's menu). */
     var view by mutableStateOf(LibraryView.ALL)
@@ -687,10 +795,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // the grid as last shown, at once, while the library opens (seconds for a large one)
         viewModelScope.launch {
-            val kept = withContext(Dispatchers.IO) { QuickStart.read(quickFile) }
+            val kept = withContext(Dispatchers.IO) {
+                CloudLibrary.loadStacks(getApplication())
+                QuickStart.read(quickFile)
+            }
+            stacks = CloudLibrary.stacks().value ?: PhotoStacks.NONE
             if (kept != null && !listFromLibrary && kept.isNotEmpty()) {
-                photos = kept
+                showPhotos(kept)
                 photosLoaded = true
+            }
+            // what belongs together, as each refresh finds it
+            CloudLibrary.stacks().collect { s ->
+                val now = s ?: PhotoStacks.NONE
+                if (now != stacks) {
+                    stacks = now
+                    showPhotos(unstacked)
+                }
+                countTiles()
             }
         }
         viewModelScope.launch {
@@ -758,11 +879,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return
         runCatching { e.command { photos() to libraryOverview() } }.also { photosLoaded = true }.onSuccess { (p, o) ->
             listFromLibrary = true
-            photos = view.photoIds?.let { ids -> p.filter { it.id in ids } } ?: p
+            showPhotos(view.photoIds?.let { ids -> p.filter { it.id in ids } } ?: p)
             overview = o
             if (view == LibraryView.ALL && filter == LibraryFilter()) keepQuickStart(p)
             // photos that left the view leave the selection
-            if (selected.isNotEmpty()) selected = selected.intersect(p.map { it.id }.toSet())
+            if (selected.isNotEmpty()) selected = selected.intersect(photos.map { it.id }.toSet())
         }
     }
 
@@ -784,7 +905,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** A photo by id (an album's cover, say), when the library has it. */
     suspend fun photoInfo(id: ULong): PhotoInfo? {
         // before the library is open: from the grid's kept list (album covers show at once)
-        val e = engine ?: return photos.firstOrNull { it.id == id }
+        val e = engine ?: return unstacked.firstOrNull { it.id == id }
         return runCatching { e.command { photo(id) } }.getOrNull()
     }
 
@@ -1546,7 +1667,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startSlideshow(photo: ULong? = null) {
         if (photos.isEmpty()) return
         endSelecting()
-        val first = photo?.let { id -> photos.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
+        val first = photo?.let(::placeOf)?.takeIf { it >= 0 } ?: 0
         slideshowImage = null
         slideshow = first
         showSlide(first)
@@ -2066,6 +2187,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             skWatch = viewModelScope.launch {
                 CloudLibrary.albums().collect { a ->
                     skAlbums = a
+                    countTiles()
                     if (a != null) followTripView(a)
                 }
             }
@@ -2104,12 +2226,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val shownTrip: SkTrip? get() = view.trip?.let { skAlbums?.trip(it) }
 
     /** A trip's photos under a heading per day ("Day 2 · Fri 13 Jun · Venice"); null when no trip is shown. */
-    fun tripSegments(photos: List<PhotoInfo>): List<Segment>? {
+    fun tripSegments(): List<Segment>? {
         val trip = shownTrip ?: return null
-        val byId = photos.associateBy { it.id }
+        val byId = unstacked.associateBy { it.id }
+        val s = if (stacking) stacks else PhotoStacks.NONE
         return trip.days.mapIndexedNotNull { i, d ->
             if (view.day != null && view.day != d.album) return@mapIndexedNotNull null
-            val list = d.photos.mapNotNull { byId[it.toULong()] }
+            val list = s.arrange(d.photos.mapNotNull { byId[it.toULong()] }).items
             if (list.isEmpty()) null else Segment("trip:${d.album}", "Day ${i + 1} · " + dayHeading(d), list)
         }
     }
@@ -2258,7 +2381,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun onSelected(command: String, params: JSONObject = JSONObject(), done: Boolean = true, after: ((ULong) -> Unit)? = null) {
         val e = engine ?: return
         if (selected.isEmpty()) return
-        val ids = JSONArray(selected.map { it.toLong() })
+        val ids = JSONArray((if (command == "develop.paste") selected else withPartners(selected)).map { it.toLong() })
         params.put("ids", ids)
         viewModelScope.launch {
             runCatching {
@@ -2340,7 +2463,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun editSelectedInfo(meta: Map<String, String>, rating: Int?, flag: String?) {
         val e = engine ?: return
-        val ids = JSONArray(selected.map { it.toLong() })
+        val ids = JSONArray(withPartners(selected).map { it.toLong() })
         if (selected.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -2490,7 +2613,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             waitingToOpen = viewModelScope.launch {
                 lightcraft.engine.await().getOrNull() ?: return@launch
                 while (!listFromLibrary) delay(100)
-                photos.firstOrNull { it.id == p.id }?.let { openEditor(it, device) }
+                unstacked.firstOrNull { it.id == p.id }?.let { openEditor(it, device) }
             }
             return
         }
@@ -2796,7 +2919,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun prefetchNeighbours(e: Engine, ed: EditorState, width: Int, height: Int) {
         val shown = gridPhotos()
-        val i = shown.indexOfFirst { it.id == ed.photoId }
+        val tile = tileOf(ed.photoId)
+        val i = shown.indexOfFirst { it.id == tile }
         if (i < 0) return
         for (n in listOfNotNull(shown.getOrNull(i + 1), shown.getOrNull(i - 1))) {
             if (!prefetched.add("${n.id}:${n.settingsHash}:${width}x$height")) continue
@@ -2813,7 +2937,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun gridPhotos(): List<PhotoInfo> {
         val key = listOf(photos, view, skAlbums)
         gridCache?.let { (k, list) -> if (k.indices.all { k[it] === key[it] }) return list }
-        val list = tripSegments(photos)?.flatMap { it.photos } ?: photos
+        val list = tripSegments()?.flatMap { it.photos } ?: photos
         gridCache = key to list
         return list
     }
@@ -2823,7 +2947,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return null
         if (ed.device != null) return null
         val shown = gridPhotos()
-        val i = shown.indexOfFirst { it.id == ed.photoId }
+        val tile = tileOf(ed.photoId)
+        val i = shown.indexOfFirst { it.id == tile }
         return if (i < 0) null else shown.getOrNull(i + step)
     }
 
@@ -2856,7 +2981,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val shown = gridPhotos()
-        val i = shown.indexOfFirst { it.id == ed.photoId }
+        val tile = tileOf(ed.photoId)
+        val i = shown.indexOfFirst { it.id == tile }
         if (i < 0) return
         val next = shown.getOrNull(i + step) ?: return
         val e = engine ?: return
@@ -4601,7 +4727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         editor?.infoPage = true
     }
 
-    private fun ids(): JSONArray = JSONArray().put(editor?.photoId?.toLong() ?: 0L)
+    private fun ids(): JSONArray = JSONArray(withPartners(listOfNotNull(editor?.photoId)).map { it.toLong() })
 
     fun setRating(stars: Int) = edit(render = false) {
         it.execute("photo.rate", JSONObject().put("ids", ids()).put("rating", stars).toString())

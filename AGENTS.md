@@ -101,6 +101,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `ai/AiSelect.kt` `fill`, engine `ai_selections.rs` | presets whose masks select the subject, background or sky: worked out on each photo by the phone's models (`PresetInfo.selects`, `set_selection`) before the preset is applied, previewed or exported with; the engine keeps the last 24 |
 | `ui/PresetGaps.kt` | after Import Presets: what a preset had that LightCraft can't do, in plain words |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
+| `PhotoStacks.kt` (+ `ui/StackChips.kt`) | merges and RAW+JPG pairs as one tile: made at each refresh from the media list and the merge records, kept in `shutterkeep/stacks.bin`; `arrange` folds a view's list |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
 Instrumented tests: `app/src/androidTest/java/ai/storyteller/lightcraft/shutterkeep/`.
@@ -201,6 +202,22 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Merges and RAW+JPG pairs shown as one photo (Claude, CI dev-78)
+- What and why: asked by the owner: an HDR, its shots and their JPEGs were all separate tiles. As in Shutterkeep, a finished merge now stands in place of its shots ("HDR ⧉ 3", "PANORAMA ⧉ 5"), and a RAW for the JPEG taken with it
+  ("RAW+JPG"), in the library, trips and days. Under the open photo chips lead to the parts. `PhotoStacks` (pure; made in `CloudLibrary.makeAlbums` at each refresh from the media list and the merge records, kept in `stacks.bin`) says what
+  belongs together; `AppViewModel.photos` is the list as shown, `unstacked` the engine's own.
+- Rules: only what the view holds is folded, so a filter that leaves the merge out shows its shots. The RAW stands for a pair (Shutterkeep shows the JPEG) unless only the JPEG was edited. In capture order a merge takes its shots' place and date.
+  Stars, flags, removing and adding to an album go to both files of a pair (`withPartners`), pasted settings and sharing don't; a merge's shots are never changed with it. Marks from Shutterkeep on either file of a pair reach both, the later one wins
+  (`CullState.incoming(partner=)`).
+- When changing code: count and look up tiles with `tiles`, `tileOf`, `placeOf`, not by a photo's place in the engine's list.
+- The grid's options have a switch, "Stack HDRs and RAW+JPG" (on). No format change.
+- Files: `shutterkeep/PhotoStacks.kt`, `ui/StackChips.kt` (both new), `CloudLibrary.kt`, `CullSync.kt`, `MergeWorker.kt`, `ui/AppViewModel.kt`, `LibraryScreen.kt`, `LibrarySheets.kt`, `EditorScreen.kt`, `InfoScreen.kt`, `ShutterkeepAlbums.kt`,
+  `data_extraction_rules.xml`. Tests: `PhotoStacksTest` (new, 6), one each in `CullStateTest` and `LibraryPhotosTest`.
+- Tests run / results: the app's unit tests pass. With the real screens under Robolectric (not committed): 16 checks of the grid, marks, switch, removing and chips, the 45 of the editing controls from before, and `LibraryPhotosTest` with a made-up library, except
+  its two tests that wait for WorkManager's jobs (they need the emulator); the screens looked at. 93,600 photos are arranged in under 0.1 s on a computer.
+- Shared library: no change.
+- Not yet checked (needs phone): the owner's own merges and pairs; how a library of 93,000 photos scrolls with it.
+
 ### 2026-12-26 — Editing controls as in Lightroom (Claude, CI dev-77)
 - What and why: asked by the owner: the sliders' and the editor's touch controls that Lightroom has and LightCraft hadn't. **Sliders** (`DevelopSlider.kt`): two fingers show the lost highlights or shadows (the
   engine's "Alt-drag" views); a section button held shows the photo without that section; the number can be typed; finer the higher the finger is (`sliderSpeed`); a double-tap on the name resets. **Photo**

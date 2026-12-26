@@ -495,6 +495,10 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private fun book(sync: com.githin.nikontransfer.cloud.DriveSync): MergeBook =
             books?.takeIf { it.first === sync }?.second ?: MergeBook(sync, "LightCraft on ${android.os.Build.MODEL}".take(80)).also { books = sync to it }
 
+        /** The library's HDR sets and panoramas as they stand (records are read once, and again when they change). */
+        internal fun stateOf(sync: com.githin.nikontransfer.cloud.DriveSync): com.githin.nikontransfer.cloud.MergeState =
+            if (sync.mergeRecords().isEmpty()) com.githin.nikontransfer.cloud.MergeState.EMPTY else book(sync).state()
+
         private fun now() = System.currentTimeMillis()
 
         internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/(originals|small)/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"

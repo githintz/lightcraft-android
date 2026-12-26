@@ -552,6 +552,7 @@ fun MoreSheet(vm: AppViewModel, onDismiss: () -> Unit, onPickPhotos: () -> Unit,
         SheetRow(LcIcon.Segments, "Grid segmentation", trailing = { LcSwitch(segmented) }) { vm.setSegments(if (segmented) "none" else "day") }
         // the unit only once there is one, as the reference's
         SheetRow(LcIcon.Calendar, "Segment by", chevron = true, detail = segmentUnits.firstOrNull { it.first == vm.segmentBy && segmented }?.second) { page = "segments" }
+        if (vm.hasStacks) SheetRow(LcIcon.PhotoStack, "Stack HDRs and RAW+JPG", trailing = { LcSwitch(vm.stacking) }) { vm.setStacked(!vm.stacking) }
         SheetRow(LcIcon.Play, "Slideshow", enabled = vm.photos.isNotEmpty()) {
             onDismiss()
             vm.startSlideshow()
@@ -668,7 +669,7 @@ private fun AlbumList(
         if (libraryOpen) {
             // each icon at the reference's size for it
             val rows = listOf(
-                PickerView(LibraryView.ALL, LcIcon.PhotoStack, 26.dp, o?.all),
+                PickerView(LibraryView.ALL, LcIcon.PhotoStack, 26.dp, vm.allTiles),
                 PickerView(LibraryView.EDITED, LcIcon.Pencil, 21.5.dp, o?.edited),
                 PickerView(LibraryView.UNEDITED, LcIcon.PencilOff, 21.5.dp, o?.unedited),
                 PickerView(LibraryView.RECENT, LcIcon.Import, 21.5.dp, o?.recentlyAdded),

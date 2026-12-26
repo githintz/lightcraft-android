@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import com.githin.nikontransfer.cloud.MergeState
 import ai.storyteller.lightcraft.core.CloudPhoto
 import ai.storyteller.lightcraft.engine.Engine
 import android.content.Context
@@ -339,10 +340,42 @@ object CloudLibrary {
 
     private fun makeAlbums(context: Context, sync: DriveSync, folders: AlbumFolders) {
         val media = MediaLibrary.build(sync.manifest, sync.meta, kinds = setOf(MediaKind.PHOTO, MediaKind.RAW))
-        val made = SkAlbums.build(media, folders, photoOf(context)::get)
+        val photoOf = photoOf(context)
+        val made = SkAlbums.build(media, folders, photoOf::get)
+        makeStacks(context, sync, media, photoOf)
         albums.value = made
         // kept, so the next start shows them at once
         runCatching { KeptAlbums.write(albumsFile(context), made) }.onFailure { Log.w(TAG, "keeping the albums", it) }
+    }
+
+    private val stacks = MutableStateFlow<PhotoStacks?>(null)
+
+    /** RAW+JPG pairs and merges, each shown as one photo (null until read: [loadStacks]). */
+    fun stacks(): StateFlow<PhotoStacks?> = stacks.asStateFlow()
+
+    private fun stacksFile(context: Context) = File(Shutterkeep.dir(context), "stacks.bin")
+
+    /** The stacks as last made. */
+    fun loadStacks(context: Context) {
+        if (stacks.value == null && Shutterkeep.linked(context)) stacks.compareAndSet(null, PhotoStacks.read(stacksFile(context)))
+    }
+
+    private fun makeStacks(context: Context, sync: DriveSync, media: MediaLibrary, photoOf: Map<String, Long>) {
+        val before = stacks.value ?: PhotoStacks.read(stacksFile(context)) ?: PhotoStacks.NONE
+        // (the records of merges couldn't be read now: the ones known stay)
+        val merges = runCatching { MergeWorker.stateOf(sync) }.onFailure { Log.w(TAG, "reading the merges", it) }.getOrNull()
+        val now = PhotoStacks.of(media.items.filter(CloudPlanner::shows), merges ?: MergeState.EMPTY, photoOf::get)
+            .let { if (merges == null) PhotoStacks(it.pairs, before.merges) else it }
+        if (now == before && stacks.value != null) return
+        stacks.value = now
+        runCatching { PhotoStacks.write(stacksFile(context), now) }.onFailure { Log.w(TAG, "keeping the stacks", it) }
+    }
+
+    /** The library entry of the other file of [entry]'s RAW+JPG pair ([photoOf]: every entry's photo). */
+    private fun partners(context: Context, photoOf: Map<String, Long>): (String) -> String? {
+        val s = stacks.value?.takeIf { it.pairs.isNotEmpty() } ?: return { null }
+        val records = records(context)
+        return { entry -> photoOf[entry]?.let(s::partnerOf)?.let { records.forPhoto(it)?.entry } }
     }
 
     /** The trips and day albums as last made ([KeptAlbums]). */
@@ -359,7 +392,8 @@ object CloudLibrary {
                 makeAlbums(app, sync, f)
                 f
             }
-            if (CullSync.take(app, engine, folders, photoOf(app), busy()) > 0) onChange()
+            val photoOf = photoOf(app)
+            if (CullSync.take(app, engine, folders, photoOf, busy(), partners(app, photoOf)) > 0) onChange()
             EditSync.takeMains(app, engine, folders, photoOf(app)::get, busy())
         } catch (e: CancellationException) {
             throw e
@@ -389,7 +423,9 @@ object CloudLibrary {
         tripsFile(context).delete()
         tripsSeen(context).delete()
         albumsFile(context).delete()
+        stacksFile(context).delete()
         albums.value = null
+        stacks.value = null
     }
 
     /** The trips and day albums, made from the index on the phone and the trips as last read (the menu opens at once). */
