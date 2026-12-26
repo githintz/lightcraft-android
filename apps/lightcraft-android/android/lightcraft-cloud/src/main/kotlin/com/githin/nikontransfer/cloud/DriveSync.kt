@@ -606,6 +606,8 @@ class DriveSync private constructor(
         stop: () -> Boolean = { false },
         onProgress: (done: Int, total: Int, name: String, sent: Long, of: Long) -> Unit = { _, _, _, _, _ -> },
         afterEach: () -> Unit = {},
+        /** Files read in place too; not while the archive gets its second copies by an [ArchivePlan]. */
+        archiveToo: Boolean = true,
     ): StorageRunResult {
         checkWritable()
         check(pulled) { "pull() first" }
@@ -613,7 +615,7 @@ class DriveSync private constructor(
         val backups = fleet.accounts.filter { fleet.rules.rule(it.id).role == AccountRole.BACKUP }.map { it.id }.toSet()
         if (backups.isEmpty() && fleet.rules.backupFolders.isEmpty()) return StorageRunResult(0, 0, emptyList(), 0)
         fun needs(e: Entry) = !e.trashed && e.content != null && e.replicas.isNotEmpty() && !isPassing(e.id) &&
-            if (fleet.inPlace(e)) fleet.lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { a -> a in backups }
+            if (fleet.inPlace(e)) archiveToo && fleet.lacksBackup(e) else backups.isNotEmpty() && e.replicas.keys.none { a -> a in backups }
         val todo = manifest.entries().filter { needs(it) }.toList()
         var files = 0
         var bytes = 0L
@@ -1097,6 +1099,22 @@ class DriveSync private constructor(
         require(id.startsWith(MERGE_PREFIX)) { "not a merge record: $id" }
         writeRecord(id, MERGE_NAME, data)
     }
+
+    // ---- the archive's second copy (`lcarchive.*`, ArchivePlan.kt): the owner's plan, and how it goes
+
+    fun archiveRecords(): List<Entry> =
+        manifest.entriesUnder(ARCHIVE_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
+
+    /** Archive record [id], checked against its content id. */
+    fun readArchiveRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(ARCHIVE_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no archive record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("archive record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [data] as this device's [what] ("plan", "work"), replacing what it held (as [writeEditRecord]). */
+    fun writeArchiveRecord(what: String, data: ByteArray) =
+        writeRecord(ARCHIVE_PREFIX + what + "." + hex(sha256(fleet.device.toByteArray(Charsets.UTF_8))).take(8), ARCHIVE_NAME, data)
 
     // ---- client albums (`lcclient.*`, ClientAlbums.kt): one small file per album and device
 
@@ -1901,6 +1919,10 @@ class DriveSync private constructor(
 
         /** The key a merge record's id names. */
         fun mergeKeyOf(id: String): String? = id.removePrefix(MERGE_PREFIX).substringBeforeLast('.', "").takeIf { id.startsWith(MERGE_PREFIX) && it.isNotEmpty() }
+
+        /** The archive's second copy: `lcarchive.<plan or work>.<device>` (ArchivePlan.kt). */
+        const val ARCHIVE_PREFIX = "lcarchive."
+        const val ARCHIVE_NAME = "shutterkeep archive"
 
         /** Client album records: `lcclient.<album key>.<device>` ([clientRecordId], ClientAlbums.kt). */
         const val CLIENT_PREFIX = "lcclient."

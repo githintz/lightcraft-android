@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
     class File(val id: String, var name: String, val parents: List<String>, val mime: String, var data: ByteArray, val created: Int, var trashed: Boolean = false) {
         val properties = HashMap<String, String>()
+        val at = System.currentTimeMillis()
         var noDownload = false
         /** Who can open it besides the owner: permission id to type, email address and expiry. */
         val shared = LinkedHashMap<String, Triple<String, String?, String?>>()
@@ -148,6 +149,10 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
                 val f = files[path.removePrefix("/drive/v3/files/")] ?: return reply(ex, 404, "{}")
                 reply(ex, 200, """{"id":"${f.id}","trashed":${f.trashed},"webViewLink":"https://drive.google.com/drive/folders/${f.id}?usp=x"}""")
             }
+            path.startsWith("/drive/v3/files/") && ex.requestMethod == "GET" && q["fields"] == "md5Checksum,size" -> {
+                val f = files[path.removePrefix("/drive/v3/files/")] ?: return reply(ex, 404, "{}")
+                reply(ex, 200, """{"size":"${f.data.size}","md5Checksum":"${java.security.MessageDigest.getInstance("MD5").digest(f.data).joinToString("") { "%02x".format(it) }}"}""")
+            }
             path == "/drive/v3/about" && q["fields"]?.startsWith("user") == true -> reply(ex, 200, """{"user":{"emailAddress":"me@example.com"}}""")
             path == "/drive/v3/files" && ex.requestMethod == "POST" -> {
                 val meta = Json.parseToJsonElement(body.toString(Charsets.UTF_8)).jsonObject
@@ -227,6 +232,7 @@ class FakeDrive(private val pageSize: Int = 3) : AutoCloseable {
                 c.startsWith("name contains ") -> hits.filter { it.name.startsWith(lit!!) }
                 c.startsWith("mimeType = ") -> hits.filter { it.mime == lit }
                 c.endsWith(" in parents") -> hits.filter { lit in it.parents }
+                c.startsWith("createdTime > ") -> java.time.Instant.parse(lit!!).toEpochMilli().let { since -> hits.filter { it.at > since } }
                 c == "trashed = false" -> hits.filter { !it.trashed }
                 else -> error("unexpected clause $c")
             }

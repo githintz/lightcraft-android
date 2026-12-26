@@ -63,7 +63,7 @@ class Fleet(
     val device: String,
     var manifest: Manifest,
     private val rng: Random = Random.SECURE,
-    private val weights: Weights = Weights(),
+    internal val weights: Weights = Weights(),
 ) {
     init {
         Manifest.checkId("device", device)

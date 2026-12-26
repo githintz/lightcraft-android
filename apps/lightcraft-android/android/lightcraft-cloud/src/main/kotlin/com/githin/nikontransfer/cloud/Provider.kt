@@ -71,6 +71,17 @@ interface Provider {
         throw CloudException.Unsupported("${info.label} can't keep plain files")
 
     /**
+     * As [putPlain], for one of many copies made by a device that may be stopped at any moment
+     * ([ArchiveCopy]): marked with [tag], so that [copiesSince] finds it again, and checked: when
+     * the service says what arrived, that is compared with [md5] (what was sent, asked for after
+     * the last byte). One that arrived damaged is thrown away: [CloudException.Corrupt].
+     */
+    fun putCopy(path: List<String>, data: ByteSource, tag: String, md5: () -> String?): RemoteRef = putPlain(path, data)
+
+    /** The copies [putCopy] made since [ms]; empty when the service can't be asked. */
+    fun copiesSince(ms: Long): List<MarkedCopy> = emptyList()
+
+    /**
      * What is in the plain folder at [path] (folder names from the account's top), for taking a
      * folder of photos into the library where it is ([DriveSync.adoptPlain]).
      * [CloudException.NotFound] when there is no such folder.
@@ -104,6 +115,9 @@ interface Provider {
     @StorageManagerApi
     fun clientSharing(): ClientSharing? = null
 }
+
+/** A copy made by [Provider.putCopy]. */
+class MarkedCopy(val tag: String, val ref: RemoteRef, val size: Long)
 
 /**
  * A file or folder in a plain folder ([Provider.listPlain]). [ref] is the reference a plain copy

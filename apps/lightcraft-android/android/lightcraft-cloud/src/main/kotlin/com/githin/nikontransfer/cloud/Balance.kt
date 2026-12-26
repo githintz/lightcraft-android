@@ -206,6 +206,24 @@ internal fun Fleet.backupTarget(entry: Entry): String? {
     }
 }
 
+/** The accounts [archiveTarget] chooses from, room or not. */
+fun Fleet.archiveAccounts(): List<String> =
+    placementAccounts(rules.sources.mapTo(HashSet()) { it.account }).filter { it.acceptsUploads && account(it.id)?.provider?.plainFiles == true }.map { it.id }
+
+/**
+ * Where the second copy of an archive's file goes ([ArchiveCopy]): a main account that keeps
+ * plain files, has room, and isn't one of [except]; null when none can take it.
+ */
+internal fun Fleet.archiveTarget(entry: Entry, except: Set<String>): String? {
+    val candidates = placementAccounts(entry.replicas.keys + except).filter { it.acceptsUploads && account(it.id)?.provider?.plainFiles == true }
+    if (candidates.isEmpty()) return null
+    return try {
+        Placement.choose(candidates, PlacementRequest(entry.size, Availability.ARCHIVE, 1), weights, splitRank(entry.size)).firstOrNull()?.id
+    } catch (e: PlacementError) {
+        null
+    }
+}
+
 /**
  * Where a backup copy of a file read in place goes when no backup account takes it: a main
  * account without a copy (placement's choice); null when none can take it.

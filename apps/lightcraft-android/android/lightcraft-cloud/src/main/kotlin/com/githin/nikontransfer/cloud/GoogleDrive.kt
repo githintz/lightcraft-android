@@ -468,21 +468,49 @@ class GoogleDriveProvider(
 
     /** A plain copy in ordinary My Drive folders (made as needed); Drive keeps same-named files apart, so nothing is replaced. */
     override fun putPlain(path: List<String>, data: ByteSource, onProgress: (Long) -> Unit): RemoteRef {
+        return RemoteRef(plainInto(path, data, emptyMap(), onProgress))
+    }
+
+    private fun plainInto(path: List<String>, data: ByteSource, more: Map<String, JsonElement>, onProgress: (Long) -> Unit): String {
         PlainPath.check(path)
         var parent = "root"
         var key = ""
         for (seg in path.dropLast(1)) {
             key += "/" + seg
             val p = parent
-            parent = plainFolders[key] ?: plainFolder(p, seg).also { plainFolders[key] = it }
+            // (one at a time: two files at once would each make the folder, and Drive keeps both)
+            parent = plainFolders[key] ?: synchronized(plainFolders) { plainFolders[key] ?: plainFolder(p, seg).also { plainFolders[key] = it } }
         }
-        val id = try {
-            plainUpload(parent, path.last(), PlainDrive.mimeType(path.last()), data, onProgress = onProgress)
+        return try {
+            plainUpload(parent, path.last(), PlainDrive.mimeType(path.last()), data, more, onProgress)
         } catch (e: CloudException.NotFound) {
             plainFolders.clear() // a folder was removed meanwhile; the next try makes it again
             throw CloudException.Transient("a folder for ${path.last()} was removed on Google Drive")
         }
+    }
+
+    override fun putCopy(path: List<String>, data: ByteSource, tag: String, md5: () -> String?): RemoteRef {
+        val id = plainInto(path, data, mapOf("appProperties" to JsonObject(mapOf(MARKED to JsonPrimitive("1"), MARK to JsonPrimitive(tag)))), {})
+        val sent = md5()
+        val o = json("check", call("check", "GET", "$api/drive/v3/files/$id?fields=md5Checksum,size"))
+        val size = o["size"]?.jsonPrimitive?.content?.toLongOrNull()
+        val got = o["md5Checksum"]?.jsonPrimitive?.content
+        if (size != data.size || sent == null || got != null && !got.equals(sent, ignoreCase = true)) {
+            runCatching { plainTrash(id) }
+            throw CloudException.Corrupt("${path.last()} didn't arrive on Google Drive as it was sent")
+        }
         return RemoteRef(id)
+    }
+
+    override fun copiesSince(ms: Long): List<MarkedCopy> {
+        val out = ArrayList<MarkedCopy>()
+        val since = java.time.Instant.ofEpochMilli(maxOf(0, ms)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        pages("appProperties has { key='$MARKED' and value='1' } and createdTime > '$since' and trashed = false", "files(id,size,appProperties)") { f ->
+            val tag = (f["appProperties"] as? JsonObject)?.get(MARK)?.jsonPrimitive?.content ?: return@pages
+            val size = f["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: return@pages
+            out += MarkedCopy(tag, RemoteRef(checkId(f.getValue("id").jsonPrimitive.content)), size)
+        }
+        return out
     }
 
     /** A plain file moved to [to] (its folders made as needed) and renamed; Drive keeps same-named files apart. Its id stays. */
@@ -748,6 +776,9 @@ class GoogleDriveProvider(
         const val CLIENT_FOLDERS = "Shutterkeep client albums"
         private const val CLIENT = "shutterkeepClient"
         private const val COPY = "shutterkeepCopy"
+        /** On every copy of an archive's file ([putCopy]), and which file it is a copy of. */
+        private const val MARKED = "shutterkeepArchive"
+        private const val MARK = "shutterkeepOf"
         /** Google's name for "viewers can't download, print or copy". */
         private const val NO_DOWNLOAD = "copyRequiresWriterPermission"
         const val MAX_FILE_SIZE = 5L * 1024 * 1024 * 1024 * 1024

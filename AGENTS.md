@@ -202,6 +202,12 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Shared library update (Claude, no build)
+- What and why: Shutterkeep can have photos it reads in place copied to a main account. Nothing changes in this app: such photos are then read from that copy, by the order the shared library already had.
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (synced), `AGENTS.md`.
+- Tests run / results: app unit tests pass; the instrumented tests compile.
+- Not yet checked: nothing.
+
 ### 2026-12-26 — Merges and RAW+JPG pairs shown as one photo (Claude, CI dev-78)
 - What and why: asked by the owner: an HDR, its shots and their JPEGs were all separate tiles. As in Shutterkeep, a finished merge now stands in place of its shots ("HDR ⧉ 3", "PANORAMA ⧉ 5"), and a RAW for the JPEG taken with it
   ("RAW+JPG"), in the library, trips and days. Under the open photo chips lead to the parts. `PhotoStacks` (pure; made in `CloudLibrary.makeAlbums` at each refresh from the media list and the merge records, kept in `stacks.bin`) says what

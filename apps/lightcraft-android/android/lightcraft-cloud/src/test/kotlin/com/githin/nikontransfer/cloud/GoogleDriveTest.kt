@@ -46,6 +46,32 @@ class GoogleDriveTest {
     }
 
     @Test
+    fun `copies of an archive are marked, checked, and found again`() {
+        val p = provider()
+        val big = ByteArray(GoogleDriveProvider.MULTIPART_MAX + 99) { (it % 101).toByte() }
+        fun md5(b: ByteArray) = java.security.MessageDigest.getInstance("MD5").digest(b).joinToString("") { "%02x".format(it) }
+        val before = System.currentTimeMillis()
+        val made = java.util.concurrent.ConcurrentHashMap<String, String>()
+        // several at once into a folder that isn't there yet
+        (0 until 4).map { i ->
+            Thread {
+                val b = if (i == 0) big else ByteArray(1000 + i) { i.toByte() }
+                made["drive.$i"] = p.putCopy(listOf("Photos", "Trip", "2025-06-13", "DSC_$i.NEF"), ByteArraySource(b), "drive.$i") { md5(b) }.key
+            }.also { it.start() }
+        }.forEach { it.join() }
+        assertEquals(4, made.size)
+        assertEquals(listOf(1, 1, 1), listOf("Photos", "Trip", "2025-06-13").map { drive.named(it).size }, "each folder made once")
+        val found = p.copiesSince(before - 5000)
+        assertEquals(made.toMap(), found.associate { it.tag to it.ref.key })
+        assertEquals(big.size.toLong(), found.single { it.tag == "drive.0" }.size)
+        assertTrue(p.copiesSince(before + 60_000).isEmpty())
+        // what arrived isn't what was sent
+        assertThrows<CloudException.Corrupt> { p.putCopy(listOf("Photos", "x.NEF"), ByteArraySource(ByteArray(10)), "drive.9") { md5(big) } }
+        assertTrue(drive.files.values.single { it.name == "x.NEF" }.trashed)
+        assertEquals(4, p.copiesSince(before - 5000).size)
+    }
+
+    @Test
     fun `a blob that is already there isn't sent again`() {
         val p = provider()
         val data = ByteArraySource("same bytes".toByteArray())
