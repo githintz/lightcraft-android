@@ -207,8 +207,8 @@ Newest first. **Every agent appends an entry here for each change, in the same c
   again". Links made before go on working; a new link needs Shutterkeep dev-139 or newer.
 - When changing code: only `Shutterkeep.keepLink`, `follow` and `forgetLink` touch the link file, under `linkLock`.
 - Files: `shutterkeep/Linking.kt` (new), `LinkScreens.kt` (rewritten), `Shutterkeep.kt`, `SaveWorker.kt`, `ui/DrawerPages.kt`, `AndroidManifest.xml`, `android/lightcraft-cloud/` (sync, ad98a25), `docs/shutterkeep.md`;
-  emulator tests: `TestShutterkeep.kt` (new, plays Shutterkeep's side), `LibraryPhotosTest.kt`, `SaveToShutterkeepTest.kt`.
-- Tests run / results: the app's unit tests pass and the emulator tests compile; they run in CI. The pages are the same as Shutterlink's, which were drawn and looked at; LightCraft's own weren't.
+  emulator tests: `TestShutterkeep.kt` (new, plays Shutterkeep's side), `LibraryPhotosTest.kt`, `SaveToShutterkeepTest.kt`, `.github/scripts/smoke.sh` (the new pages' words; dev-75 failed only on the old ones).
+- Tests run / results: the app's unit tests pass, and in CI the 8 emulator tests, linking among them. The pages are the same as Shutterlink's, which were drawn and looked at; LightCraft's own weren't.
 - Shared library: synced.
 - Not yet checked (needs phone): linking with the real Shutterkeep.
 

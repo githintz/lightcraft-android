@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Emulator smoke test: installs the debug APK, opens the library, the menu's Shutterkeep page and
-# its link dialog, and sends LightCraft a link code that isn't one (as Shutterkeep's Send would);
+# its link page, and hands LightCraft link codes it can't use (as Shutterkeep hands over a real one);
 # then, with the test APK, runs the instrumented tests (Save to Shutterkeep end to end, on a
 # library of folders made in the test). Fails on a crash or when a screen doesn't show.
 #   .github/scripts/smoke.sh <apk> <output dir> [test apk]
@@ -99,22 +99,27 @@ expect "Link to Shutterkeep" 10
 expect "own storage accounts" 5
 shot 03-shutterkeep-page
 tap_text "Link to Shutterkeep"
-expect "Scan the QR code" 10
-expect "Or paste the link code" 5
-shot 04-link-dialog
-tap_text "Cancel"
+expect "Get a code from Shutterkeep" 10
+expect "Scan the code" 5
+expect "Or paste it here" 5
+shot 04-link-page
+tap_text "Close"
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 
-echo "===== a code sent from another app (as Shutterkeep's Send) ====="
-adb shell am start -a android.intent.action.SEND -t text/plain \
-  --es android.intent.extra.TEXT "shutterkeep-link:1:not-a-real-code" \
-  -n $PKG/ai.storyteller.lightcraft.shutterkeep.LinkActivity
+echo "===== codes handed over by another app (as Shutterkeep does) ====="
+hand_over() {
+  adb shell am start -a android.intent.action.SEND -t text/plain \
+    --es android.intent.extra.TEXT "$1" \
+    -n $PKG/ai.storyteller.lightcraft.shutterkeep.LinkActivity
+}
+hand_over "shutterkeep-link:3:not-a-real-code"
 expect "Link to Shutterkeep" 15
-tap_text "Link" 5
 expect "isn't a link code from Shutterkeep" 15
 shot 05-not-a-code
-tap_text "Cancel"
+hand_over "shutterkeep-link:1:not-a-real-code"
+expect "made by an older Shutterkeep" 15
+tap_text "Close"
 
 alive || { echo "FAIL: LightCraft stopped"; FAIL=1; }
 
