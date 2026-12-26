@@ -163,6 +163,17 @@ pub struct MaskOverlay {
     pub opacity: u8,
 }
 
+/// What a finger held on a panel asks of the editor's view for as long as it stays there.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ViewAid {
+    /// The slider being moved (its control id): the view it is judged by, if it has one, drawn in the photo's place
+    /// (what is lost in the highlights for Exposure, Highlights and Whites, in the shadows for Shadows and Blacks, the
+    /// photo in grey or its edges for Sharpening's, the colours a Mix slider moves).
+    pub control: Option<String>,
+    /// Sections (`light`, `curve`, `grading`…, as `develop.resetSection` takes them) left out of the photo's edits.
+    pub without: Vec<String>,
+}
+
 /// An album (not a folder of albums) as the title menu lists it.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AlbumInfo {
@@ -584,6 +595,21 @@ impl MobileSession {
         let r = memory::in_background(|| job.run());
         self.lock().accept(&r);
         Ok(rendered_image(id, r.rendered.map_err(MobileError::Render)?, false))
+    }
+
+    /// `make` a render job of photo `id` with `sections` of its edits back at their defaults; its own settings stay.
+    fn job_without(&self, id: u64, sections: &[String], make: impl FnOnce(&mut Session) -> Option<RenderJob>) -> Result<Option<RenderJob>, MobileError> {
+        let mut s = self.lock();
+        let own = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+        if sections.is_empty() {
+            return Ok(make(&mut s));
+        }
+        let mut look = (*own).clone();
+        for name in sections {
+            let section = serde_json::from_value(json!(name)).map_err(|e| MobileError::Command(format!("section: {e}")))?;
+            look.reset_section(section);
+        }
+        s.with_develop(PhotoId(id), look, make).map_err(|e| MobileError::Command(e.to_string()))
     }
 
     fn stages_for(&self, photo: PhotoId, before: bool) -> Arc<StageCache> {
@@ -1474,6 +1500,44 @@ impl MobileSession {
         let r = job.run();
         self.lock().accept(&r);
         Ok(rendered_image(id, r.rendered.map_err(MobileError::Render)?, draft))
+    }
+
+    /// [`Self::render_view`] as `aid` asks. It is never kept as the photo's view. Blocks.
+    pub fn render_view_aided(&self, id: u64, max_width: u32, max_height: u32, draft: bool, aid: ViewAid) -> Result<RenderedImage, MobileError> {
+        let photo = PhotoId(id);
+        let (w, h) = (max_width.max(1) as usize, max_height.max(1) as usize);
+        let job = self.job_without(id, &aid.without, |s| s.render_job(photo, w, h, false, true))?.ok_or(MobileError::NoPhoto(id))?;
+        let job = job.with_stages(self.stages_for(photo, !aid.without.is_empty()));
+        let job = match aid.control.as_deref().and_then(lightcraft_engine::pipeline::Overlay::for_control) {
+            Some(overlay) => job.with_overlay(overlay),
+            None => job,
+        };
+        let job = if draft { job.draft() } else { job };
+        let r = job.run();
+        self.lock().accept(&r);
+        Ok(rendered_image(id, r.rendered.map_err(MobileError::Render)?, draft))
+    }
+
+    /// [`Self::render_view_window`] with `without`'s sections left out of the photo's edits. Blocks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_view_window_without(
+        &self,
+        id: u64,
+        frame_width: u32,
+        frame_height: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        without: Vec<String>,
+    ) -> Result<Option<RenderedImage>, MobileError> {
+        let (fw, fh) = (frame_width.max(1) as usize, frame_height.max(1) as usize);
+        let window = lightcraft_engine::pipeline::PixelWindow { x: x as usize, y: y as usize, w: width.max(1) as usize, h: height.max(1) as usize }
+            .clamped(fw, fh);
+        let Some(job) = self.job_without(id, &without, |s| s.region_job(PhotoId(id), fw, fh, window, true))? else { return Ok(None) };
+        let r = job.run();
+        self.lock().accept(&r);
+        Ok(Some(rendered_image(id, r.rendered.map_err(MobileError::Render)?, false)))
     }
 
     /// One window of the editor's view zoomed in: the view as it would look rendered whole at

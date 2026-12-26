@@ -2128,10 +2128,10 @@ impl Session {
     /// Run `f` with photo `id` developed as `settings` (a variant's), then put its own settings back:
     /// nothing is recorded, journaled or undoable (an export of one of its versions).
     pub fn with_develop<T>(&mut self, id: PhotoId, settings: DevelopSettings, f: impl FnOnce(&mut Session) -> T) -> Result<T> {
-        let own = self.develop_of(id).ok_or(lightcraft_catalog::CatalogError::NoPhoto(id))?;
-        self.apply_silent(Op::SetDevelop { id, settings: Arc::new(settings), label: "Variant".into(), edited: None })?;
+        // (the step back also carries when the photo was last edited)
+        let back = self.apply_catalog(Op::SetDevelop { id, settings: Arc::new(settings), label: "Variant".into(), edited: None })?;
         let out = f(self);
-        self.apply_silent(Op::SetDevelop { id, settings: own, label: "Variant".into(), edited: None })?;
+        self.apply_silent(back)?;
         Ok(out)
     }
 

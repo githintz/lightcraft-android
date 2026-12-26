@@ -201,6 +201,19 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Editing controls as in Lightroom (Claude, CI dev-77)
+- What and why: asked by the owner: the sliders' and the editor's touch controls that Lightroom has and LightCraft hadn't. **Sliders** (`DevelopSlider.kt`): two fingers show the lost highlights or shadows (the
+  engine's "Alt-drag" views); a section button held shows the photo without that section; the number can be typed; finer the higher the finger is (`sliderSpeed`); a double-tap on the name resets. **Photo**
+  (`PhotoGestures.kt`, `PhotoView`): swiped down or pinched small it closes; two fingers tapped go through info and histogram (`nextOverlay`); with the tools hidden, swipes at the left give stars, at the right flags. **Panels**: `pulledDown`,
+  `swipedRows`, `closePanel` / `openLastPanel`. Undo is one tap, its card on a hold. **Grids** (`GridSelect.kt`): hold and drag to choose many, in the library and on the phone's own photos.
+- Engine: `ViewAid`, `render_view_aided`, `render_view_window_without` draw with settings of their own and change nothing. `with_develop` (also used to export a variant) set the photo's edit date to now; it is put back now.
+- When changing code: a grid's tiles have no long press of their own, `selectAcross` on the list has it. While a slider moves, other fingers belong to it (`sliderFingers`).
+- Files: `ui/PhotoGestures.kt`, `ui/GridSelect.kt` (both new), `ui/DevelopSlider.kt`, `EditorScreen.kt`, `AppViewModel.kt`, `LibraryScreen.kt`, `DeviceTab.kt`, `MaskTool.kt`, `src/lib.rs`, `crates/engine/src/lib.rs`. Tests: `GestureLogicTest` (new, 6), one in `src/tests.rs`.
+- Tests run / results: the app's unit tests, the app crate's 36 and 446 of the engine's (develop, export, variants, history) pass. With the real editor under Robolectric (not committed): 45 checks of the new gestures with one and two fingers, and the 26 of the
+  masks' gestures from before; the screens looked at.
+- Shared library: no change.
+- Not yet checked (needs phone): how the gestures feel; the phone's own gallery grid (only its code is shared with the tested one).
+
 ### 2026-12-26 — Linking with a number (Claude, CI dev-75)
 - What and why: LightCraft's side of Shutterkeep's new linking (mockup approved by the owner). LightCraft names the library's accounts and asks before it links, asks what to do with waiting saves when it is another library,
   shows six digits, and is linked once they are tapped in Shutterkeep (`Linking`, `LinkWaitWorker`; goes on when the app is closed meanwhile). The link is kept before the library is read. An unlink shows a notification with "Link

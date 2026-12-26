@@ -1,5 +1,8 @@
 package ai.storyteller.lightcraft.ui
 
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import ai.storyteller.lightcraft.engine.DeviceAccess
 import ai.storyteller.lightcraft.engine.DevicePhoto
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,7 +45,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -581,11 +583,32 @@ private fun DeviceGrid(vm: AppViewModel, photos: List<DevicePhoto>, list: LazyLi
         val k = AppViewModel.GRID_SIZES.getOrElse(vm.deviceGridSize) { 1f }
         val target = ((if (sideways) 110f else 125.5f) * k).coerceIn(84f, 520f)
         val rows = remember(groups, inner, target) { groups.map { g -> justify(g.photos.map { it.aspect }, inner, target = target, gap = 3.9f) } }
+        // which photo a finger is on, for one held and dragged across them (as the library's grid)
+        val order = remember(groups) { groups.flatMap { g -> g.photos.map { it.id } } }
+        val where = remember(order) { HashMap<Long, Int>(order.size * 2).also { m -> order.forEachIndexed { i, id -> m[id] = i } } }
+        val rowOf = remember(groups, rows) { HashMap<String, Pair<Int, GridRow>>().also { m -> groups.forEachIndexed { gi, g -> rows[gi].forEach { m["row:${g.photos[it.start].id}"] = gi to it } } } }
+        val density = LocalDensity.current
+        fun photoAt(o: Offset): Int? {
+            val (gi, r) = rowOf[list.keyAt(o.y) as? String ?: return null] ?: return null
+            val shown = groups[gi].photos
+            val widths = rowWidths(r, { shown[it].aspect }, r.height < target - 0.01f, null, inner, 3.9f)
+            return where[shown[r.start + cellAt(o.x / density.density - 3.9f, widths, 3.9f)].id]
+        }
+        val across = remember { arrayOfNulls<AcrossSelection<Long>>(1) }
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(start = 3.9.dp, top = 3.9.dp, end = 7.8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(3.9.dp),
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            modifier = Modifier.fillMaxSize().selectAcross(
+                list,
+                ::photoAt,
+                begin = { i ->
+                    val s = AcrossSelection(order, i, if (vm.selecting) vm.deviceSelected else emptySet())
+                    across[0] = s
+                    vm.chooseDevice(s.to(i))
+                },
+                across = { i -> across[0]?.let { vm.chooseDevice(it.to(i)) } },
+            ).pointerInput(Unit) {
                 // two fingers pinch the photos larger or smaller (a step a pinch); one still scrolls
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -643,11 +666,15 @@ private fun DeviceCell(vm: AppViewModel, p: DevicePhoto, modifier: Modifier) {
     val thumb by produceState(vm.peekDeviceThumbnail(p), p.id) { vm.deviceThumbnail(p)?.let { value = it } }
     val chosen = vm.selecting && p.id in vm.deviceSelected
     Box(
-        modifier.background(Lc.cell).combinedClickable(
-            role = Role.Button,
-            onLongClick = { if (!vm.selecting) vm.startDeviceSelecting(p) else vm.toggleDevice(p) },
-        ) { if (vm.selecting) vm.toggleDevice(p) else vm.openDevicePhoto(p) }
-            .semantics { selected = chosen },
+        // (a finger held on it is the grid's: [selectAcross])
+        modifier.background(Lc.cell).clickable(role = Role.Button) { if (vm.selecting) vm.toggleDevice(p) else vm.openDevicePhoto(p) }
+            .semantics {
+                selected = chosen
+                onLongClick("Select") {
+                    if (!vm.selecting) vm.startDeviceSelecting(p) else vm.toggleDevice(p)
+                    true
+                }
+            },
     ) {
         thumb?.let { Image(it, contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
         // choosing: the library's ring at the top left, filled when chosen

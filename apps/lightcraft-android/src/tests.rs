@@ -617,6 +617,44 @@ fn folders_come_with_their_albums() {
     assert!(!rome.folder && rome.parent == Some(folder));
 }
 
+/// Two fingers on a slider show what it loses, a section held shows the photo without it, and
+/// neither changes the photo or when it was last edited.
+#[test]
+fn a_held_finger_shows_lost_tones_and_a_section_left_out() {
+    let s = MobileSession::demo();
+    let id = first_photo(&s);
+    s.open_photo(id).unwrap();
+    let shot = |s: &MobileSession| s.render_view(id, 192, 128, false, false, None).unwrap();
+    let as_shot = shot(&s);
+    s.execute("develop.set".into(), r#"{"values": {"light.exposure": 3.5, "color.saturation": -100}}"#.into()).unwrap();
+    let own = shot(&s);
+    let settings = s.lock().develop_of(PhotoId(id)).unwrap();
+    let edited = |s: &MobileSession| s.lock().catalog.photo(PhotoId(id)).unwrap().edited.clone();
+    let when = edited(&s);
+    assert!(when.is_some());
+    let aided = |control: Option<&str>, without: &[&str]| {
+        let aid = ViewAid { control: control.map(Into::into), without: without.iter().map(|x| (*x).into()).collect() };
+        s.render_view_aided(id, 192, 128, false, aid).unwrap()
+    };
+    // lost highlights: only full or empty channels, black where nothing is lost
+    let lost = aided(Some("light.exposure"), &[]);
+    assert!(lost.rgba.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| matches!(c, 0 | 255))));
+    assert!(lost.rgba.as_chunks::<4>().0.iter().any(|p| p[..3] == [255; 3]) && lost.rgba != own.rgba);
+    // a slider without such a view shows the photo
+    assert_eq!(aided(Some("light.contrast"), &[]).rgba, own.rgba);
+    // without Light it is only without colour, without both as it was shot
+    let grey = aided(None, &["light", "curve"]);
+    assert!(grey.rgba != own.rgba && grey.rgba.as_chunks::<4>().0.iter().all(|p| p[0].abs_diff(p[1]) <= 2 && p[1].abs_diff(p[2]) <= 2));
+    assert_eq!(aided(None, &["light", "curve", "color", "mixer", "grading"]).rgba, as_shot.rgba);
+    let part = s.render_view_window_without(id, 192, 128, 10, 10, 40, 30, vec!["light".into()]).unwrap().unwrap();
+    assert_eq!((part.width, part.height), (40, 30));
+    assert!(s.render_view_window_without(id, 192, 128, 10, 10, 40, 30, vec!["nothing".into()]).is_err());
+    // the photo is as it was, and shows so
+    assert_eq!(s.lock().develop_of(PhotoId(id)).unwrap(), settings);
+    assert_eq!(edited(&s), when);
+    assert_eq!(shot(&s).rgba, own.rgba);
+}
+
 /// A zoomed view renders only the window on screen: it is that part of the view rendered whole at
 /// the frame's size, and costs the window's pixels whatever the zoom.
 #[test]

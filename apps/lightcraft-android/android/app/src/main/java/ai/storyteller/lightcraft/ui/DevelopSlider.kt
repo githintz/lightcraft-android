@@ -6,19 +6,32 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -27,31 +40,47 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sign
 
@@ -125,6 +154,24 @@ fun DevelopControl.format(v: Double): String {
     }
 }
 
+/** [v] on the control's own steps, within its range. */
+internal fun DevelopControl.snapped(v: Double): Double = (if (step > 0) min + ((v - min) / step).roundToLong() * step else v).coerceIn(min, max)
+
+/**
+ * The value typed as [text] ("+ 0.35", "−25", "1,5", "5600K"), on the control's steps and within its
+ * range; null when it isn't a number.
+ */
+internal fun DevelopControl.typed(text: String): Double? {
+    val plain = text.filterNot { it.isWhitespace() }.replace('−', '-').replace(',', '.').removeSuffix("K").removeSuffix("k").removePrefix("+")
+    return plain.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(::snapped)
+}
+
+/**
+ * How fast a slider follows a finger that is [up] dp over where it was put down: as the finger within
+ * 40 dp, then ever finer, down to a tenth of it 200 dp up.
+ */
+internal fun sliderSpeed(up: Float): Float = 1f - 0.9f * ((up - 40f) / 160f).coerceIn(0f, 1f)
+
 val DevelopControl.isChanged: Boolean get() = abs(value - defaultValue) > max(step / 2, 1e-9)
 
 /**
@@ -135,6 +182,24 @@ val DevelopControl.isChanged: Boolean get() = abs(value - defaultValue) > max(st
 class SliderDrag {
     var id by mutableStateOf<String?>(null)
     var text by mutableStateOf("")
+
+    /** The finger that moves it, and how many are down in the editor. */
+    internal var finger: PointerId? = null
+    internal var fingers by mutableIntStateOf(0)
+
+    /** A second finger is down while it moves: the photo shows what the slider loses. */
+    val aided: Boolean by derivedStateOf { id != null && fingers >= 2 }
+}
+
+/** Counts the fingers down for [drag]; while a slider moves, the others do nothing else (press, swipe or zoom). */
+internal fun Modifier.sliderFingers(drag: SliderDrag): Modifier = pointerInput(drag) {
+    awaitPointerEventScope {
+        while (true) {
+            val ev = awaitPointerEvent(PointerEventPass.Initial)
+            drag.fingers = ev.changes.count { it.pressed }
+            if (drag.id != null) ev.changes.forEach { if (it.id != drag.finger) it.consume() }
+        }
+    }
 }
 
 /** The editor's slider drag; none outside the editor's panels (a dragged slider elsewhere clears nothing). */
@@ -165,13 +230,17 @@ private const val EDGE = 16f
 private const val ROW = 52f
 private const val TRACK_Y = 36.2f
 
+/** Under the line with the name and the value (dp from the row's top). */
+private const val NAMES_FOOT = 24f
+
 /**
  * One develop slider, as the reference's (52 dp): its name and value (15 sp) over a thin track that runs
  * the row's width with a gap around a hollow ring thumb, a bar from the default to the thumb.
  * Drag anywhere along the row (bar or names, not its last 16 dp) sideways to move it by as much as
- * the finger moves (one track-width is the whole range); a tap beside the thumb nudges it a step
- * toward the tap (1 % of its range); a double-tap on the thumb resets it. A light tick when a drag
- * crosses or meets the default, and on a reset. Disabled, the whole row is faint.
+ * the finger moves (one track-width is the whole range), finer the higher the finger goes over the
+ * slider; a tap beside the thumb nudges it a step toward the tap (1 % of its range), one on the value
+ * opens it to type; a double-tap on the thumb or the name resets it. A light tick when a drag crosses
+ * or meets the default, and on a reset. Disabled, the whole row is faint.
  */
 @Composable
 fun DevelopSlider(
@@ -196,6 +265,10 @@ fun DevelopSlider(
     // the thumb's place, animated only when a double-tap resets it from afar
     val shown = remember { Animatable(scale.position(control.value)) }
     var animateNext by remember { mutableStateOf(false) }
+    // the name's and the value's widths (px), for the taps on them
+    var nameWidth by remember { mutableIntStateOf(0) }
+    var valueWidth by remember { mutableIntStateOf(0) }
+    var typing by remember { mutableStateOf(false) }
     LaunchedEffect(control.value, scale) {
         val target = scale.position(control.value)
         if (animateNext) {
@@ -212,8 +285,14 @@ fun DevelopSlider(
         change(v)
         finished()
     }
+    if (typing) {
+        ValueDialog(control, label.ifEmpty { control.label }, onDismiss = { typing = false }) {
+            typing = false
+            commit(it)
+        }
+    }
     // the reference's pill: the name, a colon, the value as the panel shows it
-    fun pill(v: Double) = "$label: ${control.format(v)}"
+    fun pill(v: Double, speed: Float = 1f) = "$label: ${control.format(v)}" + if (speed < 0.7f) " · fine" else ""
     Column(
         modifier
             .fillMaxWidth()
@@ -231,10 +310,14 @@ fun DevelopSlider(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.position.x < edge || down.position.x > size.width - edge) return@awaitEachGesture
+                    // another slider is moving: this finger only asks for its view
+                    if (drag?.id != null) return@awaitEachGesture
                     val slop = viewConfiguration.touchSlop
                     val travel = (size.width - 2 * edge - 2 * RING_OUTER.dp.toPx()).coerceAtLeast(1f)
                     var moving = false
-                    var p0 = 0f
+                    var at = 0f
+                    var x = down.position.x
+                    var speed = 1f
                     var last = 0.0
                     while (true) {
                         val event = awaitPointerEvent()
@@ -242,11 +325,13 @@ fun DevelopSlider(
                         if (!pointer.pressed) break
                         val d = pointer.position - down.position
                         if (!moving) {
-                            if (abs(d.x) <= slop && abs(d.y) <= slop) continue
+                            // two fingers resting on it: its view at once, before it moves
+                            val rested = drag != null && event.changes.count { it.pressed } >= 2
+                            if (!rested && abs(d.x) <= slop && abs(d.y) <= slop) continue
                             // up or down: the list scrolls
-                            if (abs(d.x) <= abs(d.y)) break
+                            if (!rested && abs(d.x) <= abs(d.y)) break
                             // sideways but slow to start: nothing at all, not even a tap
-                            if (pointer.uptimeMillis - down.uptimeMillis > 250) {
+                            if (!rested && pointer.uptimeMillis - down.uptimeMillis > 250) {
                                 do {
                                     val rest = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                                     rest.consume()
@@ -255,18 +340,26 @@ fun DevelopSlider(
                             }
                             moving = true
                             dragging = true
-                            p0 = scale.position(current.value)
+                            at = scale.position(current.value)
                             last = current.value
+                            drag?.finger = down.id
                             drag?.id = current.id
                             drag?.text = pill(current.value)
                         }
                         pointer.consume()
-                        val v = scale.value(p0 + d.x / travel, current.step)
+                        val slower = sliderSpeed(-d.y.toDp().value)
+                        at += (pointer.position.x - x) / travel * slower
+                        x = pointer.position.x
+                        val v = scale.value(at, current.step)
+                        if (slower != speed) {
+                            speed = slower
+                            drag?.text = pill(v, speed)
+                        }
                         if (v != last) {
                             val def = current.defaultValue
                             if (v == def || (last - def).sign * (v - def).sign < 0) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             last = v
-                            drag?.text = pill(v)
+                            drag?.text = pill(v, speed)
                             change(v)
                         }
                     }
@@ -291,15 +384,21 @@ fun DevelopSlider(
                     val by = ceil(steps * 0.01) * (if (c.step > 0) c.step else (c.max - c.min) / 100)
                     commit((c.value + by * sign(dx)).coerceIn(c.min, c.max))
                 }
+                // the line with the name and the value, over the bar
+                val line = NAMES_FOOT.dp.toPx()
+                fun onValue(at: Offset) = at.y < line && at.x > size.width - edge - maxOf(valueWidth.toFloat(), 36.dp.toPx()) - 8.dp.toPx()
+                fun onName(at: Offset) = at.y < line && nameWidth > 0 && at.x < edge + nameWidth + 8.dp.toPx()
                 detectTapGestures(
-                    onTap = { nudge(it) },
+                    onTap = { if (onValue(it)) typing = true else nudge(it) },
                     onDoubleTap = { at ->
                         val nearThumb = abs(at.x - thumbX()) <= 24.dp.toPx() && abs(at.y - TRACK_Y.dp.toPx()) <= 24.dp.toPx()
-                        if (nearThumb && System.currentTimeMillis() - lastDragEnd > 1000) {
+                        if ((nearThumb && !onValue(at) || onName(at)) && System.currentTimeMillis() - lastDragEnd > 1000) {
                             val c = current
                             animateNext = abs(c.value - c.defaultValue) >= 8 * (if (c.step > 0) c.step else 1.0)
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             reset()
+                        } else if (onValue(at)) {
+                            typing = true
                         } else {
                             nudge(at)
                         }
@@ -313,8 +412,15 @@ fun DevelopSlider(
             Modifier.fillMaxWidth().padding(top = 2.dp).height(19.5.dp).alpha(if (drag?.id == control.id) 0f else 1f),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, style = labelStyle, maxLines = 1, modifier = Modifier.weight(1f))
-            Text(control.format(control.value), style = labelStyle.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+            Text(label, style = labelStyle, maxLines = 1, onTextLayout = { nameWidth = if (label.isEmpty()) 0 else it.getLineRight(0).roundToInt() }, modifier = Modifier.weight(1f))
+            Text(
+                control.format(control.value),
+                style = labelStyle.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                modifier = Modifier.onSizeChanged { valueWidth = it.width }.semantics {
+                    if (enabled) onClick("Type the value") { typing = true; true }
+                },
+            )
         }
         val origin = when (control.id) {
             in fillFromStart -> 0f
@@ -339,9 +445,7 @@ fun DevelopSlider(
                     )
                     if (enabled) {
                         setProgress { v ->
-                            val c = current
-                            val snapped = if (c.step > 0) c.min + ((v - c.min) / c.step).roundToLong() * c.step else v.toDouble()
-                            commit(snapped.coerceIn(c.min, c.max))
+                            commit(current.snapped(v.toDouble()))
                             true
                         }
                     } else {
@@ -352,6 +456,61 @@ fun DevelopSlider(
             bar(stops, shown.value, origin, ringStroke.toPx())
         }
     }
+}
+
+/**
+ * A slider's value typed, in a dialog like the masks' Rename: [name] over a rule, the range over the
+ * field (its value chosen, the numbers up), a ± where the range goes below 0, then Cancel and Set.
+ */
+@Composable
+private fun ValueDialog(control: DevelopControl, name: String, onDismiss: () -> Unit, onSet: (Double) -> Unit) {
+    val start = remember { control.format(control.value).replace("+ ", "").replace("− ", "-").removeSuffix("K") }
+    var field by remember { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
+    val value = control.typed(field.text)
+    val focus = remember { FocusRequester() }
+    fun set() {
+        value?.let(onSet)
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.width(320.dp).clip(RoundedCornerShape(4.dp)).background(Lc.dialog).padding(start = 24.5.dp, end = 24.dp, top = 24.dp, bottom = 21.8.dp)) {
+            Text(name, color = Color.White, fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(dialogRule))
+            Spacer(Modifier.height(20.dp))
+            Text("${control.format(control.min)} to ${control.format(control.max)}", color = dialogLabel, fontFamily = Inter, fontSize = 15.sp)
+            Spacer(Modifier.height(5.9.dp))
+            Row(
+                Modifier.fillMaxWidth().height(42.3.dp).clip(RoundedCornerShape(4.dp)).background(dialogField)
+                    .border(2.dp, if (value == null && field.text.isNotBlank()) Lc.caution else Lc.primaryBlue, RoundedCornerShape(4.dp)).padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicTextField(
+                    field,
+                    onValueChange = { if (it.text.length <= 12) field = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontFamily = Inter, fontSize = 16.sp),
+                    cursorBrush = SolidColor(Lc.primaryBlue),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { set() }),
+                    modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "$name, value" },
+                )
+                // (many number keyboards have no minus)
+                if (control.min < 0) {
+                    Box(
+                        Modifier.size(48.dp, 42.3.dp).clickable(role = Role.Button) {
+                            val t = field.text.trim().replace('−', '-')
+                            val turned = if (t.startsWith("-")) t.drop(1).trim() else "-" + t.removePrefix("+").trim()
+                            field = TextFieldValue(turned, TextRange(turned.length))
+                        }.semantics { contentDescription = "Plus or minus" },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("±", color = Color.White, fontFamily = Inter, fontSize = 20.sp) }
+                }
+            }
+            Spacer(Modifier.height(32.1.dp))
+            DialogButtons("Set", enabled = value != null, onDismiss = onDismiss, onDone = ::set)
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 /** The track with its gap, the bar from [origin] to the thumb, and the thumb at [p] (0..1). */

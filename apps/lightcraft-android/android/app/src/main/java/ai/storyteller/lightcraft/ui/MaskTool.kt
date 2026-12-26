@@ -1597,9 +1597,9 @@ fun DrawScope.drawTrashIcon(tint: Color) {
     for (x in listOf(0.38f, 0.5f, 0.62f)) drawLine(tint, Offset(s * x, s * 0.36f), Offset(s * x, s * 0.82f), w)
 }
 
-private val dialogRule = Color(0xFF393939)
-private val fieldFill = Color(0xFF0E0E0E)
-private val fieldLabel = Color(0xFFCDCDCD)
+internal val dialogRule = Color(0xFF393939)
+internal val dialogField = Color(0xFF0E0E0E)
+internal val dialogLabel = Color(0xFFCDCDCD)
 private val cancelEdge = Color(0xFFB0B0B0)
 
 /**
@@ -1623,14 +1623,14 @@ fun RenameMaskDialog(initial: String, onDismiss: () -> Unit, onDone: (String) ->
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(dialogRule))
             Spacer(Modifier.height(20.dp))
-            Text("Mask Name", color = fieldLabel, fontFamily = Inter, fontSize = 15.sp)
+            Text("Mask Name", color = dialogLabel, fontFamily = Inter, fontSize = 15.sp)
             Spacer(Modifier.height(5.9.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(42.3.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(fieldFill)
+                    .background(dialogField)
                     .border(2.dp, Lc.primaryBlue, RoundedCornerShape(4.dp))
                     .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1648,26 +1648,33 @@ fun RenameMaskDialog(initial: String, onDismiss: () -> Unit, onDone: (String) ->
                 BarButton(MdIcon.Close, "Clear", size = 36.dp, iconSize = 20.dp, tint = Lc.panelText) { field = TextFieldValue("") }
             }
             Spacer(Modifier.height(32.1.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Box(
-                    Modifier
-                        .size(width = 91.dp, height = 39.9.dp)
-                        .clip(RoundedCornerShape(50))
-                        .border(1.5.dp, cancelEdge, RoundedCornerShape(50))
-                        .clickable(role = Role.Button, onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) { Text("Cancel", color = cancelEdge, fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-                Spacer(Modifier.width(15.6.dp))
-                Box(
-                    Modifier
-                        .size(width = 90.dp, height = 39.9.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Lc.primary)
-                        .clickable(role = Role.Button) { if (field.text.isNotBlank()) onDone(field.text) },
-                    contentAlignment = Alignment.Center,
-                ) { Text("OK", color = Color.White, fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-            }
+            DialogButtons("OK", onDismiss = onDismiss) { if (field.text.isNotBlank()) onDone(field.text) }
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+/** The foot of a dialog with a field: Cancel (outlined) and [done] (blue, faint while it can't be used) as pills. */
+@Composable
+internal fun DialogButtons(done: String, enabled: Boolean = true, onDismiss: () -> Unit, onDone: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Box(
+            Modifier
+                .size(width = 91.dp, height = 39.9.dp)
+                .clip(RoundedCornerShape(50))
+                .border(1.5.dp, cancelEdge, RoundedCornerShape(50))
+                .clickable(role = Role.Button, onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) { Text("Cancel", color = cancelEdge, fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        Spacer(Modifier.width(15.6.dp))
+        Box(
+            Modifier
+                .size(width = 90.dp, height = 39.9.dp)
+                .alpha(if (enabled) 1f else 0.4f)
+                .clip(RoundedCornerShape(50))
+                .background(Lc.primary)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onDone),
+            contentAlignment = Alignment.Center,
+        ) { Text(done, color = Color.White, fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+    }
 }

@@ -1,5 +1,9 @@
 package ai.storyteller.lightcraft.ui
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -185,6 +189,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
     val onExport = { share: Boolean -> if (share) sharing = true else exportFor = false }
     // the slider being dragged: the editor clears around it (see [SliderDrag])
     val sliderDrag = remember { SliderDrag() }
+    // a second finger on it: the photo shows what the slider loses
+    LaunchedEffect(sliderDrag.id, sliderDrag.aided) { vm.showSliderAid(sliderDrag.id.takeIf { sliderDrag.aided }) }
     val view = LocalView.current
     DisposableEffect(ed.immersive) {
         val window = (view.context as? Activity)?.window
@@ -197,7 +203,7 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
     }
     Scaffold(containerColor = Lc.canvas, contentWindowInsets = WindowInsets(0), snackbarHost = { SnackbarHost(snackbar, Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = if (LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp) 0.dp else 132.dp)) { LcToast(it) } }) { padding ->
         CompositionLocalProvider(LocalSliderDrag provides sliderDrag) {
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).sliderFingers(sliderDrag)) {
             // sideways whenever the screen is wider than tall, as the reference's
             if (maxWidth > maxHeight) SidewaysEditor(vm, ed, createPreset, onExport) else UprightEditor(vm, ed, createPreset, onExport)
         }
@@ -337,7 +343,7 @@ private fun UprightEditor(vm: AppViewModel, ed: EditorState, createPreset: () ->
                 Spacer(Modifier.fillMaxWidth().background(STATUS_SHADE).windowInsetsTopHeight(WindowInsets.statusBars))
                 if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(horizontalInsets))
                 // a mask part's value slider: its name and value 7.8 dp under the bar (the reference's)
-                (if (ed.showingBefore) "Before" else ed.barPill)?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
+                heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
             }
             if (before) BeforePill(Modifier.align(Alignment.TopCenter))
             Column(
@@ -407,6 +413,11 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
                 if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)))
             }
             if (before) Box(Modifier.width(with(density) { photoEnd.toDp() })) { BeforePill(Modifier.align(Alignment.TopCenter)) }
+            if (ed.without != null) {
+                Box(Modifier.width(with(density) { photoEnd.toDp() }).windowInsetsPadding(WindowInsets.statusBars).padding(top = 64.dp)) {
+                    heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.TopCenter)) }
+                }
+            }
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -504,7 +515,7 @@ private fun BottomArea(vm: AppViewModel, ed: EditorState, onRows: (Int) -> Unit)
     val section = ed.section
     val profiles = ed.section == EditSection.PROFILES && ed.tool == MainTool.EDIT
     CompositionLocalProvider(LocalSheetLimit provides cap) {
-        Box(Modifier.fillMaxWidth().animateContentSize(tween(300, easing = QuinticOut))) {
+        Box(Modifier.fillMaxWidth().then(if (vm.panelCloses(ed)) Modifier.pulledDown { vm.closePanel() } else Modifier).animateContentSize(tween(300, easing = QuinticOut))) {
         when {
             ed.tool == MainTool.CROP -> CropSheet(vm, ed, sheet)
             profiles -> ProfilesSheet(vm, ed, sheet)
@@ -521,11 +532,11 @@ private fun BottomArea(vm: AppViewModel, ed: EditorState, onRows: (Int) -> Unit)
         if (!aside) {
             // as the reference's: a dark line along the rows' top, 2 dp over the first row
             Column(
-                if (open) {
+                Modifier.swipedRows(onUp = vm::openLastPanel, onDown = { vm.closePanel() }).then(if (open) {
                     Modifier.drawBehind { drawRect(Lc.toolRowsEdge, Offset(0f, 0.5.dp.toPx()), Size(size.width, 1.dp.toPx())) }.padding(top = 2.dp)
                 } else {
                     Modifier
-                },
+                }),
             ) {
                 when {
                     ed.tool == MainTool.CROP -> ModeBar("Crop", onCancel = vm::cancelCrop, onApply = vm::applyCrop)
@@ -872,8 +883,9 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
 }
 
 /**
- * Undo, as the reference's: one button (once there's something to take back) that opens a card
- * under it: undo and redo side by side, a line, then Reset (every edit).
+ * Undo: one button (once there's something to take back). A tap takes back a step (or, with none
+ * left, opens the card); held, it opens the reference's card under it: undo and redo side by side, a
+ * line, then Reset (every edit).
  */
 @Composable
 private fun UndoButton(vm: AppViewModel, ed: EditorState) {
@@ -890,7 +902,9 @@ private fun UndoButton(vm: AppViewModel, ed: EditorState) {
     val density = LocalDensity.current
     Box {
         Box(Modifier.size(40.dp).background(if (open) Lc.barButtonOpen else Color.Transparent)) {
-            BarButton(LcIcon.Undo, "Undo and redo", size = 40.dp, tint = Lc.barIcon) { open = true }
+            BarButton(LcIcon.Undo, "Undo", size = 40.dp, tint = Lc.barIcon, onHold = "Redo and reset" to { open = true }) {
+                if (ed.history.undo != null) vm.undo() else open = true
+            }
             // the reference's mark that it opens a menu: a small triangle in its lower right corner
             Canvas(Modifier.matchParentSize()) {
                 val (c, a, b) = Triple(center, 9.5.dp.toPx(), 14.9.dp.toPx())
@@ -1017,16 +1031,18 @@ fun LcMenuDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.men
 
 /**
  * An icon button: [icon] (its own size, or [iconSize]) in a [size] square that presses as a circle,
- * as the reference's; [active] while its card is open (a light disc, the icon dark).
+ * as the reference's; [active] while its card is open (a light disc, the icon dark). [onHold]: what
+ * pressing and holding it does, and its name.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BarButton(icon: Glyph, description: String, enabled: Boolean = true, size: Dp = 44.dp, iconSize: Dp? = null, tint: Color = Lc.icon, active: Boolean = false, onClick: () -> Unit) {
+fun BarButton(icon: Glyph, description: String, enabled: Boolean = true, size: Dp = 44.dp, iconSize: Dp? = null, tint: Color = Lc.icon, active: Boolean = false, onHold: Pair<String, () -> Unit>? = null, onClick: () -> Unit) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
             .background(if (active) Lc.text else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .combinedClickable(enabled = enabled, role = Role.Button, onLongClickLabel = onHold?.first, onLongClick = onHold?.second, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -1136,8 +1152,12 @@ private fun ToolButton(
 @Composable
 private fun SectionButton(vm: AppViewModel, ed: EditorState, s: EditSection, modifier: Modifier, column: Boolean = false) {
     val edited = s.sections.isNotEmpty() && ed.controls.any { it.section in s.sections && it.isChanged }
-    ToolButton(s.icon, s.label, showLabel = true, selected = ed.section == s, edited = edited, column = column, modifier = modifier) { vm.selectSection(s) }
+    val held = if (s.sections.isEmpty()) Modifier else Modifier.held(s) { on -> vm.showWithout(if (on) s else null) }
+    ToolButton(s.icon, s.label, showLabel = true, selected = ed.section == s, edited = edited, column = column, modifier = modifier.then(held)) { vm.selectSection(s) }
 }
+
+/** What the pill under the bar says while something is held or moved there (null: nothing). */
+private fun heldPill(ed: EditorState): String? = ed.without?.let { "Without ${it.label}" } ?: if (ed.showingBefore) "Before" else ed.barPill
 
 /** The line that sets Auto (and Rate) apart, as the reference's: 32 × 1 dp with 3 dp each side, across a column or down a row. */
 @Composable
@@ -1304,7 +1324,9 @@ private fun ModeStrip(onCancel: () -> Unit, onApply: () -> Unit) {
 
 /**
  * The photo. Pinch to zoom (and drag when zoomed in), double-tap to zoom in or out, swipe sideways
- * for the next or previous photo, and hold a finger still on it to see it before its edits.
+ * for the next or previous photo, and hold a finger still on it to see it before its edits. Whole, it
+ * is swiped down or pinched small to go back to the grid; alone on the screen, swiped up or down at its
+ * left for its stars and at its right for its flag. Two fingers tapped go through its info and histogram.
  */
 @Composable
 private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sideways: Boolean, coveredEnd: Dp = 0.dp) {
@@ -1312,6 +1334,11 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     val zoomAnim = remember(ed.photoId) { Animatable(1f) }
     val panAnim = remember(ed.photoId) { Animatable(Offset.Zero, Offset.VectorConverter) }
     val swipeAnim = remember(ed.photoId) { Animatable(0f) }
+    // on its way back to the grid: how far down it is pulled (px), and how small it is pinched
+    val dropAnim = remember(ed.photoId) { Animatable(0f) }
+    val shrinkAnim = remember(ed.photoId) { Animatable(1f) }
+    var mark by remember(ed.photoId) { mutableStateOf<SwipeMark?>(null) }
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     // (their values are read only where they are drawn: a pinch moves the photo without rebuilding the editor)
     val zoomed by remember(ed.photoId) { derivedStateOf { zoomAnim.value > 1f } }
@@ -1381,6 +1408,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         scope.launch { zoomAnim.animateTo(z1, tween(400, easing = AccelerateDecelerate)) }
         scope.launch { panAnim.animateTo(o1, tween(400, easing = AccelerateDecelerate)) }
     }
+    val sliderDrag = LocalSliderDrag.current
     // the neighbours a swipe brings in, shown from their thumbnails until they're open
     val next = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(1) }
     val previous = remember(ed.photoId, vm.photos, vm.view, vm.skAlbums) { vm.neighbourInfo(-1) }
@@ -1467,11 +1495,15 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                 if (cropping) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    // a slider is moving: this finger is its second
+                    if (sliderDrag?.id != null) return@awaitEachGesture
                     // a press a button over the photo took (Masking's +, say) isn't a tap or a hold on the photo
                     val onButton = down.isConsumed
                     val slop = viewConfiguration.touchSlop
                     var dx = 0f
+                    var dy = 0f
                     var travel = 0f
+                    var second = false
                     // true: lifted (a tap), false: moved or a second finger, null: held still
                     val lifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         var lifted: Boolean? = null
@@ -1479,10 +1511,14 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                             val ev = awaitPointerEvent()
                             when {
                                 ev.changes.none { it.pressed } -> lifted = true
-                                ev.changes.count { it.pressed } > 1 -> lifted = false
+                                ev.changes.count { it.pressed } > 1 -> {
+                                    lifted = false
+                                    second = true
+                                }
                                 else -> {
                                     val pan = ev.calculatePan()
                                     dx += pan.x
+                                    dy += pan.y
                                     travel += pan.getDistance()
                                     if (travel > slop) lifted = false
                                 }
@@ -1506,28 +1542,39 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                             return@awaitEachGesture
                         }
                         // a tap with no second soon after: the photo alone on the screen, or everything back
-                        val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false) }
-                        if (second == null) {
+                        val again = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown(requireUnconsumed = false) }
+                        if (again == null) {
                             ed.immersive = !ed.immersive
                             return@awaitEachGesture
                         }
                         // a double-tap
                         val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            var p = second.position
+                            var p = again.position
                             do {
                                 val ev = awaitPointerEvent()
-                                ev.changes.firstOrNull { it.id == second.id }?.let { p = it.position }
+                                ev.changes.firstOrNull { it.id == again.id }?.let { p = it.position }
                             } while (ev.changes.any { it.pressed })
                             p
                         } ?: return@awaitEachGesture
                         zoomInOrOut(up)
                         return@awaitEachGesture
                     }
-                    var pinched = false
+                    var pinched = second
+                    // where the photo was, how far the fingers have pinched it, and how much they moved in all
+                    val zoom0 = zoomAnim.value
+                    val pan0 = panAnim.value
+                    val fitted = swipeable && zoom0 <= 1.01f
+                    var pinch = 1f
+                    var moved = 0f
+                    var last = down.uptimeMillis
+                    var way: PhotoSwipe? = null
+                    val stars0 = ed.info.rating.toInt()
+                    val flag0 = ed.info.flag
                     val tracker = VelocityTracker()
                     do {
                         val ev = awaitPointerEvent()
                         val fingers = ev.changes.count { it.pressed }
+                        last = ev.changes.maxOf { it.uptimeMillis }
                         ev.changes.firstOrNull { it.id == down.id }?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                         if (fingers == 0) {
                             // the last finger lifted: nothing to move (with no finger down there's no
@@ -1538,7 +1585,16 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                         } else if (fingers >= 2 || zoomAnim.value > 1f) {
                             pinched = pinched || fingers >= 2
                             val z0 = zoomAnim.value
-                            val z1 = (z0 * ev.calculateZoom()).coerceIn(1f, maxZoom(size, ed.image, ed.info.width.toInt()))
+                            val spread = ev.calculateZoom()
+                            if (fingers >= 2) {
+                                pinch *= spread
+                                moved += ev.calculatePan().getDistance() + abs(spread - 1f) * ev.calculateCentroidSize(useCurrent = true)
+                            }
+                            // a photo that was whole and is pinched smaller goes back to the grid
+                            val smaller = fitted && pinch <= 1f
+                            val z1 = if (smaller) 1f else (z0 * spread).coerceIn(1f, maxZoom(size, ed.image, ed.info.width.toInt()))
+                            val shrunk = if (smaller) pinch.coerceAtLeast(0.4f) else 1f
+                            if (fitted) scope.launch { shrinkAnim.snapTo(shrunk) }
                             // the pinch keeps what's between the fingers under them, the pan moves it along
                             val o = if (z1 <= 1f) Offset.Zero else clamp(about(ev.calculateCentroid(useCurrent = true), z0, z1, panAnim.value) + ev.calculatePan(), z1)
                             scope.launch {
@@ -1547,16 +1603,51 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                             }
                             ev.changes.forEach { if (it.positionChanged()) it.consume() }
                         } else if (!pinched && swipeable) {
-                            dx += ev.calculatePan().x
-                            // a swipe moves the photo with the finger, a neighbour following 16 dp behind
-                            val edge = !vm.hasNeighbour(if (dx < 0) 1 else -1)
-                            val shown = if (edge) dx / 3f else dx
-                            scope.launch { swipeAnim.snapTo(shown) }
+                            val pan = ev.calculatePan()
+                            dx += pan.x
+                            dy += pan.y
+                            way = way ?: photoSwipe(dx, dy, down.position.x / size.width, marking = ed.immersive && ed.device == null)
+                            val before = mark
+                            when (way) {
+                                PhotoSwipe.NEIGHBOUR -> {
+                                    // a swipe moves the photo with the finger, a neighbour following 16 dp behind
+                                    val edge = !vm.hasNeighbour(if (dx < 0) 1 else -1)
+                                    val shown = if (edge) dx / 3f else dx
+                                    scope.launch { swipeAnim.snapTo(shown) }
+                                }
+                                PhotoSwipe.AWAY -> {
+                                    val to = dy.coerceAtLeast(0f)
+                                    scope.launch { dropAnim.snapTo(to) }
+                                }
+                                PhotoSwipe.STARS -> mark = SwipeMark(stars = swipedStars(stars0, -dy.toDp().value))
+                                PhotoSwipe.FLAG -> mark = SwipeMark(flag = swipedFlag(flag0, -dy.toDp().value))
+                                null -> {}
+                            }
+                            if (before != null && before != mark) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     } while (ev.changes.any { it.pressed })
                     val v = tracker.calculateVelocity()
+                    val given = mark
+                    mark = null
                     if (freeScroll && pinched) return@awaitEachGesture
                     if (pinched) {
+                        if (swipeAnim.value != 0f) scope.launch { swipeAnim.animateTo(0f, tween(200)) }
+                        if (dropAnim.value != 0f) scope.launch { dropAnim.animateTo(0f, tween(200)) }
+                        if (moved < slop && last - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                            // two fingers tapped: what shows over the photo, one after the other
+                            scope.launch {
+                                zoomAnim.snapTo(zoom0)
+                                panAnim.snapTo(pan0)
+                                shrinkAnim.snapTo(1f)
+                            }
+                            vm.nextOverlay()
+                            return@awaitEachGesture
+                        }
+                        if (fitted && pinch < 0.7f) {
+                            vm.closeEditor()
+                            return@awaitEachGesture
+                        }
+                        scope.launch { shrinkAnim.animateTo(1f, tween(200, easing = AccelerateDecelerate)) }
                         // a pinch ends where the fingers left it, and sharp at once
                         vm.onViewMoved(zoomAnim.value, panAnim.value)
                         return@awaitEachGesture
@@ -1569,6 +1660,13 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                         return@awaitEachGesture
                     }
                     if (!swipeable) return@awaitEachGesture
+                    given?.stars?.let { if (it != stars0) vm.setRating(it) }
+                    given?.flag?.let { if (it != flag0) vm.setFlag(it) }
+                    if (way == PhotoSwipe.AWAY) {
+                        // far enough down, or flicked: back to the grid
+                        if (dy > size.height * 0.2f || (v.y > flingSpeed && dy > 2 * slop)) vm.closeEditor() else scope.launch { dropAnim.animateTo(0f, tween(200, easing = AccelerateDecelerate)) }
+                    }
+                    if (way != PhotoSwipe.NEIGHBOUR) return@awaitEachGesture
                     val step = if (dx < 0) 1 else -1
                     // past 60 % of the way, or flicked that way: the neighbour slides in and opens
                     val commit = vm.hasNeighbour(step) && (abs(dx) > size.width * 0.6f || (abs(v.x) > flingSpeed && v.x * dx > 0 && abs(dx) > slop))
@@ -1596,10 +1694,12 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                 contentScale = ContentScale.Fit,
                 filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoomAnim.value
-                    scaleY = zoomAnim.value
+                    // (smaller as it is pulled down or pinched away)
+                    val k = zoomAnim.value * shrinkAnim.value * (1f - 0.35f * (dropAnim.value / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f))
+                    scaleX = k
+                    scaleY = k
                     translationX = panAnim.value.x + swipeAnim.value
-                    translationY = panAnim.value.y
+                    translationY = panAnim.value.y + dropAnim.value
                 },
             )
             // zoomed in, the part on screen rendered sharp, over the photo it was cut from
@@ -1656,6 +1756,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
         // the reference's File Info: where the photo is in the grid, its name and when it was taken; with no tool open
         if (vm.viewOverlay == "info" && ed.tool == null) FileInfo(vm, ed, Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 62.5.dp))
+        mark?.let { SwipeMarkCard(it, Modifier.align(Alignment.Center)) }
         val geometry = ed.geometry
         // the tools' overlays moved and scaled with the photo (their touches come back in the photo's place)
         // (gone while the photo is shown before its edits: the eye button)

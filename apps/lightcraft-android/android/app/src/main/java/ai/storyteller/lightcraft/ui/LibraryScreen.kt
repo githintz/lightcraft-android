@@ -1,5 +1,7 @@
 package ai.storyteller.lightcraft.ui
 
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.geometry.Offset
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
 import ai.storyteller.lightcraft.engine.DeviceAccess
@@ -19,7 +21,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -677,11 +678,30 @@ private fun PhotoGrid(vm: AppViewModel, list: LazyListState) {
                     vm.prefetchTiles(ahead)
                 }
         }
+        // which photo of [order] a finger is on: its row by the list, its place in the row by the row's widths
+        val rowOf = remember(segs, rows) { HashMap<String, Pair<Int, GridRow>>().also { m -> segs.forEachIndexed { si, s -> rows[si].forEach { m["row:${s.photos[it.start].id}"] = si to it } } } }
+        val density = LocalDensity.current
+        fun photoAt(o: Offset): Int? {
+            val (si, r) = rowOf[list.keyAt(o.y) as? String ?: return null] ?: return null
+            val photos = segs[si].photos
+            val widths = rowWidths(r, { photos[it].aspect }, justified && r.height < target - 0.01f, if (justified) null else square, inner, gap)
+            return where[photos[r.start + cellAt(o.x / density.density - 3.9f, widths, gap)].id]
+        }
+        val across = remember { arrayOfNulls<AcrossSelection<ULong>>(1) }
         LazyColumn(
             state = list,
             contentPadding = PaddingValues(start = 3.9.dp, top = 3.9.dp, end = 7.8.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(3.9.dp),
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+            modifier = Modifier.fillMaxSize().selectAcross(
+                list,
+                ::photoAt,
+                begin = { i ->
+                    val s = AcrossSelection(order.map { it.id }, i, if (vm.selecting) vm.selected else emptySet())
+                    across[0] = s
+                    vm.chooseSelected(s.to(i))
+                },
+                across = { i -> across[0]?.let { vm.chooseSelected(it.to(i)) } },
+            ).pointerInput(Unit) {
                 // two fingers pinch the photos larger or smaller (one step a pinch); one still scrolls
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -753,10 +773,14 @@ private fun PhotoCell(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier) {
     Box(
         modifier
             .background(Lc.cell)
-            .combinedClickable(
-                onClick = { if (vm.selecting) vm.toggleSelected(photo.id) else vm.openEditor(photo) },
-                onLongClick = { if (vm.selecting) vm.toggleSelected(photo.id) else vm.startSelecting(photo.id) },
-            ),
+            .clickable { if (vm.selecting) vm.toggleSelected(photo.id) else vm.openEditor(photo) }
+            // (a finger held on it is the grid's: [selectAcross])
+            .semantics {
+                onLongClick("Select") {
+                    if (vm.selecting) vm.toggleSelected(photo.id) else vm.startSelecting(photo.id)
+                    true
+                }
+            },
     ) {
         thumb?.let { Image(it, contentDescription = photo.fileName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
         if (photo.raw && vm.showBadges) {

@@ -16,6 +16,7 @@ import ai.storyteller.lightcraft.core.MaskOverlay
 import ai.storyteller.lightcraft.core.MobileSession
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
+import ai.storyteller.lightcraft.core.ViewAid
 import ai.storyteller.lightcraft.core.PresetInfo
 import ai.storyteller.lightcraft.core.ProfileEntry
 import ai.storyteller.lightcraft.core.SpotInfo
@@ -289,6 +290,10 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     /** Shown before its edits by the eye button: the bars stay where they are. */
     var beforeByEye by mutableStateOf(false)
 
+    /** The slider whose own view the photo shows (two fingers on it), and the section it is shown without (held). */
+    internal var aidControl: String? = null
+    var without by mutableStateOf<EditSection?>(null)
+
     /** View options' sheet is open over the editor. */
     var viewOptions by mutableStateOf(false)
 
@@ -461,6 +466,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun showOverlay(overlay: String) {
         viewOverlay = overlay
         prefs.edit().putString("viewOverlay", overlay).apply()
+    }
+
+    /** Two fingers tapped on the photo: no overlay, its file info (with no tool open), the histogram, and round again. */
+    fun nextOverlay() {
+        val overlays = if (editor?.tool == null) listOf("none", "info", "histogram") else listOf("none", "histogram")
+        showOverlay(overlays[(overlays.indexOf(viewOverlay).coerceAtLeast(0) + 1) % overlays.size])
     }
 
     /** Which profiles the browser shows (its More sheet): `all`, `color` or `bw`, kept between launches. */
@@ -655,10 +666,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val looks = BitmapCache(32 shl 20)
     val messages = Channel<UiMessage>(Channel.BUFFERED)
 
-    private data class ViewRequest(val photo: ULong, val width: Int, val height: Int, val draft: Boolean, val before: Boolean, val crop: Boolean, val mask: MaskOverlay?, val seq: Long)
+    private data class ViewRequest(val photo: ULong, val width: Int, val height: Int, val draft: Boolean, val before: Boolean, val crop: Boolean, val mask: MaskOverlay?, val aid: ViewAid?, val seq: Long)
 
     /** The part of the zoomed view to render sharp over [base] (see [ViewDetail]). */
-    private class DetailRequest(val photo: ULong, val frame: IntSize, val window: IntRect, val before: Boolean, val mask: MaskOverlay?, val base: ImageBitmap)
+    private class DetailRequest(val photo: ULong, val frame: IntSize, val window: IntRect, val before: Boolean, val mask: MaskOverlay?, val without: List<String>, val base: ImageBitmap)
 
     /** The latest view the editor wants: a busy render loop skips straight to the newest. */
     private val viewRequests = MutableStateFlow<ViewRequest?>(null)
@@ -1269,6 +1280,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startDeviceSelecting(p: DevicePhoto) {
         selecting = true
         deviceSelected = setOf(p.id)
+    }
+
+    /** Exactly [ids] of the gallery's photos chosen (a finger dragged across the grid). */
+    fun chooseDevice(ids: Set<Long>) {
+        selecting = true
+        deviceSelected = ids
     }
 
     fun toggleDevice(p: DevicePhoto) {
@@ -2215,6 +2232,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** An album's Slideshow: the album shows, then its photos play. */
     fun albumSlideshow(a: AlbumInfo) = showView(LibraryView.album(a.id, a.name)) { startSlideshow() }
 
+    /** Exactly [ids] chosen (a finger dragged across the grid). */
+    fun chooseSelected(ids: Set<ULong>) {
+        selecting = true
+        selected = ids
+    }
+
     fun toggleSelected(id: ULong) {
         selected = if (id in selected) selected - id else selected + id
     }
@@ -2643,6 +2666,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         requestView()
     }
 
+    /** Two fingers on slider [control]: the photo shows what it loses (null: the photo again). */
+    fun showSliderAid(control: String?) {
+        val ed = editor ?: return
+        if (ed.aidControl == control) return
+        ed.aidControl = control
+        // (moving, the slider's own changes ask for drafts; let go, the finished edit asks for the whole)
+        requestView(draft = ed.adjusting != null)
+    }
+
+    /** [section] held: the photo without its edits (null: with them again). */
+    fun showWithout(section: EditSection?) {
+        val ed = editor ?: return
+        if (ed.without == section) return
+        ed.without = section
+        requestView()
+    }
+
     private fun requestView(draft: Boolean = false) {
         val ed = editor?.takeIf { it.ready } ?: return
         val vp = ed.viewport
@@ -2656,8 +2696,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Crop's Aspect shows the whole photo under its frame; its Geometry, the photo as it comes out
         // Guided Upright draws its guides on the photo as the crop tool shows it
         val cropView = ed.tool == MainTool.CROP && (ed.cropTab != "geometry" || ed.state?.upright == "guided")
-        viewRequests.value = ViewRequest(ed.photoId, w, h, draft, ed.showingBefore && ed.tool != MainTool.CROP, cropView, mask, ++requestSeq)
+        viewRequests.value = ViewRequest(ed.photoId, w, h, draft, ed.showingBefore && ed.tool != MainTool.CROP, cropView, mask, viewAid(ed), ++requestSeq)
     }
+
+    private fun viewAid(ed: EditorState): ViewAid? =
+        if (ed.showingBefore || (ed.aidControl == null && ed.without == null)) null else ViewAid(ed.aidControl, ed.without?.sections.orEmpty())
 
     /** The mask the view shows over the photo, as the masking options ask (none outside Masking). */
     private fun viewMask(ed: EditorState): MaskOverlay? = ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay && !ed.showingBefore }
@@ -2672,7 +2715,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor?.takeIf { it.ready } ?: return
         val base = ed.image
         val vp = ed.viewport
-        val wanted = base?.takeIf { !ed.showingCropView && ed.tool != MainTool.CROP }
+        // (a slider's own view is for the whole photo as it is shown: magnified, zoomed in)
+        val wanted = base?.takeIf { !ed.showingCropView && ed.tool != MainTool.CROP && ed.aidControl == null }
             ?.let { detailWindow(vp, IntSize(it.width, it.height), ed.info.width.toInt(), engine?.zoomEdge ?: 2560, ed.zoom, ed.pan) }
         if (base == null || wanted == null) {
             detailRequests.value = null
@@ -2683,7 +2727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val current = ed.detail
         // what is on screen is already there
         if (current != null && current.base === base && current.frame == frame && current.window.covers(rect)) return
-        detailRequests.value = DetailRequest(ed.photoId, frame, rect, ed.showingBefore, viewMask(ed), base)
+        detailRequests.value = DetailRequest(ed.photoId, frame, rect, ed.showingBefore, viewMask(ed), ed.without?.sections.orEmpty(), base)
     }
 
     private suspend fun renderDetails(e: Engine) {
@@ -2692,6 +2736,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val w = req.window
             val image = withContext(e.viewRenders) {
                 runCatching {
+                    if (req.without.isNotEmpty()) return@runCatching e.session.renderViewWindowWithout(
+                        req.photo, req.frame.width.toUInt(), req.frame.height.toUInt(),
+                        w.left.toUInt(), w.top.toUInt(), w.width.toUInt(), w.height.toUInt(), req.without,
+                    )?.toImageBitmap()
                     e.session.renderViewWindow(
                         req.photo, req.frame.width.toUInt(), req.frame.height.toUInt(),
                         w.left.toUInt(), w.top.toUInt(), w.width.toUInt(), w.height.toUInt(), req.before, req.mask,
@@ -2713,6 +2761,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val img = if (req.crop) {
                         e.session.renderCropView(req.photo, req.width.toUInt(), req.height.toUInt(), req.draft)
+                    } else if (req.aid != null) {
+                        e.session.renderViewAided(req.photo, req.width.toUInt(), req.height.toUInt(), req.draft, req.aid)
                     } else {
                         e.session.renderView(req.photo, req.width.toUInt(), req.height.toUInt(), req.draft, req.before, req.mask)
                     }
@@ -2725,11 +2775,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         ed.image = bitmap
                         // zoomed in, the part on screen again, of this render (a draft's comes with the next)
                         if (!req.draft) requestDetail()
-                        ed.histogram = histogram
+                        if (req.aid == null) ed.histogram = histogram
                         ed.rendered = true
                         ed.showingCropView = req.crop
                         takePendingCrop(ed, req.seq)
-                        if (!req.draft && !req.before && !req.crop && ed.adjusting == null) prefetchNeighbours(e, ed, req.width, req.height)
+                        if (!req.draft && !req.before && !req.crop && req.aid == null && ed.adjusting == null) prefetchNeighbours(e, ed, req.width, req.height)
                     }
                     .onFailure {
                         takePendingCrop(ed, req.seq)
@@ -2859,6 +2909,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         ed.tool = if (ed.tool == tool) null else tool
+    }
+
+    /** The panel last closed: its tool and Edit's section, for a swipe up on the rows. */
+    private var lastPanel = MainTool.EDIT
+    private var lastSection = EditSection.LIGHT
+    private var lastMaskSection = MaskSection.LIGHT.name.lowercase()
+
+    /** A swipe down closes the open panel (Crop, Profiles and Remove are left by their own buttons). */
+    fun panelCloses(ed: EditorState): Boolean = when (ed.tool) {
+        MainTool.EDIT -> ed.section != null && ed.section != EditSection.PROFILES
+        MainTool.PRESETS -> true
+        MainTool.MASKING -> ed.maskSection != null && ed.selectedMask != null && ed.rangePicker == null
+        else -> false
+    }
+
+    /** Close the open panel (Curve, Mix and Grading go back to their section's). */
+    fun closePanel() {
+        val ed = editor?.takeIf(::panelCloses) ?: return
+        ed.targeting = null
+        ed.pickingWb = false
+        when {
+            ed.tool == MainTool.PRESETS -> {
+                lastPanel = MainTool.PRESETS
+                ed.tool = null
+            }
+            ed.tool == MainTool.MASKING -> {
+                lastMaskSection = ed.maskSection ?: lastMaskSection
+                ed.maskSection = null
+            }
+            ed.sub != null -> ed.sub = null
+            else -> {
+                lastPanel = MainTool.EDIT
+                lastSection = ed.section ?: lastSection
+                ed.section = null
+            }
+        }
+    }
+
+    /** Open the panel closed last again: the open tool's, or with no tool open that tool with it. */
+    fun openLastPanel() {
+        val ed = editor ?: return
+        when (ed.tool) {
+            null -> {
+                selectTool(lastPanel)
+                if (lastPanel == MainTool.EDIT && ed.section == null) ed.section = lastSection
+            }
+            MainTool.EDIT -> if (ed.section == null) ed.section = lastSection
+            MainTool.MASKING -> if (ed.selectedMask != null && ed.maskSection == null) ed.maskSection = lastMaskSection
+            else -> {}
+        }
     }
 
     /** Crop's tab: Aspect (the frame over the whole photo) or Geometry (the photo alone, as the reference's). */
