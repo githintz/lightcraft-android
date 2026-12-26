@@ -56,22 +56,25 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
 
 ## Linking
 
-1. In Shutterkeep: **Settings › Linked apps › Link an app**. Give it a name and enter your
-   passphrase. Shutterkeep shows a QR code.
-2. In LightCraft: **Menu › Shutterkeep › Link to Shutterkeep**. Scan the code or paste it. On the
-   same phone, you can instead use **Send** in Shutterkeep and pick LightCraft.
+1. In Shutterkeep: **Settings › Library › Link an app**. Choose LightCraft and enter your passphrase.
+   Shutterkeep shows a code.
+2. On the same phone, tap **Open LightCraft on this phone** there. On another one, open
+   **Menu › Shutterkeep › Link to Shutterkeep** in LightCraft and scan the code or paste it.
+3. LightCraft names the library's accounts. Go on only if they are yours. If saves are still waiting
+   for another library, it asks what to do with them.
+4. LightCraft shows a number. Tap the same number in Shutterkeep.
 
-**Keeping the code safe:** the code opens the library, so keep it to yourself. LightCraft keeps it
-on the phone, encrypted with a key that can't leave the phone. It needs no passphrase and no
-sign-in of its own.
+The code alone opens nothing: LightCraft is linked only once you tap its number in Shutterkeep. It
+keeps the link on the phone, encrypted with a key that can't leave the phone, and needs no passphrase
+and no sign-in of its own.
 
 ## Changes Shutterkeep makes
 
 Before each run, LightCraft reads its link again.
 
 - **Accounts:** accounts that Shutterkeep adds or removes are followed.
-- **Unlinking:** if Shutterkeep unlinks LightCraft (Settings › Linked apps), saving stops and
-  LightCraft says so. Saves that were waiting are kept until you link again or discard them.
+- **Unlinking:** if Shutterkeep unlinks LightCraft (Settings › Library › Linked apps), saving stops and
+  a notification says so. Saves that were waiting are kept until you link again or discard them.
   Library photos stay in LightCraft. The ones not downloaded can't be opened until you link again.
 - **Newer Shutterkeep:** if a newer Shutterkeep changed the library, LightCraft keeps the waiting
   saves and asks you to update it.

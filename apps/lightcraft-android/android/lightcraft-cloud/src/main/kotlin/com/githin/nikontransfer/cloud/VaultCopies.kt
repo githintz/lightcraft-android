@@ -29,7 +29,7 @@ object VaultCopies {
      *   is held by as many;
      * - not [seen], the copy the phone last merged its own with (so it isn't merged again at every
      *   run while the accounts still hold it);
-     * - that opens with [passphrase] and is the same library;
+     * - that opens with [passphrase], is the same library and isn't an older copy ([Vault.newerThan]);
      * - merged with [current]: the copy's accounts, labels, credentials and order, then [current]'s
      *   accounts it doesn't list unless either copy removed them, and the removed ids of both.
      */
@@ -44,6 +44,7 @@ object VaultCopies {
             return null // another passphrase (changed elsewhere), or damaged: keep the phone's
         }
         if (!theirs.sameLibrary(current)) return null
+        if (current.newerThan(theirs)) return null // an old copy, however many accounts hold it
         val merged = merge(theirs, current)
         return Choice(merged, top, merged.sameAs(theirs))
     }
@@ -65,7 +66,7 @@ object VaultCopies {
         val m = theirs.mergedWith(mine)
         val keep = theirs.accounts.associateBy { it.id }
         // mergedWith lets the other copy's credentials win: here the accounts' copy is the newer one
-        return Vault(m.dataKey, m.accounts.map { keep[it.id] ?: it }, m.removed, m.links, m.requires, m.more)
+        return Vault(m.dataKey, m.accounts.map { keep[it.id] ?: it }, m.removed, m.links, m.requires, m.more, m.rev)
     }
 
     /** The key-derivation settings [sealed] was made with, when they are ones the phone accepts. */

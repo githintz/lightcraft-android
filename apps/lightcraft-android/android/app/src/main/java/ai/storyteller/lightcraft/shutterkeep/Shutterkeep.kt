@@ -1,10 +1,13 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -16,6 +19,7 @@ import com.githin.nikontransfer.cloud.Account
 import com.githin.nikontransfer.cloud.AccountSecret
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.DriveSync
+import com.githin.nikontransfer.cloud.Joined
 import com.githin.nikontransfer.cloud.LinkCode
 import com.githin.nikontransfer.cloud.LinkedLibrary
 import com.githin.nikontransfer.cloud.OkHttpTransport
@@ -63,7 +67,7 @@ data class SaveStatus(val atMs: Long = 0, val message: String = "", val problem:
  * on the user's own storage accounts. Optional, and off until linked. There is no server: the
  * phone talks only to the storage accounts.
  *
- * Linking takes the code Shutterkeep shows (Settings › Linked apps › Link an app). The code opens
+ * Linking takes the code Shutterkeep shows (Settings › Library › Link an app). The code opens
  * the library's link file, which holds the storage accounts' sign-ins, so LightCraft needs no
  * passphrase and no sign-in of its own. The code is kept encrypted with a key in the phone's
  * Keystore (it can't leave the phone). Before each run the link file is read again, so accounts
@@ -78,6 +82,11 @@ object Shutterkeep {
     const val FOLDER = CloudPlanner.EXPORTS
     private const val WORK = "shutterkeep-save"
     private const val KEY_ALIAS = "lightcraft-shutterkeep-link"
+    private const val LINKING_KEY_ALIAS = "lightcraft-shutterkeep-linking"
+    private const val UNLINKED_ID = 5110
+
+    /** Held while the link is replaced or forgotten: a run that began with an older link must not touch a newer one. */
+    private val linkLock = Any()
 
     private val state = MutableStateFlow(LinkState())
     private val status = MutableStateFlow(SaveStatus())
@@ -161,64 +170,46 @@ object Shutterkeep {
         return DriveSync.newDeviceId().also { p.edit().putString("device", it).apply() }
     }
 
-    /**
-     * Link to the library with [text], the link code Shutterkeep shows: its link file is read
-     * from the account the code names and the storage checked, then both are kept. A message for
-     * the user, or why it failed.
-     */
-    suspend fun link(context: Context, text: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val code = try {
-                LinkCode.parse(text)
-            } catch (e: CloudException.NeedsUpdate) {
-                throw IllegalArgumentException(e.message)
-            } catch (e: CloudException) {
-                throw IllegalArgumentException("That isn't a link code from Shutterkeep. In Shutterkeep, open Settings › Linked apps › Link an app.")
-            }
-            val joined = try {
-                LinkedLibrary.join(code, providers, "LightCraft on ${android.os.Build.MODEL}".take(80))
-            } catch (e: CloudException.Transient) {
-                throw IllegalArgumentException("${code.account.label} couldn't be reached (${e.message}). Try again when you're online.")
-            } catch (e: CloudException) {
-                throw IllegalArgumentException(e.message ?: "That code doesn't open the library")
-            }
-            val (vault, bytes) = joined
-            // a fresh start for this library: the phone's copy of another library's index must not mix in
-            WorkManager.getInstance(context).cancelUniqueWork(WORK)
-            stateDir(context).deleteRecursively()
-            libraryStateDir(context).deleteRecursively()
-            thumbListDir(context).deleteRecursively()
-            editsStateDir(context).deleteRecursively()
-            val sync = try {
-                DriveSync.open(vault, device(context), stateDir(context), providers)
-            } catch (e: CloudException) {
-                throw IllegalArgumentException(e.message)
-            }
-            var note = ""
-            try {
-                sync.pull()
-            } catch (e: CloudException.Transient) {
-                note = " The storage couldn't be reached just now (${e.message}); saves will go once it can."
-            } catch (e: CloudException) {
-                throw IllegalArgumentException("The storage refused: ${e.message}")
-            }
-            replaceLink(context, bytes)
-            // the code that was shown works once: keep the one with this phone's own key
-            prefs(context).edit().putString("linkCode", seal(joined.code.encode())).apply()
-            update(context) {
-                it.copy(
-                    linked = true,
-                    accounts = sync.fleet.accounts.map { a -> a.provider.info.label },
-                    skipped = sync.skipped.map { (s, why) -> "${s.label}: $why" },
-                    readOnly = !sync.writable,
-                )
-            }
-            report(context, "Linked.")
-            schedule(context)
-            LibraryWorker.schedule(context)
-            val readOnly = if (sync.writable) "" else " A newer Shutterkeep changed this library: update LightCraft to save to it."
-            "Linked to the library on ${state.value.accounts.joinToString()}.$note$readOnly"
+    // ---- being linked ([Linking])
+
+    internal fun linkProvider(account: AccountSecret): Provider? = providers(account)
+
+    /** The library LightCraft is linked to, or was last ([Vault.libraryId]). */
+    internal fun libraryId(context: Context): String? =
+        runCatching { openVault(context).first.libraryId }.getOrNull() ?: prefs(context).getString("lastLibrary", null)
+
+    /** Saves that haven't gone. */
+    internal fun waiting(context: Context): Int = outbox(context).count()
+
+    /** The answer to a link code while Shutterkeep hasn't confirmed it, encrypted. */
+    internal fun linkNote(context: Context): String? = prefs(context).getString("linking", null)?.let { open(it, LINKING_KEY_ALIAS) }
+
+    internal fun linkNote(context: Context, text: String?) {
+        val e = prefs(context).edit()
+        if (text == null) e.remove("linking").apply() else e.putString("linking", seal(text, LINKING_KEY_ALIAS)).commit()
+    }
+
+    /** Shutterkeep let LightCraft in: keep the link, before anything else; the library is read afterwards. The accounts' names. */
+    internal fun keepLink(context: Context, joined: Joined, keepWaiting: Boolean): List<String> {
+        val vault = joined.vault
+        val other = libraryId(context) != vault.libraryId
+        WorkManager.getInstance(context).cancelUniqueWork(WORK)
+        synchronized(linkLock) {
+            replaceLink(context, joined.bytes)
+            prefs(context).edit().putString("linkCode", seal(joined.code.encode())).putString("lastLibrary", vault.libraryId).commit()
         }
+        if (other) {
+            if (!keepWaiting) outbox(context).clear()
+            // the phone's copy of another library's index must not mix in
+            for (d in listOf(stateDir(context), libraryStateDir(context), thumbListDir(context), editsStateDir(context))) d.deleteRecursively()
+        }
+        val labels = vault.accounts.map { it.label }
+        update(context) { it.copy(linked = true, accounts = labels, skipped = emptyList(), readOnly = false) }
+        context.getSystemService(android.app.NotificationManager::class.java).cancel(UNLINKED_ID)
+        report(context, "Linked.")
+        schedule(context)
+        LibraryWorker.schedule(context)
+        return labels
     }
 
     /** Forget the link on this phone (the library doesn't change; unlink there too). Waiting saves stay. */
@@ -236,7 +227,8 @@ object Shutterkeep {
     }
 
     /** Shutterkeep unlinked LightCraft (or the user did here): the link goes, saves stop. */
-    internal fun forgetLink(context: Context) {
+    internal fun forgetLink(context: Context) = synchronized(linkLock) {
+        val was = libraryId(context)
         LibraryWorker.cancel(context)
         ImportWorker.cancel(context)
         MergeWorker.cancel(context)
@@ -249,7 +241,7 @@ object Shutterkeep {
         editsStateDir(context).deleteRecursively()
         CloudLibrary.forgetTrips(context)
         CullSync.clear(context)
-        prefs(context).edit().remove("linkCode").apply()
+        prefs(context).edit().remove("linkCode").putString("lastLibrary", was).commit()
         runCatching { keyStore().deleteEntry(KEY_ALIAS) }
         update(context) { it.copy(linked = false, accounts = emptyList(), skipped = emptyList(), readOnly = false) }
     }
@@ -257,13 +249,47 @@ object Shutterkeep {
     /** The library as linked (from its link file) and the link code, for the worker. */
     internal fun openVault(context: Context): Pair<Vault, LinkCode> {
         val bytes = linkFile(context).takeIf { it.isFile }?.readBytes() ?: throw IllegalStateException("LightCraft isn't linked to Shutterkeep")
-        val code = prefs(context).getString("linkCode", null)?.let(::open)?.let { runCatching { LinkCode.parse(it) }.getOrNull() }
+        val code = prefs(context).getString("linkCode", null)?.let { open(it) }?.let { runCatching { LinkCode.parse(it) }.getOrNull() }
             ?: throw CloudException.Denied("The saved link can't be read on this phone any more. Link LightCraft to Shutterkeep again.")
         return code.open(bytes) to code
     }
 
-    /** The library's link file as Shutterkeep last wrote it (after it changed the library). */
-    internal fun replaceLink(context: Context, bytes: ByteArray) {
+    /** Shutterkeep took the link [mine] away: forget it and say so, unless LightCraft was linked anew meanwhile. */
+    private fun unlinkedThere(context: Context, mine: ByteArray): Nothing {
+        synchronized(linkLock) {
+            if (currentLink(context)?.contentEquals(mine) != true) throw relinked()
+            forgetLink(context)
+        }
+        notifyUnlinked(context)
+        throw Unlinked()
+    }
+
+    /** The library's link file as Shutterkeep last wrote it (after it changed the library), in place of [mine]. */
+    private fun follow(context: Context, mine: ByteArray, bytes: ByteArray) = synchronized(linkLock) {
+        if (currentLink(context)?.contentEquals(mine) != true) throw relinked()
+        replaceLink(context, bytes)
+    }
+
+    private fun relinked() = CloudException.Transient("LightCraft was linked anew meanwhile")
+
+    private fun notifyUnlinked(context: Context) {
+        SaveWorker.createChannel(context)
+        val text = "Your photos and edits here stay. Link again to go on saving."
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { PendingIntent.getActivity(context, 13, it, flags) }
+        val n = NotificationCompat.Builder(context, SaveWorker.CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("No longer linked to Shutterkeep")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .addAction(0, "Link again", PendingIntent.getActivity(context, 14, Intent(context, LinkActivity::class.java), flags))
+            .setAutoCancel(true)
+            .build()
+        runCatching { context.getSystemService(android.app.NotificationManager::class.java).notify(UNLINKED_ID, n) }
+    }
+
+    private fun replaceLink(context: Context, bytes: ByteArray) {
         val f = linkFile(context)
         val tmp = File(f.parentFile, "link.enc.tmp")
         tmp.writeBytes(bytes)
@@ -301,12 +327,9 @@ object Shutterkeep {
         }
         return when (val r = LinkedLibrary.refresh(accounts, code, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
             is LinkedLibrary.Refresh.Same -> true
-            is LinkedLibrary.Refresh.Unlinked -> {
-                forgetLink(app)
-                throw Unlinked()
-            }
+            is LinkedLibrary.Refresh.Unlinked -> unlinkedThere(app, mine)
             is LinkedLibrary.Refresh.Newer -> {
-                replaceLink(app, r.bytes)
+                follow(app, mine, r.bytes)
                 false
             }
         }
@@ -350,12 +373,9 @@ object Shutterkeep {
         }
         when (val r = LinkedLibrary.refresh(accounts, code, mine) { id, e -> Log.i("Shutterkeep", "link file on $id: $e") }) {
             is LinkedLibrary.Refresh.Same -> {}
-            is LinkedLibrary.Refresh.Unlinked -> {
-                forgetLink(app)
-                throw Unlinked()
-            }
+            is LinkedLibrary.Refresh.Unlinked -> unlinkedThere(app, mine)
             is LinkedLibrary.Refresh.Newer -> {
-                replaceLink(app, r.bytes)
+                follow(app, mine, r.bytes)
                 sync = DriveSync.open(r.vault, device, stateDir, providers)
             }
         }
@@ -404,11 +424,11 @@ object Shutterkeep {
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun key(): SecretKey {
-        (keyStore().getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    private fun key(alias: String): SecretKey {
+        (keyStore().getKey(alias, null) as? SecretKey)?.let { return it }
         val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         g.init(
-            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -417,16 +437,16 @@ object Shutterkeep {
         return g.generateKey()
     }
 
-    private fun seal(text: String): String {
+    private fun seal(text: String, alias: String = KEY_ALIAS): String {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, key())
+        c.init(Cipher.ENCRYPT_MODE, key(alias))
         return Base64.encodeToString(c.iv + c.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
-    private fun open(sealedText: String): String? = runCatching {
+    private fun open(sealedText: String, alias: String = KEY_ALIAS): String? = runCatching {
         val sealed = Base64.decode(sealedText, Base64.NO_WRAP)
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, 12))
+        c.init(Cipher.DECRYPT_MODE, key(alias), GCMParameterSpec(128, sealed, 0, 12))
         String(c.doFinal(sealed, 12, sealed.size - 12), Charsets.UTF_8)
     }.getOrNull()
 }

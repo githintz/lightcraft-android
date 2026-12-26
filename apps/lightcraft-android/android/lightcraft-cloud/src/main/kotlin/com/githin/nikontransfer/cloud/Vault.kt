@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import java.nio.ByteBuffer
@@ -85,6 +86,12 @@ class Vault(
     val requires: Requires = Requires(),
     /** What a newer version put into the sealed JSON that this one doesn't know: kept, and saved with the rest. */
     val more: JsonObject = JsonObject(emptyMap()),
+    /**
+     * How many times the library's manager changed the vault: of two copies, the one with the
+     * higher number is the newer. `rev` in the sealed JSON, and in each link file; 0 in copies
+     * made before it was counted, and in those of apps that don't know it (LightCraft's).
+     */
+    val rev: Long = 0,
 ) {
     override fun toString(): String = "Vault(accounts=$accounts, removed=$removed, links=${links.map { it.id }}, requires=$requires)"
 
@@ -94,10 +101,20 @@ class Vault(
     /** The same data key: the same library. */
     fun sameLibrary(other: Vault): Boolean = other.dataKey.toHex() == dataKey.toHex()
 
-    /** The same accounts (and settings), removed ones, links and levels. */
+    /** Which library this is, for telling two apart: worked out from its key, and says nothing about it. */
+    val libraryId: String
+        get() = hex(
+            javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(dataKey.bytes, "HmacSHA256")) }
+                .doFinal("shutterkeep library id v1".toByteArray(Charsets.US_ASCII)).copyOf(8),
+        )
+
+    /** Whether [other] is a copy the manager made before this one (both say so; a copy without a number doesn't). */
+    fun newerThan(other: Vault): Boolean = other.rev in 1 until rev
+
+    /** The same accounts (and settings), removed ones, links, levels and number. */
     fun sameAs(other: Vault): Boolean =
         sameLibrary(other) && other.accounts == accounts && other.removed.toSet() == removed.toSet() && other.links.toSet() == links.toSet() &&
-            other.requires == requires && other.more == more
+            other.requires == requires && other.more == more && other.rev == rev
 
     /**
      * A library opened with [other] needn't be opened again for this one: the same library, accounts
@@ -109,19 +126,20 @@ class Vault(
      * This vault (the manager's) with what [other], another copy of the same library's vault,
      * adds: its accounts that neither copy removed, and for the accounts both list, the other's
      * settings and credentials (an app that renewed a sign-in saves that copy). The labels and
-     * the order stay this one's; the levels are the higher of the two. Throws
+     * the order stay this one's; the levels are the higher of the two. A copy this one is
+     * [newerThan] adds no sign-ins: its own are the old ones. Throws
      * [CloudException.Denied] for another library's vault.
      */
     fun mergedWith(other: Vault): Vault {
         if (!sameLibrary(other)) throw CloudException.Denied("that vault belongs to another library")
         val gone = LinkedHashSet(removed).apply { addAll(other.removed) }
-        val theirs = other.accounts.associateBy { it.id }
+        val theirs = if (newerThan(other)) emptyMap() else other.accounts.associateBy { it.id }
         val kept = accounts.filter { it.id !in gone }.map { a -> theirs[a.id]?.let { t -> a.copy(provider = t.provider, config = t.config) } ?: a }
         val ids = kept.map { it.id }.toSet()
         val added = other.accounts.filter { it.id !in gone && it.id !in ids }
         val linked = links.map { it.id }.toSet()
         val allLinks = (links + other.links.filter { it.id !in linked }).filter { it.id !in gone }
-        return Vault(dataKey, kept + added, gone.toList(), allLinks, requires.max(other.requires), JsonObject(other.more + more))
+        return Vault(dataKey, kept + added, gone.toList(), allLinks, requires.max(other.requires), JsonObject(other.more + more), maxOf(rev, other.rev))
     }
 
     /** With [secret] added (or, by id, replaced). */
@@ -129,30 +147,30 @@ class Vault(
     fun withAccount(secret: AccountSecret): Vault {
         val i = accounts.indexOfFirst { it.id == secret.id }
         val list = if (i < 0) accounts + secret else accounts.toMutableList().also { it[i] = secret }
-        return Vault(dataKey, list, removed - secret.id, links, requires, more)
+        return Vault(dataKey, list, removed - secret.id, links, requires, more, rev + 1)
     }
 
     /** Without the account [id], which is remembered as removed. */
     @StorageManagerApi
-    fun withoutAccount(id: String): Vault = Vault(dataKey, accounts.filter { it.id != id }, if (id in removed) removed else removed + id, links, requires, more)
+    fun withoutAccount(id: String): Vault = Vault(dataKey, accounts.filter { it.id != id }, if (id in removed) removed else removed + id, links, requires, more, rev + 1)
 
     /** With the linked app [link] added. */
     @StorageManagerApi
-    fun withLink(link: LinkSecret): Vault = Vault(dataKey, accounts, removed - link.id, links.filter { it.id != link.id } + link, requires, more)
+    fun withLink(link: LinkSecret): Vault = Vault(dataKey, accounts, removed - link.id, links.filter { it.id != link.id } + link, requires, more, rev + 1)
 
     /** Without the linked app [id], which is remembered as removed. */
     @StorageManagerApi
-    fun withoutLink(id: String): Vault = Vault(dataKey, accounts, if (id in removed) removed else removed + id, links.filter { it.id != id }, requires, more)
+    fun withoutLink(id: String): Vault = Vault(dataKey, accounts, if (id in removed) removed else removed + id, links.filter { it.id != id }, requires, more, rev + 1)
 
     /**
      * Requiring at least [levels] of the apps (never lower than now): for a version of the
      * manager that stores the library in a way older apps would damage ([LibraryLevel]).
      */
     @StorageManagerApi
-    fun requiring(levels: Requires): Vault = Vault(dataKey, accounts, removed, links, requires.max(levels), more)
+    fun requiring(levels: Requires): Vault = Vault(dataKey, accounts, removed, links, requires.max(levels), more, rev + 1)
 
     /** The vault as a linked app gets it: everything but the links (and [more], which may be as private). */
-    fun withoutLinks(): Vault = Vault(dataKey, accounts, removed, emptyList(), requires)
+    fun withoutLinks(): Vault = Vault(dataKey, accounts, removed, emptyList(), requires, rev = rev)
 
     /** The sealed JSON: the format, data key, accounts, `removed`, and `links` unless [withLinks] is false. */
     internal fun body(withLinks: Boolean = true): JsonObject = buildJsonObject {
@@ -163,6 +181,7 @@ class Vault(
         if (removed.isNotEmpty()) put("removed", JsonArray(removed.map(::JsonPrimitive)))
         if (withLinks && links.isNotEmpty()) put("links", JsonArray(links.map { it.toJson() }))
         if (!requires.isBase) put("requires", requires.toJson())
+        if (rev > 0) put("rev", JsonPrimitive(rev))
     }
 
     fun seal(passphrase: String, params: VaultParams = VaultParams.DEFAULT, rng: Random = Random.SECURE): ByteArray {
@@ -184,7 +203,10 @@ class Vault(
         private const val HEAD_LEN = 4 + 4 + 12 + 16 + 12
         const val MAX_VAULT = 1024 * 1024
         const val FORMAT = "lightcraft-vault"
-        private val KNOWN = setOf("format", "data_key", "accounts", "removed", "links", "requires")
+
+        /** A damaged copy's number can't be so high that no later one is newer. */
+        private const val MAX_REV = 1L shl 40
+        private val KNOWN = setOf("format", "data_key", "accounts", "removed", "links", "requires", "rev")
 
         /** The vault's key-derivation costs, read before the (slow) derivation. */
         fun params(data: ByteArray): VaultParams {
@@ -229,7 +251,7 @@ class Vault(
             }.getOrElse { corrupt("accounts") }
             val removed = runCatching { sealed["removed"]?.jsonArray?.map { it.jsonPrimitive.content } }.getOrNull().orEmpty()
             val links = runCatching { sealed["links"]?.jsonArray?.map { LinkSecret.fromJson(it.jsonObject) } }.getOrElse { corrupt("links") }.orEmpty()
-            return Vault(Key(key), accounts, removed, links, requires, JsonObject(sealed - KNOWN))
+            return Vault(Key(key), accounts, removed, links, requires, JsonObject(sealed - KNOWN), (sealed["rev"] as? JsonPrimitive)?.longOrNull?.coerceIn(0, MAX_REV) ?: 0)
         }
     }
 }

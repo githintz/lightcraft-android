@@ -18,8 +18,6 @@ import com.githin.nikontransfer.cloud.ClientSettings
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.FolderProvider
 import com.githin.nikontransfer.cloud.Key
-import com.githin.nikontransfer.cloud.LinkCode
-import com.githin.nikontransfer.cloud.Links
 import com.githin.nikontransfer.cloud.Listed
 import com.githin.nikontransfer.cloud.LookAnswer
 import com.githin.nikontransfer.cloud.LookFile
@@ -102,31 +100,29 @@ class LibraryPhotosTest {
         managerDir.deleteRecursively()
     }
 
-    /** The library as Shutterkeep has it, with a link for LightCraft and a limit on each account: its manager's drive, and LightCraft's code. */
-    private fun library(): Pair<DriveSync, LinkCode> {
+    /** The library as Shutterkeep has it, with a limit on each account: its manager's drive, and its vault. */
+    private fun library(): Pair<DriveSync, Vault> {
         val ids = listOf("acct-a", "acct-b")
         ids.forEach { File(root, it).mkdirs() }
-        val link = Links.create("LightCraft in a test", System.currentTimeMillis())
-        val library = Vault(Key(Random.nextBytes(32)), ids.map(::account)).withLink(link)
-        ids.forEach { Links.publish(FolderProvider(File(root, it)), Links.sealAll(library)) }
+        val library = Vault(Key(Random.nextBytes(32)), ids.map(::account))
         val manager = DriveSync.open(library, DriveSync.newDeviceId(), managerDir, folders).apply {
             pull()
             ids.forEach { setAccountSettings(it, AccountSettings(cap = 50L shl 20)) }
             save()
         }
-        return manager to LinkCode(link.id, link.key, account("acct-a"))
+        return manager to library
     }
 
     @Test
     fun libraryPhotosAreListedAndOpenWithTheirOriginals() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         // a photo from the camera, as Shutterlink saves one; and one LightCraft exported there
         val shot = jpeg(600, 400, Color.rgb(200, 80, 40))
         val sent = manager.upload(PhotoFile("DSC_0001.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 1)), UploadOptions())
         manager.upload(PhotoFile("IMG_0042.jpg", ByteArraySource(jpeg(64, 64, Color.BLUE)), LocalDate.of(2026, 12, 1)), UploadOptions(folder = Shutterkeep.FOLDER))
         manager.save()
 
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         assertNull(CloudLibrary.status(context).value.problem)
@@ -185,10 +181,10 @@ class LibraryPhotosTest {
     /** Shutterkeep's "Edit in LightCraft": that photo opens in the editor, also one LightCraft hasn't brought in yet. */
     @Test
     fun aPhotoShutterkeepAsksForOpensInTheEditor() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         val sent = manager.upload(PhotoFile("DSC_0007.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(20, 90, 60))), LocalDate.of(2026, 12, 5)), UploadOptions())
         manager.save()
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
 
         val ask = android.content.Intent("ai.storyteller.lightcraft.EDIT_LIBRARY_PHOTO").setPackage(context.packageName)
@@ -213,14 +209,14 @@ class LibraryPhotosTest {
 
     @Test
     fun tilesGetTheirPicturesBeforeTheLibraryIsBroughtUpToDate() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         val sent = (1..3).map { n ->
             manager.upload(PhotoFile("DSC_020$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(60 * n, 80, 40))), LocalDate.of(2026, 12, 4)), UploadOptions())
         }
         val small = sent.map { manager.manifest.get(it.entryId)!!.content!!.hex to jpeg(160, 107, Color.GRAY) }
         assertEquals(3, manager.storeThumbPack(small, tier = ThumbPacks.Tier.SMALL).size)
         manager.save()
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         assertNull(CloudLibrary.status(context).value.problem)
@@ -266,12 +262,12 @@ class LibraryPhotosTest {
     /** Photos added without being noted (LightCraft stopped in between) are found again, not added twice. */
     @Test
     fun anImportCutShortLeavesNoSecondCopies() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         val sent = (1..2).map { n ->
             manager.upload(PhotoFile("DSC_030$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(40, 60 * n, 90))), LocalDate.of(2026, 12, 5)), UploadOptions())
         }
         manager.save()
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         val records = CloudLibrary.records(context)
@@ -292,11 +288,11 @@ class LibraryPhotosTest {
 
     @Test
     fun editsTravelBetweenDevices() = runBlocking {
-        val (tablet, code) = library()
+        val (tablet, vault) = library()
         val shot = jpeg(600, 400, Color.rgb(40, 80, 200))
         val sent = tablet.upload(PhotoFile("DSC_0100.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 3)), UploadOptions())
         tablet.save()
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         val r = CloudLibrary.records(context).all().getValue(sent.entryId)
@@ -350,12 +346,12 @@ class LibraryPhotosTest {
      */
     @Test
     fun editsAreSavedForAClientAlbum() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         val sent = (1..2).map { n ->
             manager.upload(PhotoFile("DSC_040$n.JPG", ByteArraySource(jpeg(600, 400, Color.rgb(90, 80, 40 * n))), LocalDate.of(2026, 12, 6)), UploadOptions())
         }
         manager.save()
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val engine = (context.applicationContext as LightcraftApplication).engine.await().getOrThrow()
         CloudLibrary.refresh(context, engine, force = true)
         val r = CloudLibrary.records(context).all().getValue(sent[0].entryId)
@@ -397,7 +393,7 @@ class LibraryPhotosTest {
      */
     @Test
     fun shutterkeepGetsPresetsAndPhotosDevelopedWithOne() = runBlocking {
-        val (manager, code) = library()
+        val (manager, vault) = library()
         val shot = jpeg(900, 600, Color.rgb(120, 120, 120))
         val sent = manager.upload(PhotoFile("DSC_0009.JPG", ByteArraySource(shot), LocalDate.of(2026, 12, 9)), UploadOptions())
         manager.save()
@@ -409,7 +405,7 @@ class LibraryPhotosTest {
         }
         val key = manager.fleet.dataKey
         assertEquals(LookTalk.NOT_LINKED, call(key, LookQuestion.Names).second.getString(LookTalk.REFUSED))
-        Shutterkeep.link(context, code.encode()).getOrThrow()
+        TestShutterkeep.link(context, vault, folders)
         val stranger = call(Key(Random.nextBytes(32)), LookQuestion.Names)
         assertNull(stranger.first)
         assertEquals(LookTalk.OTHER_LIBRARY, stranger.second.getString(LookTalk.REFUSED))

@@ -8,12 +8,12 @@ import com.githin.nikontransfer.cloud.AccountSettings
 import com.githin.nikontransfer.cloud.DriveSync
 import com.githin.nikontransfer.cloud.FolderProvider
 import com.githin.nikontransfer.cloud.Key
-import com.githin.nikontransfer.cloud.LinkCode
+import com.githin.nikontransfer.cloud.LinkAnswers
+import com.githin.nikontransfer.cloud.LinkInvite
 import com.githin.nikontransfer.cloud.Links
 import com.githin.nikontransfer.cloud.Provider
 import com.githin.nikontransfer.cloud.StorageManagerApi
 import com.githin.nikontransfer.cloud.Vault
-import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
@@ -68,13 +68,10 @@ class SaveToShutterkeepTest {
 
     @Test
     fun linkedLightCraftSavesIntoTheLibraryUntilUnlinked() {
-        // the library, as Shutterkeep has it, with a link for LightCraft
+        // the library, as Shutterkeep has it
         val ids = listOf("acct-a", "acct-b")
         ids.forEach { File(root, it).mkdirs() }
-        val link = Links.create("LightCraft in a test", System.currentTimeMillis())
-        val library = Vault(Key(Random.nextBytes(32)), ids.map(::account)).withLink(link)
-        val files = Links.sealAll(library)
-        ids.forEach { Links.publish(FolderProvider(File(root, it)), files) }
+        val library = Vault(Key(Random.nextBytes(32)), ids.map(::account))
         // a limit on each account, as set in Shutterkeep: a folder has no quota of its own, and an
         // account with neither takes no files
         DriveSync.open(library, DriveSync.newDeviceId(), File(context.cacheDir, "shutterkeep-test-manager"), folders).apply {
@@ -82,11 +79,9 @@ class SaveToShutterkeepTest {
             ids.forEach { setAccountSettings(it, AccountSettings(cap = 50L shl 20)) }
             save()
         }
-        val code = LinkCode(link.id, link.key, account("acct-a"))
 
-        // linking: from the code as text, as it is pasted
-        val message = runBlocking { Shutterkeep.link(context, code.encode()) }.getOrThrow()
-        assertTrue(message, message.startsWith("Linked to the library on"))
+        // linking: from the code as text, as it is pasted, then the number
+        val linked = TestShutterkeep.link(context, library, folders)
         val state = Shutterkeep.state(context).value
         assertTrue(state.linked)
         assertFalse(state.readOnly)
@@ -107,12 +102,20 @@ class SaveToShutterkeepTest {
         waitFor("the run reported") { Shutterkeep.status(context).value.message.contains("saved to Shutterkeep") }
 
         // Shutterkeep unlinks LightCraft: the next run stops, says so, and keeps the waiting save
-        val unlinked = Links.sealAll(library.withoutLink(link.id))
+        val unlinked = Links.sealAll(linked.withoutLink(linked.links.single().id))
         ids.forEach { Links.publish(FolderProvider(File(root, it)), unlinked) }
         Shutterkeep.save(context, "IMG_0043.jpg", Random.nextBytes(1000))
         waitFor("LightCraft told it's unlinked") { !Shutterkeep.state(context).value.linked }
         waitFor("the reason shown") { Shutterkeep.status(context).value.problem }
-        assertTrue(Shutterkeep.status(context).value.message.contains("unlinked LightCraft"))
+        assertTrue(Shutterkeep.status(context).value.message.contains("no longer linked", ignoreCase = true))
         assertEquals("the waiting save is kept", 1, Shutterkeep.outbox(context).count())
+
+        // linked again: to the same library, nothing to ask; to another, first whether the save goes there
+        fun waiting(v: Vault) = Linking.question(context, LinkInvite.issue(Links.create("", 0).id, v, v.accounts.first(), null, LinkAnswers.newKeyPair(), 0).encode()).getOrThrow().waiting
+        assertEquals(0, waiting(library))
+        val other = Vault(Key(Random.nextBytes(32)), ids.map(::account))
+        assertEquals(1, waiting(other))
+        TestShutterkeep.link(context, other, folders, keepWaiting = false)
+        assertEquals("thrown away, as asked", 0, Shutterkeep.outbox(context).count())
     }
 }

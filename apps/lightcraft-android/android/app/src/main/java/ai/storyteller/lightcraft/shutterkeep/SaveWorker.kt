@@ -49,7 +49,9 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Shutterkeep.report(app, "Waiting to try again: ${e.message}")
             if (runAttemptCount < 8) Result.retry() else Result.failure()
         } catch (e: Shutterkeep.Unlinked) {
-            stop("Shutterkeep unlinked LightCraft from the library, so saving there stopped. The waiting saves are kept: link LightCraft again with a new code from Shutterkeep (Settings › Linked apps) to send them.")
+            // (its own notification says so already: Shutterkeep.notifyUnlinked)
+            Shutterkeep.report(app, "No longer linked to Shutterkeep, so saving there stopped. Waiting saves are kept until you link again or discard them.", problem = true)
+            Result.failure()
         } catch (e: CloudException.NeedsUpdate) {
             Shutterkeep.update(app) { it.copy(readOnly = true) }
             stop("${e.message} The waiting saves are kept until then.")

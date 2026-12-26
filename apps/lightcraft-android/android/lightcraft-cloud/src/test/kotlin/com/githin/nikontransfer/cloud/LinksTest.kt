@@ -97,11 +97,11 @@ class LinksTest {
         publish()
         assertNotNull(Links.read(providers.getValue("a"), link.id))
 
-        // the app joins with the code (which names account a)
+        // the app keeps its link file and its code (which names account a)
         val code = LinkCode.parse(LinkCode.of(link, account("a")).encode())
-        val (joined, bytes) = LinkedLibrary.join(code, ::open)
+        var mine = Links.read(providers.getValue("a"), link.id)!!
+        val joined = code.open(mine)
         assertEquals(listOf("a", "b"), joined.accounts.map { it.id })
-        var mine = bytes
         assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(accountsOf(joined), code, mine))
 
         // the manager adds c and removes nothing: the app picks it up
@@ -124,77 +124,103 @@ class LinksTest {
         for (p in providers.values) assertNull(Links.read(p, link.id))
         assertNotNull(Links.read(providers.getValue("b"), second.id))
         assertIs<LinkedLibrary.Refresh.Unlinked>(LinkedLibrary.refresh(accountsOf(newer.vault), code, mine))
-        assertFailsWith<CloudException.NotFound> { LinkedLibrary.join(code, ::open) }
         // no account could be read: not taken for unlinked
         assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(emptyList(), code, mine))
     }
 
     @Test
-    fun `a version 2 code is claimed once, then opens nothing`() {
-        val dirs = listOf("a", "b").associateWith { File(temp, it).also(File::mkdirs) }
-        val providers = dirs.mapValues { (_, d) -> FolderProvider(d) }
-        fun open(s: AccountSecret): Provider? = providers[s.id]
-        fun accountsOf(v: Vault) = v.accounts.mapNotNull { s -> open(s)?.let { Account(s.id, it) } }
-        val link = Links.create("Link an app", 0)
-        var manager = Vault(key, listOf(account("a"), account("b"))).withLink(link)
-        fun publish() {
-            val files = Links.sealAll(manager)
-            for (a in accountsOf(manager)) Links.publish(a.provider, files)
+    fun `a link kept from before opens with the key shown then until Shutterkeep switched it over`() {
+        val shown = Links.create("phone", 0)
+        val own = Key(ByteArray(32) { 9 })
+        val v = Vault(key, listOf(account("a")))
+        val kept = LinkCode.parse(LinkCode(shown.id, own, account("a"), previous = shown.key).encode())
+        assertEquals(shown.key, kept.previous)
+        assertEquals(key, kept.open(Links.seal(v, shown.id, shown.key)).dataKey)
+        assertEquals(key, kept.open(Links.seal(v, shown.id, own)).dataKey)
+        assertFailsWith<CloudException.Denied> { kept.open(Links.seal(v, shown.id, Key(ByteArray(32) { 1 }))) }
+    }
+
+    /** Folder accounts, and the manager's vault on them. */
+    private inner class Library(vararg ids: String) {
+        val providers = ids.associateWith { FolderProvider(File(temp, it).also(File::mkdirs)) }
+        var vault = Vault(key, ids.map(::account))
+        val accounts get() = vault.accounts.map { Account(it.id, providers.getValue(it.id)) }
+
+        fun publish(on: Collection<String> = providers.keys) {
+            val files = Links.sealAll(vault)
+            for (id in on) Links.publish(providers.getValue(id), files)
         }
-        publish()
 
-        // the code Shutterkeep shows: the link's key, and a claim key only it holds
-        val claimKey = LinkClaims.newKeyPair()
-        val shown = LinkCode(link.id, link.key, account("a"), claim = claimKey.public)
-        val text = shown.encode()
-        assertTrue(text.startsWith("shutterkeep-link:2:"))
-        assertEquals(shown, LinkCode.parse(text))
-
-        // the phone joins: it keeps its own key, with the code's key as the previous one, and claims the link
-        val joined = LinkedLibrary.join(LinkCode.parse(text), ::open, "Shutterlink on the Pixel")
-        assertEquals(key, joined.vault.dataKey)
-        val kept = LinkCode.parse(joined.code.encode())
-        assertEquals(link.key, kept.previous)
-        assertFalse(kept.key == link.key)
-        assertNull(kept.claim)
-        assertEquals(key, kept.open(joined.bytes).dataKey, "the link file as it was, through the previous key")
-
-        // Shutterkeep reads the one claim and seals the link file with the phone's key from then on
-        val claims = LinkClaims.read(providers.getValue("a"), link.id)
-        assertEquals(1, claims.size)
-        val claim = LinkClaims.open(claims.single(), link.id, claimKey)
-        assertEquals("Shutterlink on the Pixel", claim.label)
-        assertFailsWith<CloudException.Denied> { LinkClaims.open(claims.single(), link.id, LinkClaims.newKeyPair()) }
-        // the claim key as kept while the link wasn't finished (Shutterkeep closed meanwhile) reads it too
-        val kept2 = LinkClaims.KeyPair.restore(claimKey.privateEncoded(), claimKey.public)
-        assertEquals("Shutterlink on the Pixel", LinkClaims.open(claims.single(), link.id, kept2).label)
-        assertFailsWith<CloudException.Corrupt> { LinkClaims.KeyPair.restore(ByteArray(10), claimKey.public) }
-        manager = manager.withLink(LinkSecret(link.id, claim.label, claim.key, 0))
-        publish()
-        assertTrue(LinkClaims.read(providers.getValue("a"), link.id).isEmpty(), "the claim is removed with the next publish")
-
-        // the phone follows; the code it scanned opens nothing now
-        val newer = assertIs<LinkedLibrary.Refresh.Newer>(LinkedLibrary.refresh(accountsOf(joined.vault), kept, joined.bytes))
-        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(accountsOf(newer.vault), kept, newer.bytes))
-        assertFailsWith<CloudException.Denied> { LinkedLibrary.join(LinkCode.parse(text), ::open) }
+        fun names(id: String) = providers.getValue(id).list("links/").map { it.name.value }
     }
 
     @Test
-    fun `a code made for a device carries a short-lived token, not the account's sign-in`() {
-        val google = AccountSecret("g", "gdrive", "you@gmail.com", buildJsonObject {
-            put("client_id", JsonPrimitive("client.apps.googleusercontent.com"))
-            put("client_secret", JsonPrimitive("the-secret"))
-            put("refresh_token", JsonPrimitive("the-refresh-token"))
-        })
-        val code = LinkCode.issue(Links.create("x", 0), google, "the-access-token", LinkClaims.newKeyPair())
-        val text = code.encode()
-        assertFalse(text.decodeBody().contains("the-refresh-token"))
-        assertFalse(text.decodeBody().contains("the-secret"))
-        val cfg = GoogleDriveConfig.fromJson(LinkCode.parse(text).account.config)
-        assertEquals("the-access-token", cfg.accessToken)
-        assertEquals("", cfg.refreshToken)
-        GoogleDriveProvider(cfg, "you@gmail.com") // usable as it is
+    fun `of two copies the one changed last is taken, however many accounts hold the other`() {
+        val lib = Library("a", "b", "c")
+        val link = Links.create("phone", 0)
+        lib.vault = lib.vault.withLink(link)
+        lib.publish()
+        val code = LinkCode.of(link, account("a"))
+        val first = Links.read(lib.providers.getValue("a"), link.id)!!
+        // one account alone took the change (the others couldn't be reached)
+        lib.vault = lib.vault.requiring(Requires(1, 1)).withAccount(account("c").copy(label = "Renamed"))
+        lib.publish(on = listOf("b"))
+        val newer = assertIs<LinkedLibrary.Refresh.Newer>(LinkedLibrary.refresh(lib.accounts, code, first))
+        assertEquals("Renamed", newer.vault.accounts.single { it.id == "c" }.label)
+        // from then on the older copies, still the most, don't bring the old state back
+        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(lib.accounts, code, newer.bytes))
+        // nor does another library's file under the same name
+        val other = Vault(Key(ByteArray(32) { 7 }), listOf(account("a")), rev = 99)
+        for (p in lib.providers.values) p.put(Links.objectName(link.id), ByteArraySource(Links.seal(other, link.id, link.key)))
+        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(lib.accounts, code, newer.bytes))
     }
 
-    private fun String.decodeBody() = String(java.util.Base64.getUrlDecoder().decode(substringAfter("shutterkeep-link:2:")))
+    @Test
+    fun `an unlinked app stops though one account couldn't be reached`() {
+        val lib = Library("a", "b")
+        val link = Links.create("tablet", 0)
+        val stays = Links.create("phone", 0)
+        lib.vault = lib.vault.withLink(link).withLink(stays)
+        lib.publish()
+        val code = LinkCode.of(link, account("a"))
+        val mine = Links.read(lib.providers.getValue("a"), link.id)!!
+        lib.vault = lib.vault.withoutLink(link.id)
+        lib.publish(on = listOf("a")) // b is out of reach: it still holds the file
+        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(lib.accounts, code, mine))
+        val end = Links.end(link.id, link.key)
+        Links.close(lib.providers.getValue("a"), link.id, end)
+        assertIs<LinkedLibrary.Refresh.Unlinked>(LinkedLibrary.refresh(lib.accounts, code, mine))
+        // it counts for that app alone, and only Shutterkeep can make one
+        val other = LinkCode.of(stays, account("a"))
+        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(lib.accounts, other, Links.read(lib.providers.getValue("a"), stays.id)!!))
+        lib.providers.getValue("a").put(Links.endName(stays.id), ByteArraySource(Links.end(stays.id, link.key)))
+        assertIs<LinkedLibrary.Refresh.Same>(LinkedLibrary.refresh(lib.accounts, other, Links.read(lib.providers.getValue("a"), stays.id)!!))
+        lib.publish(on = listOf("a"))
+        assertTrue(Links.endName(link.id).value in lib.names("a"), "a change of the library leaves it")
+        // b is back: its file goes, then the note, which nobody needs any more
+        for (p in lib.providers.values) Links.close(p, link.id, null)
+        assertTrue(lib.names("a").none { link.id in it } && lib.names("b").none { link.id in it })
+        assertIs<LinkedLibrary.Refresh.Unlinked>(LinkedLibrary.refresh(lib.accounts, code, mine))
+    }
+
+    @Test
+    fun `an older copy of the vault doesn't bring back old sign-ins`() {
+        fun signedIn(token: String) = AccountSecret("g", "gdrive", "Drive", buildJsonObject { put("refresh_token", JsonPrimitive(token)) })
+        fun token(v: Vault) = (v.accounts.single { it.id == "g" }.config["refresh_token"] as JsonPrimitive).content
+        val old = Vault(key, emptyList()).withAccount(signedIn("old"))
+        val now = old.withAccount(signedIn("new"))
+        assertEquals(listOf(1L, 2L), listOf(old.rev, now.rev))
+        assertEquals("new", token(now.mergedWith(old)))
+        assertTrue(now.mergedWith(old).sameAs(now))
+        assertEquals("new", token(old.mergedWith(now)))
+        // a copy that doesn't say (LightCraft's, which renews sign-ins too) counts as before
+        val theirs = Vault(key, listOf(signedIn("renewed")))
+        assertEquals("renewed", token(now.mergedWith(theirs)))
+        assertEquals(2, now.mergedWith(theirs).rev)
+        // most accounts holding the old one doesn't make it the one to use
+        val sealed = old.seal(pass, VaultParams.TEST)
+        assertNull(VaultCopies.choose(listOf(sealed, sealed), now.seal(pass, VaultParams.TEST), now, pass))
+        assertEquals(now.rev, Vault.open(now.seal(pass, VaultParams.TEST), pass).rev)
+        assertEquals(now.rev, now.withoutLinks().rev)
+    }
 }

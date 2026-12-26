@@ -412,7 +412,9 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
     var linking by remember { mutableStateOf(false) }
     var confirmUnlink by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var linkedMessage by remember { mutableStateOf<String?>(null) }
+    // (a linking still going on comes back when this page is opened again)
+    val linkStage by ai.storyteller.lightcraft.shutterkeep.Linking.stage.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(Unit) { ai.storyteller.lightcraft.shutterkeep.Linking.resume(context) }
     // the library's progress shows in a notification too: ask once, when linked (Android 13+)
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(state.linked) {
@@ -433,7 +435,7 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
         PageGroup {
             if (!state.linked) {
                 PageRow("Link to Shutterkeep", null) { linking = true }
-                PageNote("In Shutterkeep, open Settings › Linked apps › Link an app, then scan or paste the code it shows here.")
+                PageNote("In Shutterkeep, open Settings › Library › Link an app and choose LightCraft.")
             } else {
                 PageHeading("Linked library")
                 PageNote("Saves go to ${Shutterkeep.FOLDER}/year/day in the library, on ${state.accounts.joinToString().ifEmpty { "its storage accounts" }}.")
@@ -581,26 +583,17 @@ fun ShutterkeepPage(onRefresh: () -> Unit, onBack: () -> Unit) {
             }
         }
     }
-    if (linking) {
-        LinkDialog(onDismiss = { linking = false }, onLinked = {
+    if (linking || linkStage != null) {
+        LinkDialog {
             linking = false
-            linkedMessage = it
-            onRefresh()
-        })
-    }
-    linkedMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = { linkedMessage = null },
-            title = { Text("Linked") },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { linkedMessage = null }) { Text("OK") } },
-        )
+            if (it) onRefresh()
+        }
     }
     if (confirmUnlink) {
         AlertDialog(
             onDismissRequest = { confirmUnlink = false },
             title = { Text("Unlink from Shutterkeep?") },
-            text = { Text("LightCraft forgets the link on this phone; the library and what's in it stay. Saves that haven't gone are kept until you link again or discard them. To remove LightCraft from the library too, unlink it in Shutterkeep (Settings › Linked apps).") },
+            text = { Text("LightCraft forgets the link on this phone; the library and what's in it stay. Saves that haven't gone are kept until you link again or discard them. To remove LightCraft from the library too, unlink it in Shutterkeep (Settings › Library › Linked apps).") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmUnlink = false

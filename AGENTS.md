@@ -89,7 +89,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | File | What it does |
 |---|---|
 | `Shutterkeep.kt` | the link: stored code (encrypted with a Keystore key), opening the library through the shared library |
-| `LinkScreens.kt` | Menu › Shutterkeep screens: link (scan/paste/Send), accounts, unlink, refresh |
+| `Linking.kt`, `LinkScreens.kt` | being linked: the code (scanned, pasted, handed over by Shutterkeep), the question, the number, waiting for Shutterkeep |
 | `TileAsks.kt` | pictures fetched for tiles on screen (shared, dropped when scrolled past) |
 | `CloudLibrary.kt`, `CloudPhotos.kt` | which library photos LightCraft shows, previews, `filesDir/shutterkeep/photos.json`, adding/removing them in the catalog |
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
@@ -201,6 +201,17 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Linking with a number (Claude, CI dev-75)
+- What and why: LightCraft's side of Shutterkeep's new linking (mockup approved by the owner). LightCraft names the library's accounts and asks before it links, asks what to do with waiting saves when it is another library,
+  shows six digits, and is linked once they are tapped in Shutterkeep (`Linking`, `LinkWaitWorker`; goes on when the app is closed meanwhile). The link is kept before the library is read. An unlink shows a notification with "Link
+  again". Links made before go on working; a new link needs Shutterkeep dev-139 or newer.
+- When changing code: only `Shutterkeep.keepLink`, `follow` and `forgetLink` touch the link file, under `linkLock`.
+- Files: `shutterkeep/Linking.kt` (new), `LinkScreens.kt` (rewritten), `Shutterkeep.kt`, `SaveWorker.kt`, `ui/DrawerPages.kt`, `AndroidManifest.xml`, `android/lightcraft-cloud/` (sync, ad98a25), `docs/shutterkeep.md`;
+  emulator tests: `TestShutterkeep.kt` (new, plays Shutterkeep's side), `LibraryPhotosTest.kt`, `SaveToShutterkeepTest.kt`.
+- Tests run / results: the app's unit tests pass and the emulator tests compile; they run in CI. The pages are the same as Shutterlink's, which were drawn and looked at; LightCraft's own weren't.
+- Shared library: synced.
+- Not yet checked (needs phone): linking with the real Shutterkeep.
+
 ### 2026-12-26 — Shared library update; moving to a new phone; pinned build steps (Claude, CI dev-74)
 - What and why: the shared library at 49c61d8 (Shutterkeep dev-138). When a phone is copied to a new one, LightCraft's library goes along but not the link to Shutterkeep (`res/xml/data_extraction_rules.xml`, the same
   list as `Shutterkeep.forgetLink`: a new file of the link belongs in both); the new phone is linked with a code of its own. Build steps are fixed to exact versions. The old, unused copy of the

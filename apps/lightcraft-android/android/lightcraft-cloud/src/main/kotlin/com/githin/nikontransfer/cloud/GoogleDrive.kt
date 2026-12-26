@@ -91,6 +91,32 @@ class GoogleDriveProvider(
     @StorageManagerApi
     fun accessToken(): String = bearer()
 
+    /**
+     * End this account's sign-in for this library's Google client everywhere: every app and phone
+     * that used it is signed out, and a new sign-in is needed. (Google ends all of a client's
+     * sign-ins to one account together.) Fine when it had ended already.
+     */
+    @StorageManagerApi
+    fun signOutEverywhere() {
+        val url = cfg.tokenUrl.removeSuffix("/token") + "/revoke"
+        var attempt = 0
+        while (true) {
+            val r = http.send(
+                "POST", url, listOf("Content-Type" to "application/x-www-form-urlencoded", "Accept" to "application/json"),
+                ByteArraySource(form("token" to cfg.refreshToken).toByteArray()), maxResponse = 1L shl 20,
+            )
+            access = null
+            if (r.status == 200) return
+            val err = runCatching { Json.parseToJsonElement(r.text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+            if (r.status == 400 && err == "invalid_token") return // ended already
+            if ((r.status == 429 || r.status >= 500) && attempt < MAX_RETRIES) {
+                backoff(attempt++, r)
+                continue
+            }
+            throw CloudException.Transient("Google didn't end the sign-in (HTTP ${r.status}${err?.let { ", $it" } ?: ""})")
+        }
+    }
+
     private fun bearer(): String {
         cfg.accessToken?.let { return it }
         access?.let { (t, until) -> if (now() < until) return t }
