@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.search.PhotoSearch
 import ai.storyteller.lightcraft.shutterkeep.BatchSaveWorker
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.EditSync
@@ -122,6 +123,10 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
                         LkRow(LkIcon.Palette, "Colour", first = true, trailing = { AccentDots() })
                         LkRow(LkIcon.Grid, "Photo grid", "Order, headings, size and shape") { onPage("view") }
                     }
+                    Group("Searching") {
+                        val search by remember { PhotoSearch.state(context) }.collectAsState()
+                        LkRow(LkIcon.Search, "Search by words", searchLine(search), first = true) { onPage("search") }
+                    }
                     Group("Editing") {
                         LkRow(LkIcon.Preset, "When photos come in", "How new RAW photos start, and your copyright", first = true) { onPage("import") }
                         var gpu by remember { mutableStateOf<Boolean?>(null) }
@@ -157,6 +162,7 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
         when (page) {
             "shutterkeep" -> ShutterkeepPage(onRefresh = { vm.refreshShutterkeep(force = true) }, onBack = back)
             "storage" -> StoragePage(vm, back)
+            "search" -> SearchSettingsPage(back)
             "about" -> AboutPage(vm, back)
             "import" -> ImportOptionsPage(vm, back)
         }

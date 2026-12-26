@@ -31,6 +31,8 @@ class ImportWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         CloudLibrary.refresh(app, engine, force = inputData.getBoolean(FORCE, false), busy = CloudLibrary.busy) {
             CloudLibrary.changed()
         }
+        // photos that came in are looked at for searching by words
+        ai.storyteller.lightcraft.search.PhotoSearch.nudge(app)
         return Result.success()
     }
 

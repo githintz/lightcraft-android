@@ -138,7 +138,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
         setting = page
     }
     val actions = AlbumActions(
-        onSearch = { vm.searching = true },
+        onSearch = { vm.search.open() },
         onNewAlbum = { naming = true },
         onPickPhotos = onPickPhotos,
         onPickFiles = onPickFiles,
@@ -169,7 +169,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
         BackHandler(enabled = !home) { vm.showHomeTab("photos") }
         BackHandler(enabled = home && vm.filter.active && !vm.selecting) { vm.updateFilter(LibraryFilter()) }
         BackHandler(enabled = vm.phoneFolderOpen) { vm.closePhoneFolder() }
-        BackHandler(enabled = !vm.view.isLibrary) { vm.closeAlbum() }
+        BackHandler(enabled = !vm.view.isLibrary) { if (vm.search.open) vm.search.close() else vm.closeAlbum() }
         BackHandler(enabled = vm.selecting) { vm.endSelecting() }
 
         CompositionLocalProvider(LocalLibraryLook provides true, LocalSideSheets provides panes) {
@@ -178,6 +178,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                 when {
                     error != null -> LkEmpty("LightCraft couldn't start", error, Modifier.align(Alignment.Center))
                     vm.phoneFolderOpen -> PhoneFolderPage(vm, lists.device, panes, refused, actions.onAllowPhotos, openSettings, browse, onGrid = { sheet = "device" })
+                    vm.search.open -> FoundPage(vm, lists.album(vm.view.key), panes)
                     !vm.view.isLibrary -> AlbumPage(vm, lists.album(vm.view.key), panes, onFilters = { sheet = "filters" }, onShutterkeep = { vm.openShutterkeep(context) })
                     vm.homeTab == "edits" -> EditsTab(vm, actions.onSearch)
                     vm.homeTab == "settings" -> SettingsTab(vm, setting, { setting = it })
@@ -192,7 +193,8 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                 Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(if (vm.selecting && !panes) Lk.fill else Lk.back))
                 Row(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(edges)) {
                     if (layout != LibraryLayout.PHONE) SideTabs(vm, panes, low) { setting = null; vm.showHomeTab(it) }
-                    if (panes && vm.homeTab in setOf("photos", "albums")) {
+                    if (panes && vm.search.open) NarrowPane(vm, Modifier.width(268.dp))
+                    else if (panes && vm.homeTab in setOf("photos", "albums")) {
                         AlbumsTab(vm, actions, Modifier.width(268.dp).fillMaxHeight().background(Lk.bar), pane = true) { vm.showHomeTab("photos") }
                     }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -208,12 +210,11 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     }
                 }
                 if (panes && vm.selecting && vm.addTarget == null && (vm.onDevice || vm.view.kind == "deleted")) SelectTools(vm, select)
-                val tabs = layout == LibraryLayout.PHONE && !vm.selecting
+                val tabs = layout == LibraryLayout.PHONE && !vm.selecting && !vm.search.open
                 if (tabs) BottomTabs(vm) { setting = null; vm.showHomeTab(it) }
                 Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(if (tabs || vm.selecting && !panes) Lk.bar else Lk.back))
             }
 
-            if (vm.searching) SearchPage(vm) { vm.searching = false }
             vm.choosing?.let { ChoosePage(vm, it) }
 
             AlbumMenus(vm, onPicked = {}, onNewAlbum = { naming = true })

@@ -209,7 +209,7 @@ internal fun Modifier.pinchSteps(step: (Int, Offset) -> Boolean): Modifier = com
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhotoGrid(vm: AppViewModel, list: LazyListState, modifier: Modifier = Modifier, aboveCount: Int = 0, onTop: () -> Unit = {}, above: LazyListScope.() -> Unit = {}) {
+fun PhotoGrid(vm: AppViewModel, list: LazyListState, modifier: Modifier = Modifier, aboveCount: Int = 0, onTop: () -> Unit = {}, heading: @Composable (GridSection) -> Unit = { SectionHeading(vm, it) }, above: LazyListScope.() -> Unit = {}) {
     val grid = vm.grid
     val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -280,7 +280,7 @@ fun PhotoGrid(vm: AppViewModel, list: LazyListState, modifier: Modifier = Modifi
             above()
             grid.sections.forEachIndexed { si, s ->
                 if (s.title != null) {
-                    stickyHeader(key = "h:${s.key}", contentType = "heading") { SectionHeading(vm, s) }
+                    stickyHeader(key = "h:${s.key}", contentType = "heading") { heading(s) }
                 }
                 items(rows.rows(si), key = { "r:${s.photos[rows.row(si, it).start].id}" }, contentType = { "row" }) { i ->
                     val r = rows.row(si, i)
@@ -302,7 +302,7 @@ fun PhotoGrid(vm: AppViewModel, list: LazyListState, modifier: Modifier = Modifi
 
 /** A heading: what day (month, trip) it is, how many photos, and an arrow that folds them away; choosing, a circle for all of them. */
 @Composable
-private fun SectionHeading(vm: AppViewModel, s: GridSection) {
+internal fun SectionHeading(vm: AppViewModel, s: GridSection) {
     val folded = s.key in vm.folded
     val chosen = if (vm.selecting) s.photos.count { it.id in vm.selected } else 0
     Row(

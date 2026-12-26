@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.search.PhotoSearch
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
 import ai.storyteller.lightcraft.core.PresetInfo
@@ -49,7 +50,7 @@ class SelectActions(val onSheet: (String) -> Unit, val onDeviceImport: () -> Uni
 fun SelectTop(vm: AppViewModel) {
     val device = vm.onDevice
     val n = if (device) vm.deviceSelected.size else vm.selected.size
-    val of = if (device) vm.shownDevicePhotos.size else vm.photos.size
+    val of = if (device) vm.shownDevicePhotos.size else vm.choosable.size
     val target = vm.addTarget
     Column(Modifier.fillMaxSize().background(Lk.back)) {
         Row(Modifier.fillMaxWidth().height(SELECT_BAR).background(Lk.fill).padding(start = 2.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -72,7 +73,7 @@ fun SelectTop(vm: AppViewModel) {
                     }
                 }.padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
-            ) { LkText(if (n == of && of > 0) "None" else "All", color = Lk.onFill, weight = FontWeight.SemiBold) }
+            ) { LkText(if (n >= of && of > 0) "None" else "All", color = Lk.onFill, weight = FontWeight.SemiBold) }
         }
         LkText("Hold a photo and drag to choose many.", Modifier.padding(horizontal = 14.dp, vertical = 10.dp), size = 13, color = Lk.dim, lines = 1)
     }
@@ -184,6 +185,8 @@ private fun MoreRows(vm: AppViewModel, a: SelectActions, then: () -> Unit) {
     }
     LkRow(LkIcon.Share, if (vm.sharingSelected) "Getting them ready…" else "Share", "To another app, as the last export was", first = true, onClick = go { vm.shareSelected() })
     LkRow(LkIcon.Albums, "Add to an album") { a.onSheet("album") }
+    val one = vm.selected.singleOrNull()?.takeIf { PhotoSearch.now(context).usable }
+    if (one != null) LkRow(LkIcon.Search, "More like this", "Photos that look like it", onClick = go { vm.moreLikeSelected() })
     if (plainAlbum) LkRow(LkIcon.Folder, "Move to another album") { a.onSheet("move") }
     if (plainAlbum && vm.selected.size == 1) LkRow(LkIcon.Photos, "Use as the album's cover", onClick = go { vm.setSelectedAsCover() })
     if (vm.linkedLibrary) LkRow(LkIcon.Send, "Deliver to a client", "Opens Shutterkeep, where client albums are", onClick = go { vm.openShutterkeep(context) })

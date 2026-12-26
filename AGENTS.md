@@ -114,7 +114,12 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `LibraryLook.kt` | colours (as in Shutterkeep, with an accent to choose), icons and the small parts every screen is made of (`Lk…`) |
 | `PhotosTab.kt` | the grid: a top that slides away (`SlidingPage`), headings that fold, tiles, pinching, the date handle |
 | `AlbumsTab.kt`, `ChoosePage.kt`, `EditsTab.kt`, `SettingsTab.kt` | trips, days, own albums, the phone's photos and an album's page; picking one by one; what to edit next; settings and the Shutterkeep sheet |
-| `LibraryFilters.kt`, `SearchPage.kt`, `SelectBar.kt` | the one sheet for filters and view; the search; what can be done with several photos |
+| `LibraryFilters.kt`, `SelectBar.kt` | the one sheet for filters and view; what can be done with several photos |
+| `SearchPage.kt`, `SearchDesk.kt`, `FoundPlan.kt` | the search: its screens, tablet pane and settings page; its state (`vm.search`; the grid shows it as a view of kind `found`); what goes under which heading (pure, tested) |
+
+**Searching by words** (`search/`): `SearchModel` (SigLIP 2 as two ONNX files), `WordPieces` (its words cut up), `Vectors` (pictures made ready, the limits between good and less sure), `SearchAsk` (dates and trips read out of the words), `SeenList` (what is
+known of each photo: a file only added to), `SearchFiles` (the three files to download, with their checksums), `PhotoSearch` (state and settings), `LookWorker` (downloads, looks at the photos, shares the list as `thumbs.v.*`, see Shutterkeep's `STORAGE.md`). Always look at
+the 160 px picture: vectors of other sizes don't compare. Another model needs another name (`Vectors.MODEL`). How the files are made: `android/tools/search-model/make.py` in storage-distributor.
 
 The grid is made away from the screen (`AppViewModel.makeGrid` → `LibraryPlan.make`): a filter LightCraft can answer itself doesn't ask the engine.
 
@@ -216,6 +221,18 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Searching photos by words, and More like this (Claude, CI dev-80)
+- What and why: asked by the owner, built as in the approved mockup. How it is made up: "Searching by words" above. Typing finds trips, days, cameras and files as before (also with it turned off); with it on, also what is in the pictures.
+- Decisions: what stands out from the whole library fits, and always what is close to the best (else "snow" finds nothing in a library that is a third snow; measured on 6,000 photos). Below 0.105 nothing "fits well" and the nearest 12 are shown. A stack is found by any of its photos.
+  Looks while charging, a few new photos at once; pauses when the phone is hot; the model for words is let go after 90 s or when memory is short.
+- **The files aren't on GitHub yet**: `SearchFiles` expects them in the release `search-model-1` of this repository; until then the download says "The files aren't there".
+- Files: `search/` (new, 9), `ui/SearchDesk.kt`, `ui/FoundPlan.kt` (new), `ui/SearchPage.kt` (rewritten), `AppViewModel.kt`, `LibraryPlan.kt`, `LibraryHome.kt`, `LibraryLook.kt`, `PhotosTab.kt`, `AlbumsTab.kt`, `SelectBar.kt`, `SettingsTab.kt`, `shutterkeep/ImportWorker.kt`,
+  `LightcraftApplication.kt`, `lightcraft-cloud/` (sync), `docs/shutterkeep.md`. Tests: `SearchCoreTest` (9), `FoundPlanTest` (7), both new.
+- Tests run / results: all unit tests pass (with `SEARCH_FILES` set also the words of 5,000 descriptions, cut up as the original does). With the real screens and the real model under Robolectric (not committed) at 360, 800 and 1120 dp: every page drawn and looked at, words, dates, trips, choosing, More like
+  this and Back tried. The app's reading of a picture agrees with the original's (0.998 on average, as much as rounding makes).
+- Shared library: synced (`SeenPhotos.kt`).
+- Not yet checked (needs phone): the download, how long looking at 93,600 photos takes, memory and heat, two devices sharing the list.
+
 ### 2026-12-26 — A new library: four tabs, for phone and tablet (Claude, CI dev-79)
 - What and why: the owner found the library cluttered on a small screen and asked for something closer to Shutterkeep, for tablets too, with a pinch that changes the size of the photos. Built as in the approved mockup. The ☰ menu, the three menus of the grid,
   the title's album menu and the Gallery tab are gone: Photos, Albums (Trips, Days, Mine, Phone), Edits and Settings take their place. New: a top that slides away, day headings that fold (with their trip), chips, one sheet for filters and view, a date handle, search for

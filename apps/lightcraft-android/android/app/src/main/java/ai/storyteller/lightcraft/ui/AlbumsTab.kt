@@ -373,6 +373,7 @@ fun AlbumPage(vm: AppViewModel, list: LazyListState, pane: Boolean, onFilters: (
         top = {
             Column(Modifier.background(Lk.back)) {
                 LkHeader(if (day != null && v.trip == null) dayTitle(day) else v.name, albumLine(vm), onBack = if (pane) null else ({ vm.closeAlbum() })) {
+                    vm.shownTrip?.takeIf { v.day == null }?.let { t -> BarButton(LkIcon.Search, "Search in ${t.name}", size = 48.dp, tint = Lk.text) { vm.search.open(t) } }
                     if (v.kind != "deleted") BarButton(LkIcon.Choose, "Choose photos", size = 48.dp, tint = Lk.text, enabled = vm.photos.isNotEmpty()) { vm.startSelecting() }
                     AlbumMenu(vm, onFilters, onShutterkeep)
                 }

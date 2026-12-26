@@ -32,6 +32,7 @@ class LightcraftApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         val low = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (low) ai.storyteller.lightcraft.search.PhotoSearch.closeWords()
         if (low && engine.isCompleted) {
             engine.getCompleted().getOrNull()?.trimMemory()
         }

@@ -251,6 +251,37 @@ class DriveSync private constructor(
         changed()
     }
 
+    /** The packs of what [model] saw in the photos ([SeenPhotos]), of every device. */
+    fun seenPacks(model: String): List<Entry> =
+        manifest.entriesUnder("${SeenPhotos.PREFIX}$model.").filter { !it.trashed && it.content != null && it.size <= SeenPhotos.MAX_PACK }
+
+    /** The rows of pack [e]; throws when it can't be read now. */
+    fun readSeen(model: String, e: Entry): List<SeenPhotos.Row> = SeenPhotos.unpack(model, fleet.restore(e))
+
+    /**
+     * Keep [rows], what [model] saw in photos ([SeenPhotos]), in the library: full packs of their own,
+     * the rest added to this device's open pack. Stored now on the accounts [on]; in the manifest with
+     * the next [save]. Rows this device's open pack has already are written once.
+     */
+    fun storeSeen(model: String, rows: List<SeenPhotos.Row>, on: Set<String> = thumbAccounts()) = synchronized(edits) {
+        checkWritable()
+        if (fleet.accounts.none { it.id in on && it.settings.acceptsUploads }) throw CloudException.Unsupported("no account to keep it on")
+        val openId = SeenPhotos.openId(model, fleet.device)
+        val open = manifest.get(openId)?.takeIf { !it.trashed && it.content != null }?.let { readSeen(model, it) }.orEmpty()
+        val size = rows.firstOrNull()?.data?.size ?: return@synchronized
+        var left = (open + rows).filter { it.data.size == size }.associateBy { it.content }.values.toList()
+        if (left.size == open.size) return@synchronized
+        fun keep(id: String, part: List<SeenPhotos.Row>) =
+            purgeLater(fleet.storeEverywhere(id, id, Availability.STANDARD, SeenPhotos.pack(model, part), only = on))
+        while (left.size > SeenPhotos.OPEN_ROWS) {
+            keep("${SeenPhotos.PREFIX}$model." + hex(ByteArray(8).also(rng::fill)), left.take(SeenPhotos.MAX_ROWS))
+            left = left.drop(SeenPhotos.MAX_ROWS)
+        }
+        // (all of it went into full packs: the open one starts again with one row, or its old ones would go into the next full pack too)
+        keep(openId, left.ifEmpty { listOf(rows.last()) })
+        changed()
+    }
+
     /** Shutterkeep's placement rules ([PlacementRules]): read from the library, or as changed here. */
     fun placementRules(): PlacementRules = fleet.rules
 

@@ -182,7 +182,7 @@ fun LkLabel(text: String, modifier: Modifier = Modifier) =
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LkChip(text: String, on: Boolean, modifier: Modifier = Modifier, icon: LkIcon? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+fun LkChip(text: String, on: Boolean, modifier: Modifier = Modifier, icon: LkIcon? = null, end: LkIcon? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val shape = RoundedCornerShape(17.dp)
     // (48 dp to tap, 34 dp to see)
     Box(modifier.heightIn(min = 44.dp).clip(shape).semantics { selected = on }.combinedClickable(role = Role.Button, onLongClick = onLongClick, onClick = onClick), contentAlignment = Alignment.Center) {
@@ -193,6 +193,7 @@ fun LkChip(text: String, on: Boolean, modifier: Modifier = Modifier, icon: LkIco
         ) {
             icon?.let { LkIcon(it, null, tint = if (on) Lk.onFill else Lk.text, size = 18.dp) }
             LkText(text, size = 14, color = if (on) Lk.onFill else Lk.text, weight = FontWeight.Medium, lines = 1)
+            end?.let { LkIcon(it, null, tint = if (on) Lk.onFill else Lk.dim, size = 16.dp) }
         }
     }
 }

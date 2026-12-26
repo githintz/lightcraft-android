@@ -512,7 +512,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val wholeKey = listKey(LibraryView.ALL, LibraryFilter())
 
     /** The grid made again from what is listed (when that is of the view on show): away from the screen's thread, a large library takes a moment. */
-    private suspend fun makeGrid() {
+    internal suspend fun makeGrid() {
         val v = view
         val f = filter
         if (listedFor != listKey(v, f)) return
@@ -521,6 +521,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val s = if (stacking) stacks else PhotoStacks.NONE
         val order = GridOrder(sortKey, newestFirst, headings)
         val a = skAlbums
+        if (v.kind == "found") {
+            val (found, what) = search.find(list, whole, s, f, a, desk.cameras)
+            if (n == arranged) {
+                grid = found
+                search.show(what)
+            }
+            return
+        }
         val made = withContext(Dispatchers.Default) { LibraryPlan.make(v, list, s, f, order, a) }
         if (n == arranged) grid = made
     }
@@ -546,12 +554,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** What a search of the library finds, as it is typed. */
-    suspend fun findInLibrary(query: String): LibraryFound {
+    /** The years photos were taken in, the latest first. */
+    suspend fun years(): List<Int> {
         val all = whole
-        val a = skAlbums
-        val cameras = desk.cameras
-        return withContext(Dispatchers.Default) { LibrarySearch.find(query, a, all, cameras) }
+        return withContext(Dispatchers.Default) { all.mapNotNullTo(HashSet()) { it.captured?.take(4)?.toIntOrNull()?.takeIf { y -> y > 1900 } }.sortedDescending() }
     }
 
     private fun countTiles() {
@@ -621,8 +627,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var filter by mutableStateOf(LibraryFilter())
         private set
 
-    /** The search page is open; and the latest searches, kept between launches. */
-    var searching by mutableStateOf(false)
+    /** The search page; and the latest searches, kept between launches. */
+    val search = SearchDesk(app, this, viewModelScope)
     var searches by mutableStateOf(prefs.getString("searches", null)?.lines()?.filter { it.isNotBlank() }.orEmpty())
         private set
 
@@ -2062,11 +2068,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         filter = if (v.isLibrary) photosFilter else if (v.key == was.key) filter else LibraryFilter()
         endSelecting()
         if (!v.isLibrary) choosing = null
-        putTab(if (v.isLibrary) "photos" else "albums")
+        if (v.kind != "found") putTab(if (v.isLibrary) "photos" else "albums")
         viewModelScope.launch {
             applyFilter()
             afterLoad?.invoke()
         }
+    }
+
+    /** Out of the search: back to [v] as it was filtered, on the tab it was opened from. */
+    fun leaveSearch(v: LibraryView, f: LibraryFilter?, tab: String) {
+        showView(v)
+        putTab(tab)
+        if (f != null && f != filter) updateFilter(f)
     }
 
     fun updateFilter(f: LibraryFilter) {
@@ -2538,8 +2551,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selected = if (id in selected) selected - id else selected + id
     }
 
+    /** What All chooses: every photo of the grid (of a search only those not folded away: what fits less well is chosen knowingly). */
+    val choosable: List<PhotoInfo> get() = if (view.kind == "found") grid.sections.filter { it.key !in folded }.flatMap { it.photos } else photos
+
     fun selectAll() {
-        selected = if (selected.size == photos.size) emptySet() else photos.map { it.id }.toSet()
+        val all = choosable.mapTo(HashSet()) { it.id }
+        selected = if (selected.containsAll(all)) emptySet() else all
+    }
+
+    /** Photos that look like the one chosen. */
+    fun moreLikeSelected() {
+        val id = selected.singleOrNull() ?: return
+        photos.firstOrNull { it.id == id }?.let(search::alike)
     }
 
     /** Select mode's Select None: nothing chosen, still selecting. */

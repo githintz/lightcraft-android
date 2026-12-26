@@ -16,6 +16,12 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   ("HDR ⧉ 3"), and a raw for the JPEG taken with it ("RAW+JPG"), as in Shutterkeep. Chips under the open
   photo lead to each part. Stars, flags and removing go to both files of a pair. The grid's options have a
   switch, **Stack HDRs and RAW+JPG**, that shows every file by itself.
+- **Search by words.** Type what is in a photo ("sunset over the sea", "snow december 2025", also in other
+  languages), or a trip, day, camera or file. **More like this** finds photos that look like one you chose.
+  It is off until you turn it on: one download of 305 MB, then the phone looks at each photo's small
+  picture once, while it charges. Nothing you type or look for leaves the phone. What it noted of the photos is kept
+  encrypted in your library, so your tablet needn't look at them again (Settings › Search by words turns that off).
+  It uses SigLIP 2 (Google, Apache-2.0), made smaller.
 - **Opening a library photo** is immediate. You edit it from its preview: first the grid's, then
   within a few seconds the largest preview the file embeds (a raw's full-size camera JPEG, read
   without the raw data). Meanwhile the original downloads, checked against the library's content

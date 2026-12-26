@@ -544,6 +544,20 @@ object LibrarySearch {
     }
 
     const val PHOTOS = 30
+
+    /** The photos whose file or title has every word of [words] (none for words most files have, and at most [CALLED]). */
+    fun called(words: String, photos: List<PhotoInfo>): Set<ULong> {
+        val w = words(words)
+        if (w.isEmpty() || w.all { it.length < 3 }) return emptySet()
+        val out = LinkedHashSet<ULong>()
+        for (p in photos) if ((p.fileName + " " + p.title).lowercase().hasAll(w)) {
+            out += p.id
+            if (out.size > CALLED) return if (ai.storyteller.lightcraft.search.SearchAsk.isFileName(words)) out else emptySet()
+        }
+        return out
+    }
+
+    private const val CALLED = 500
 }
 
 /** The latest searches, newest first, without what one of them says already. */
