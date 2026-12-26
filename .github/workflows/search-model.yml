@@ -1,0 +1,78 @@
+# The three files LightCraft for Android downloads to find photos by words ("sunset over the sea"),
+# made from the published ONNX files of SigLIP 2 base (Apache-2.0) and put into the release
+# search-model-1. Everything is pinned and checked: the files come out the same every time, and the
+# app refuses any others (SearchFiles.kt). It runs when this file or its script changes, and never
+# touches a release that exists. Another model needs another release name.
+name: Search model
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - ".github/workflows/search-model.yml"
+      - ".github/scripts/search-model.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-model
+
+env:
+  TAG: search-model-1
+  FROM: https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad
+
+jobs:
+  make:
+    name: Make the files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write # only used by the last step
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download the original
+        run: |
+          mkdir src
+          get() { curl -fsSL --retry 5 --retry-all-errors -o "src/$1" "$FROM/$2"; }
+          get vision_model.onnx onnx/vision_model.onnx
+          get text_model_fp16.onnx onnx/text_model_fp16.onnx
+          get tokenizer.json tokenizer.json
+          cd src && sha256sum -c - <<'SUMS'
+          c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad  vision_model.onnx
+          711da56ada0a4aa11c7dd3320df741081a3cae4f0ae1b5e5c6d5b294738d0eb0  text_model_fp16.onnx
+          cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322  tokenizer.json
+          SUMS
+
+      - name: Make them smaller
+        run: |
+          python3.12 -m venv venv
+          venv/bin/pip install -q --only-binary :all: numpy==2.5.3 onnx==1.24.0 onnx-ir==1.2.0 onnxruntime==1.29.0 protobuf==7.36.1
+          venv/bin/python .github/scripts/search-model.py src out
+
+      - name: Check that they are the ones the app expects
+        run: |
+          cd out && sha256sum -c - <<'SUMS'
+          c2273dd5d3f3830efa152f70b058a72343f2fe72cee56c4ac79834c9270206c7  search-pieces.bin
+          b0e56cf340cbcd2ea7aad3599c61ddffcb7ab9315e39b40ca2982dfa8dae0344  search-pictures.onnx
+          c0c1c14937b59de21f925cfe1364695f5ef3216c58114dc27b414f2267f8bc7d  search-words.onnx
+          SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is there already: nothing to do"; exit 0; fi
+          cat > notes.md <<'NOTES'
+          The files LightCraft for Android downloads (once, when you turn it on) to find photos by words: "sunset over the sea". Everything is worked out on the phone; no photo and no search is sent anywhere.
+
+          - `search-pictures.onnx` reads a picture, `search-words.onnx` reads words, `search-pieces.bin` is the words file's list of word pieces.
+
+          They are SigLIP 2 base (patch 16, 224 px) by Google, licensed under Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0), from the ONNX files at https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX. Changed here: made smaller by storing most of their numbers in 8 bits (pictures) and 4 bits (words); the list of word pieces was taken out of the tokenizer file and packed. `.github/workflows/search-model.yml` made them.
+
+          This isn't a version of the app. The app itself is in the other releases.
+          NOTES
+          gh release create "$TAG" out/search-pieces.bin out/search-pictures.onnx out/search-words.onnx \
+            --target "$GITHUB_SHA" --title "Files for searching photos by words" --notes-file notes.md \
+            --prerelease --latest=false
