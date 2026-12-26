@@ -200,6 +200,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             page()
+                            if (vm.selecting && vm.batchBusy == null && vm.addTarget == null && !vm.onDevice) MergeOffer(vm, Modifier.align(Alignment.BottomCenter))
                             vm.batchBusy?.let { Busy(it, Modifier.align(Alignment.BottomCenter)) }
                             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)) { LcToast(it) }
                         }

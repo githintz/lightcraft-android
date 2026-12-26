@@ -183,7 +183,9 @@ private fun MoreRows(vm: AppViewModel, a: SelectActions, then: () -> Unit) {
         then()
         what()
     }
-    LkRow(LkIcon.Share, if (vm.sharingSelected) "Getting them ready…" else "Share", "To another app, as the last export was", first = true, onClick = go { vm.shareSelected() })
+    val merge = vm.merges.canMerge()
+    if (merge) LkRow(LkIcon.Stack, "Merge photos", "To an HDR or a panorama", first = true, onClick = go { vm.merges.open() })
+    LkRow(LkIcon.Share, if (vm.sharingSelected) "Getting them ready…" else "Share", "To another app, as the last export was", first = !merge, onClick = go { vm.shareSelected() })
     LkRow(LkIcon.Albums, "Add to an album") { a.onSheet("album") }
     val one = vm.selected.singleOrNull()?.takeIf { PhotoSearch.now(context).usable }
     if (one != null) LkRow(LkIcon.Search, "More like this", "Photos that look like it", onClick = go { vm.moreLikeSelected() })

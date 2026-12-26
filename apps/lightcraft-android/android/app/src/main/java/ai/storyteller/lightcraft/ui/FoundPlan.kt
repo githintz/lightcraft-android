@@ -37,7 +37,7 @@ object FoundPlan {
     }
 
     private fun grid(base: LibraryGrid, sections: List<GridSection>) =
-        LibraryGrid(base.of, sections.flatMap { it.photos }, sections, base.badges, base.under, base.marks, base.counts)
+        LibraryGrid(base.of, sections.flatMap { it.photos }, sections, base.badges, base.under, base.marks, base.counts, base.pending)
 
     private fun newest(list: List<PhotoInfo>) = list.sortedByDescending { it.captured.orEmpty() }
     private fun section(key: String, title: String, photos: List<PhotoInfo>, sub: String? = null) = GridSection(key, title, sub, photos)

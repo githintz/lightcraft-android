@@ -26,6 +26,8 @@ data class MergeServer(
     val awake: Long? = null,
     /** Its program knows the brackets of rolling client albums ([AutoMerge]) and develops merged photos with their own look. */
     val sets: Boolean = false,
+    /** Its program knows the choices of a merge started by hand ([MergeSet.chosen], [MergeSet.replaces]). */
+    val hand: Boolean = false,
     val use: Boolean = true,
     val useAt: Long = 0,
     /** The server's own device id. */
@@ -157,6 +159,7 @@ const val SERVER_WAIT_MS = 20L * 60 * 1000
 fun MergeState.serverHas(set: MergeSet): Long {
     val s = server?.takeIf { it.on } ?: return 0
     if (set.auto != null && (!set.auto.server || !s.sets)) return 0
+    if (set.onPhone || !s.hand && (set.chosen || set.replaces.isNotEmpty())) return 0
     val wait = if (set.auto != null) SERVER_DEVELOP_WAIT_MS else SERVER_WAIT_MS
     val asked = if (set.decision == MergeDecision.MERGE) set.decisionAt else maxOf(set.foundAt, set.decisionAt)
     val alive = sets.values.filter { it.workDevice == s.device }.maxOfOrNull { it.workAt } ?: 0

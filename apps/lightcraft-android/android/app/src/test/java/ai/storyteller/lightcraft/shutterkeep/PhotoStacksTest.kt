@@ -104,4 +104,35 @@ class PhotoStacksTest {
         assertNull(PhotoStacks.read(f))
         dir.deleteRecursively()
     }
+
+    private fun making(vararg more: Pair<String, MergeSet>) = PhotoStacks.of(items, MergeState(more.toMap(), emptyMap()), ids::get)
+
+    @Test
+    fun `a merge that isn't there yet stands in place of its shots, and one stopped leaves them`() {
+        val s = making("k" to set(MergeWork.MERGING, result = null).copy(onPhone = true, workAt = 1, workUntil = Long.MAX_VALUE))
+        val r = s.arrange(shown.drop(1))
+        assertEquals(1, r.pending.size)
+        val (tile, p) = r.pending.entries.single()
+        assertEquals("k", p.key)
+        assertEquals("HDR ⧉ 3", r.badges[tile])
+        assertTrue(tile.toInt() in listOf(1, 2, 3))
+        assertEquals(3, r.items.size)
+        // taken off again
+        assertEquals(listOf(1, 2, 3, 6, 7), s.with(emptyList(), emptyList(), emptySet()).arrange(shown.drop(1)).items.ids())
+    }
+
+    @Test
+    fun `a merge undone gives its shots their places back at once`() {
+        val s = stacks()
+        val undone = s.with(emptyList(), emptyList(), setOf(5L))
+        assertEquals(listOf(1, 2, 3, 6, 7), undone.arrange(shown).items.ids())
+    }
+
+    @Test
+    fun `a merge on its way is kept with the rest on the phone`() {
+        val s = making("k" to set(MergeWork.MERGING, result = null).copy(onPhone = true, workAt = 1, workUntil = Long.MAX_VALUE))
+        val f = Files.createTempFile("stacks", null).toFile()
+        PhotoStacks.write(f, s)
+        assertEquals(s, PhotoStacks.read(f))
+    }
 }

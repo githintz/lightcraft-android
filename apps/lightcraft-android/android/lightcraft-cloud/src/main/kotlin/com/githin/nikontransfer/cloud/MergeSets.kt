@@ -90,7 +90,8 @@ object MergeFinder {
 
     /** Names of files a merge made (LightCraft's "-HDR", "-Pano", "-HDR-Pano"): never merged again. */
     fun isMergeResult(name: String): Boolean {
-        val stem = name.substringBeforeLast('.').lowercase()
+        // (a second one of the same photos: "DSC_1-HDR (1).dng")
+        val stem = name.substringBeforeLast('.').lowercase().replace(Regex(" \\(\\d+\\)$"), "")
         return stem.endsWith("-hdr") || stem.endsWith("-pano") || stem.endsWith("-hdr-pano")
     }
 
@@ -195,7 +196,8 @@ object MergeFinder {
     /** The one of a bracket nearest the middle of its exposures. */
     fun middle(shots: List<MergeShot>): MergeShot? = shots.sortedBy { it.ev ?: 0.0 }.let { it.getOrNull((it.size - 1) / 2) }
 
-    private val ORDER = compareBy<MergeShot>({ it.taken / 1000 }, { natural(it.name) }, { it.name })
+    /** In the order they were taken. */
+    val ORDER: Comparator<MergeShot> = compareBy<MergeShot>({ it.taken / 1000 }, { natural(it.name) }, { it.name })
 
     private fun sameFocal(a: Double?, b: Double?): Boolean =
         if (a == null || b == null) a == b else abs(a - b) <= 0.03 * maxOf(a, b)
@@ -271,6 +273,7 @@ data class MergeRecord(
                 if (s.seenAt > 0) put("seenAt", s.seenAt)
                 s.awake?.let { put("awake", it) }
                 if (s.sets) put("sets", true)
+                if (s.hand) put("hand", true)
             }
             if (s.useAt > 0) {
                 put("use", s.use)
@@ -289,6 +292,10 @@ data class MergeRecord(
             if (s.leaveOut.isNotEmpty()) put("leaveOut", buildJsonArray { s.leaveOut.forEach { add(JsonPrimitive(it)) } })
             s.shape?.let { put("shape", it) }
             if (s.again) put("again", true)
+            s.movement?.let { put("deghost", it) }
+            s.edges?.let { put("edges", it) }
+            if (s.replaces.isNotEmpty()) put("replaces", buildJsonArray { s.replaces.forEach { add(JsonPrimitive(it)) } })
+            if (s.onPhone) put("onPhone", true)
             s.auto?.let { put("auto", buildJsonObject { put("deghost", it.deghost); if (it.server) put("server", true) }) }
             s.work?.let { put("work", it.tag) }
             if (s.workAt > 0) put("workAt", s.workAt)
@@ -339,6 +346,10 @@ data class MergeRecord(
                         leaveOut = o.texts("leaveOut"),
                         shape = o.text("shape"),
                         again = (o["again"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                        movement = o.text("deghost")?.takeIf { it in AutoMerge.ALL },
+                        edges = o.text("edges")?.takeIf { it in MergeSet.EDGES },
+                        replaces = o.texts("replaces"),
+                        onPhone = o.bool("onPhone") ?: false,
                         auto = (o["auto"] as? JsonObject)?.let { AutoMerge(it.text("deghost") ?: AutoMerge.LOW, it.bool("server") ?: false) },
                         work = MergeWork.of(o.text("work")),
                         workAt = o.long("workAt") ?: 0,
@@ -364,6 +375,7 @@ data class MergeRecord(
                         seenAt = o.long("seenAt") ?: 0,
                         awake = o.long("awake"),
                         sets = o.bool("sets") ?: false,
+                        hand = o.bool("hand") ?: false,
                         use = o.bool("use") ?: true,
                         useAt = o.long("useAt") ?: 0,
                         device = device,
@@ -430,8 +442,8 @@ data class AutoMerge(
 }
 
 /**
- * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape], [again], [auto]) are
- * the user's; work fields ([work] … [picture]) are the merging app's.
+ * A set as one record holds it. Decision fields ([decision], [decisionAt], [leaveOut], [shape], [again], [auto],
+ * [movement], [edges], [replaces], [onPhone]) are the user's ([decidedAs]); work fields ([work] … [picture]) are the merging app's.
  */
 data class MergeSet(
     val kind: MergeKind,
@@ -452,6 +464,14 @@ data class MergeSet(
     val again: Boolean = false,
     /** Decided by a rolling client album; null: by the user, or not at all. */
     val auto: AutoMerge? = null,
+    /** How much of what moved is removed, when the user chose it ([AutoMerge.ALL]). */
+    val movement: String? = null,
+    /** Panoramas: what becomes of the uneven edges, when the user chose it ([EDGES]). */
+    val edges: String? = null,
+    /** Files of merges this one takes the place of: they stay until its own are saved, then go to the trash ([HandMerges.finish]). */
+    val replaces: List<String> = emptyList(),
+    /** Asked for on a phone, to be made there now: not left to the owner's server, and not for the charger. */
+    val onPhone: Boolean = false,
     val work: MergeWork? = null,
     val workAt: Long = 0,
     /** While [MergeWork.MERGING]: until when other devices leave this set to the one merging it ([freed]). */
@@ -472,12 +492,23 @@ data class MergeSet(
     /** Which device's record the work fields came from. */
     val workDevice: String = "",
     val workDeviceName: String = "",
+    /** The key of the set that has one of these photos already ([MergeState.of]); null: none. Never written. */
+    val coveredBy: String? = null,
 ) {
     /** The photos to merge: those found, less those left out. */
     val used: List<String> get() = photos.filter { it !in leaveOut }
 
     /** How much of what moved is removed from it, as LightCraft calls it. */
-    val deghost: String get() = auto?.deghost?.takeIf { it in AutoMerge.ALL } ?: AutoMerge.LOW
+    val deghost: String get() = (movement ?: auto?.deghost)?.takeIf { it in AutoMerge.ALL } ?: AutoMerge.LOW
+
+    /** Its choices are more than an app or server from before merging by hand knows. */
+    val chosen: Boolean get() = movement != null && movement != AutoMerge.LOW || edges != null && edges != CROP
+
+    /** This set with the decision of [o] (null: none). */
+    fun decidedAs(o: MergeSet?): MergeSet = copy(
+        decision = o?.decision, decisionAt = o?.decisionAt ?: 0, leaveOut = o?.leaveOut ?: emptyList(), shape = o?.shape, again = o?.again ?: false,
+        auto = o?.auto, movement = o?.movement, edges = o?.edges, replaces = o?.replaces ?: emptyList(), onPhone = o?.onPhone ?: false,
+    )
 
     /** No preview of [used] yet: none made, dropped since, or made of other photos. */
     val needsPreview: Boolean get() = work == null || work == MergeWork.FOUND ||
@@ -485,7 +516,8 @@ data class MergeSet(
 
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
         bracket == other.bracket && decision == other.decision && decisionAt == other.decisionAt && leaveOut == other.leaveOut &&
-        shape == other.shape && again == other.again && auto == other.auto && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
+        shape == other.shape && again == other.again && auto == other.auto && movement == other.movement && edges == other.edges &&
+        replaces == other.replaces && onPhone == other.onPhone && coveredBy == other.coveredBy && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
         (preview?.contentEquals(other.preview ?: ByteArray(0)) ?: (other.preview == null)) && previewOf == other.previewOf &&
         note == other.note && result == other.result && picture == other.picture
 
@@ -494,6 +526,12 @@ data class MergeSet(
     companion object {
         /** How the name of a computer running the worker begins in [workDeviceName]. */
         const val WORKER = "Shutterkeep worker"
+
+        /** Cut to a clean rectangle; what is missing filled in; left as they are. */
+        const val CROP = "crop"
+        const val FILL = "fill"
+        const val LEAVE = "leave"
+        val EDGES = listOf(CROP, FILL, LEAVE)
 
         /** A set's key: its kind and photos. */
         fun keyOf(kind: MergeKind, photos: List<String>): String =
@@ -524,7 +562,7 @@ class MergeState(
 
     /** Sets to ask about: previewed, no decision yet. */
     fun asking(album: String): List<Pair<String, MergeSet>> =
-        setsOf(album).filter { (_, s) -> s.decision == null && s.work == MergeWork.PREVIEWED && !s.needsPreview }
+        setsOf(album).filter { (_, s) -> s.decision == null && s.coveredBy == null && s.work == MergeWork.PREVIEWED && !s.needsPreview }
 
     companion object {
         val EMPTY = MergeState(emptyMap(), emptyMap())
@@ -546,7 +584,7 @@ class MergeState(
                 val worked = all.filter { it.workAt > 0 }
                     .maxWithOrNull(compareBy<MergeSet>({ it.work != null && it.work != MergeWork.FOUND }, { it.workAt }, { it.workDevice }))
                 var s = base
-                if (decided != null) s = s.copy(decision = decided.decision, decisionAt = decided.decisionAt, leaveOut = decided.leaveOut, shape = decided.shape, again = decided.again, auto = decided.auto)
+                if (decided != null) s = s.decidedAs(decided)
                 if (worked != null) s = s.copy(
                     work = worked.work, workAt = worked.workAt, workUntil = worked.workUntil, progress = worked.progress, error = worked.error, preview = worked.preview,
                     previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture,
@@ -556,11 +594,30 @@ class MergeState(
                 if (s.again && s.work == MergeWork.DONE && s.decisionAt > s.workAt) s = s.copy(work = MergeWork.PREVIEWED, progress = null, error = null, result = null, picture = null)
                 sets[key] = s
             }
+            cover(sets)
             // the server set up last, and the owner's newest switch
             val servers = records.mapNotNull { it.server }
             val switch = servers.maxByOrNull { it.useAt }
             val server = servers.filter { it.start != null }.maxByOrNull { it.setAt }?.copy(use = switch?.use ?: true, useAt = switch?.useAt ?: 0)
             return MergeState(sets, albums, server)
+        }
+
+        /**
+         * One photo is in one HDR at most, and in one panorama at most: of sets that share photos the
+         * one the user answered counts before one a rolling album decided, then the newest answer, then
+         * the key. The others are covered ([MergeSet.coveredBy]): not asked about, not begun, and there
+         * again when that one is undone.
+         */
+        private fun cover(sets: MutableMap<String, MergeSet>) {
+            val has = HashMap<Pair<MergeKind, String>, String>()
+            for ((key, s) in sets.filterValues { it.decision == MergeDecision.MERGE }.toList().sortedWith(compareBy({ it.second.auto != null }, { -it.second.decisionAt }, { it.first }))) {
+                val by = s.used.firstNotNullOfOrNull { has[s.kind to it] }
+                if (by != null) sets[key] = s.copy(coveredBy = by) else s.used.forEach { has[s.kind to it] = key }
+            }
+            if (has.isEmpty()) return
+            for ((key, s) in sets.filterValues { it.decision == null }.toList()) {
+                s.used.firstNotNullOfOrNull { has[s.kind to it] }?.let { sets[key] = s.copy(coveredBy = it) }
+            }
         }
     }
 }
@@ -580,6 +637,8 @@ fun MergeSet.freed(device: String, now: Long): MergeSet {
 
 /** What the merging app should do next with a set; null: nothing. */
 fun MergeSet.nextStep(settings: MergeAlbum?, charging: Boolean): MergeStep? = when {
+    // its photos are another set's
+    coveredBy != null -> null
     decision == MergeDecision.SKIP -> if (preview != null && work != MergeWork.DONE) MergeStep.FORGET_PREVIEW else null
     decision == MergeDecision.MERGE && work != MergeWork.DONE && work != MergeWork.MERGING &&
         (work != MergeWork.FAILED || decisionAt > workAt) -> if (settings?.whileCharging == false || charging) MergeStep.MERGE else null
@@ -595,7 +654,7 @@ enum class MergeStep { PREVIEW, MERGE, FORGET_PREVIEW }
  * content), so a refresh reads only the ones another device changed. [deviceName] names this phone
  * in its records ("Merged on Pixel 8").
  */
-class MergeBook(private val sync: DriveSync, private val deviceName: String) {
+class MergeBook(internal val sync: DriveSync, private val deviceName: String) {
     private val kept = HashMap<String, Pair<ContentId, MergeRecord?>>()
 
     val device: String get() = sync.fleet.device
@@ -626,6 +685,9 @@ class MergeBook(private val sync: DriveSync, private val deviceName: String) {
 
     /** This device's own record of [key]. */
     fun own(key: String): MergeRecord? = records().firstOrNull { it.key == key && it.device == device }
+
+    /** This device's record of [key], for its work on it: the set as it stands with only this device's own decision in it (another's answer is never copied). Null: there is no such set. */
+    fun working(key: String): MergeSet? = state().sets[key]?.decidedAs(own(key)?.set)
 
     /** Save [set] as this device's record of [key]. */
     fun writeSet(key: String, set: MergeSet) = write(MergeRecord(key, device, deviceName, set = set.copy(workDevice = device, workDeviceName = deviceName)))

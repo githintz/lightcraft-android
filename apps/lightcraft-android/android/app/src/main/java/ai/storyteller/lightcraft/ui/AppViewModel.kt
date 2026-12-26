@@ -593,6 +593,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val parts: List<Pair<ULong, String>>,
         /** "Merged on … from 3 photos · the originals are kept". */
         val line: String?,
+        /** The merge itself. */
+        val merge: ai.storyteller.lightcraft.shutterkeep.StackMerge? = null,
     )
 
     suspend fun openStack(photo: ULong): OpenStack? {
@@ -602,7 +604,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val shots = m.shots.mapNotNull { photoInfo(it.toULong()) }.map { it.id to it.fileName.substringBeforeLast('.') }
             val on = m.device.removePrefix("LightCraft on ").let { if (it.isEmpty()) "" else " on $it" }
             val line = "Merged$on from ${m.count} photos" + (if (m.note.isNotEmpty()) " · ${m.note}" else "") + " · the originals are kept"
-            return OpenStack(merged.id to m.kind, shots, line)
+            return OpenStack(merged.id to m.kind, shots, line, m)
         }
         val p = s.pairOf(photo.toLong()) ?: return null
         // (one of them was deleted here)
@@ -964,6 +966,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // what belongs together, as each refresh finds it
             CloudLibrary.stacks().collect { s ->
                 val now = s ?: PhotoStacks.NONE
+                merges.follow(now)
                 if (now != stacks) {
                     stacks = now
                     makeGrid()
@@ -973,6 +976,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch { CloudLibrary.asking().collect { askingSets = without(it) } }
+        viewModelScope.launch { ai.storyteller.lightcraft.shutterkeep.HandMerge.news().collect { say(it) } }
         viewModelScope.launch {
             // edits saved as files, here or elsewhere
             CloudLibrary.filed().drop(1).collect { makeDesk() }
@@ -1018,6 +1022,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure { loadError = it.message ?: it.toString() }
         }
     }
+
+    /** HDRs and panoramas merged from photos chosen here. */
+    val merges by lazy { MergeDesk(this, viewModelScope, ::say, MergeSource.Library(getApplication())) }
 
     private fun say(text: String?, actionLabel: String? = null, action: (() -> Unit)? = null) {
         messages.trySend(UiMessage(text ?: "Something went wrong", actionLabel, action))
@@ -2777,6 +2784,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The photo [id] as the library has it now (its marks change while it is looked at). */
     fun shownPhoto(id: ULong): PhotoInfo? = photos.firstOrNull { it.id == id } ?: whole.firstOrNull { it.id == id }
+
+    /** The small picture of photo [id], also of one folded under another. */
+    suspend fun pictureOf(id: Long): ImageBitmap? = (shownPhoto(id.toULong()) ?: photoInfo(id.toULong()))?.let { thumbnail(it) }
 
     /** Mark photo [id] (with its pair's other file): a flag, or stars. */
     private fun mark(id: ULong, command: String, params: JSONObject) {

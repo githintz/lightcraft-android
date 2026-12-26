@@ -60,28 +60,32 @@ class MergeWorkerTest {
         assertEquals(0, Tries(dir).count)
     }
 
+    private fun of(vararg photos: String) = MergeSet(MergeKind.PANORAMA, "al", photos.toList())
+
     @Test
     fun `a merged file is kept until it's saved, for the same photos only`() {
         val dir = tmp.newFolder("set2")
         val dng = java.io.File(dir, "00-_DSC0690-HDR.dng").apply { writeText("dng") }
-        val made = Made.keep(dir, listOf("a", "b"), null, dng, byteArrayOf(1, 2), "−2 to +2 EV", 2300)
+        val made = Made.keep(dir, of("a", "b"), dng, byteArrayOf(1, 2), "−2 to +2 EV", 2300)
         assertEquals("_DSC0690-HDR.dng", made.dng.name)
         assertEquals("_DSC0690-HDR.jpg", made.jpeg.name)
-        val again = Made.read(dir, listOf("a", "b"), null)!!
+        val again = Made.read(dir, of("a", "b"))!!
         assertEquals("dng", again.dng.readText())
         assertEquals("−2 to +2 EV", again.note)
         assertEquals(2300L, again.memory)
-        assertEquals(null, Made.read(dir, listOf("a"), null))
-        assertEquals(null, Made.read(dir, listOf("a", "b"), "flat"))
+        assertEquals(null, Made.read(dir, of("a")))
+        assertEquals(null, Made.read(dir, of("a", "b").copy(shape = "flat")))
+        assertEquals(null, Made.read(dir, of("a", "b").copy(edges = MergeSet.FILL)))
+        assertEquals(null, Made.read(dir, of("a", "b").copy(movement = "high")))
         // its picture saved: only the DNG is left to save, also after LightCraft was closed
         assertFalse(Made.pictured(dir))
         assertEquals(null, again.picture)
         again.pictureSaved("drive.0011")
         assertTrue(Made.pictured(dir))
-        assertEquals("drive.0011", Made.read(dir, listOf("a", "b"), null)!!.picture)
+        assertEquals("drive.0011", Made.read(dir, of("a", "b"))!!.picture)
         // merged again from other photos: that picture isn't this merge's
         dng.writeText("dng 2")
-        assertEquals(null, Made.keep(dir, listOf("a"), null, dng, byteArrayOf(3), null, null).picture)
+        assertEquals(null, Made.keep(dir, of("a"), dng, byteArrayOf(3), null, null).picture)
     }
 
     @Test

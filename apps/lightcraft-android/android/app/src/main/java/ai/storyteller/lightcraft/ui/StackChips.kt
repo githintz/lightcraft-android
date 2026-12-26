@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +59,26 @@ internal fun StackChips(vm: AppViewModel, ed: EditorState, modifier: Modifier = 
         s.line?.let {
             Text(it, color = soft, fontFamily = Inter, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center, style = shadowed, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
+        // on the merged photo itself
+        s.merge?.takeIf { it.key.isNotEmpty() && ed.photoId == it.photo.toULong() && vm.linkedLibrary }?.let { m ->
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 420.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MergeAction(LkIcon.Refresh, "Make it again", Modifier.weight(1f)) { vm.merges.makeAgain(m) }
+                MergeAction(LkIcon.Undo, "Undo merge", Modifier.weight(1f)) { vm.merges.undoing = m }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MergeAction(icon: LkIcon, label: String, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier.height(44.dp).clip(shape).background(Color(0xCC141619)).border(BorderStroke(1.dp, Color(0xFF6A6F76)), shape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LkIcon(icon, null, tint = Color.White, size = 18.dp)
+        Text(label, color = Color.White, fontFamily = Inter, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

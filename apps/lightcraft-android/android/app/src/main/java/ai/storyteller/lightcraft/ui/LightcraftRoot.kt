@@ -39,6 +39,7 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
             val ed = if (editing) vm.editor ?: last[0] else null
             if (ed == null) LibraryHome(vm, snackbar, lists, onPickPhotos, onPickFiles, onCamera) else EditorScreen(vm, ed, snackbar)
         }
+        MergeHost(vm)
         if (vm.slideshow != null) Slideshow(vm)
         CloudDownloadDialog(vm)
         AiModelDialog(vm)

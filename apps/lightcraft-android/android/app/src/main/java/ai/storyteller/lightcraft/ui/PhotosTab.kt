@@ -351,13 +351,14 @@ fun PhotoTile(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier, small: Boo
     val marks = vm.grid.marksOf(photo)
     val badge = vm.stackBadges[photo.id]
     val chosen = vm.selecting && photo.id in vm.selected
+    val merging = vm.grid.pending[photo.id]
     Box(
         modifier
             .background(if (chosen) Lk.fill else Lk.card)
-            .clickable { if (vm.selecting) vm.toggleSelected(photo.id) else vm.openEditor(photo) }
+            .clickable { if (vm.selecting) vm.toggleSelected(photo.id) else if (merging != null) vm.merges.status = merging.key else vm.openEditor(photo) }
             // (a finger held on it is the grid's: [selectAcross])
             .semantics {
-                contentDescription = photo.fileName
+                contentDescription = merging?.let { "${if (it.hdr) "HDR" else "Panorama"} of ${it.shots.size} photos, ${pendingWord(it).lowercase()}" } ?: photo.fileName
                 selected = chosen
                 onLongClick("Choose") {
                     if (vm.selecting) vm.toggleSelected(photo.id) else vm.startSelecting(photo.id)
@@ -367,12 +368,15 @@ fun PhotoTile(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier, small: Boo
     ) {
         Box(if (chosen) Modifier.fillMaxSize().padding(if (small) 5.dp else 9.dp).clip(RoundedCornerShape(8.dp)) else Modifier.fillMaxSize()) {
             // (named by its tile, also before it is there)
-            PhotoPicture(photo, vm, Modifier.fillMaxSize(), description = null)
-            if (vm.showMarks) {
+            if (merging != null) PendingTile(merging, small) { PhotoPicture(photo, vm, Modifier.fillMaxSize(), description = null) }
+            else PhotoPicture(photo, vm, Modifier.fillMaxSize(), description = null)
+            if (merging != null) {
+                if (!small && badge != null) TileLabel(badge, Modifier.align(Alignment.TopEnd).padding(4.dp))
+            } else if (vm.showMarks) {
                 if (marks.reject) Box(Modifier.fillMaxSize().background(Lk.back.copy(alpha = 0.6f)))
                 TileMarksView(marks, badge.takeIf { !small }, small)
             }
-            if (vm.showTypes && !small && !vm.selecting) {
+            if (vm.showTypes && !small && !vm.selecting && merging == null) {
                 TileLabel(if (badge?.startsWith("RAW+") == true) badge else photo.format, Modifier.align(Alignment.TopStart).padding(4.dp))
             }
         }

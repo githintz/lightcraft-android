@@ -23,6 +23,8 @@ import androidx.work.workDataOf
 import com.githin.nikontransfer.cloud.AutoMerge
 import com.githin.nikontransfer.cloud.CloudException
 import com.githin.nikontransfer.cloud.FileSource
+import com.githin.nikontransfer.cloud.HandMerges
+import com.githin.nikontransfer.cloud.MERGE_LEASE_MS
 import com.githin.nikontransfer.cloud.MergeBook
 import com.githin.nikontransfer.cloud.MergeDecision
 import com.githin.nikontransfer.cloud.MergeKind
@@ -112,6 +114,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 val next = CloudLibrary.withLibrary(app) { sync ->
                     if (!sync.writable) return@withLibrary null
                     val b = book(sync)
+                    if (done == 0) HandMerges(b).tidy().let { if (it > 0) { log("another device made the same merge: $it files of this phone's are in the trash"); sync.save() } }
                     val state = b.state()
                     if (done == 0) log("${state.sets.size} sets in the library: " + state.sets.values.groupingBy { it.work?.tag ?: "found" }.eachCount().entries.joinToString { "${it.value} ${it.key}" })
                     serverUntil = 0L
@@ -124,9 +127,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         }
                         val settings = state.settingsFor(s.album, Long.MAX_VALUE)
                         // merged already and only to be saved: that doesn't wait for the charger
-                        val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s.used, s.shape) != null
+                        val made = s.work == MergeWork.PREVIEWED && Made.read(File(cacheDir(app), key), s) != null
                         // a client waits for those of a rolling album
-                        val may = made || mayMerge(power, anyTime || s.auto != null || settings?.whileCharging == false)
+                        val may = made || mayMerge(power, anyTime || s.auto != null || s.onPhone || settings?.whileCharging == false)
                         val step = s.nextStep(settings?.copy(whileCharging = true), may)
                         // the owner's own server was asked for it: this phone makes it when the server doesn't
                         val left = if (made || step == MergeStep.FORGET_PREVIEW) 0 else state.serverHas(s)
@@ -144,8 +147,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     // what the user asked for first, then forgetting, then previews (oldest found first)
                     val order = listOf(MergeStep.MERGE, MergeStep.FORGET_PREVIEW, MergeStep.PREVIEW)
                     // (the full-size files last of all: each takes minutes to upload, and what the
-                    // user waits to see is there sooner)
-                    steps.minWithOrNull(compareBy({ it.second.auto == null && Made.pictured(File(cacheDir(app), it.first)) }, { order.indexOf(it.third) }, { it.second.foundAt }))
+                    // user waits to see is there sooner; what was started by hand before the rest)
+                    steps.minWithOrNull(compareBy({ it.second.auto == null && Made.pictured(File(cacheDir(app), it.first)) }, { !it.second.onPhone }, { order.indexOf(it.third) }, { it.second.foundAt }))
                 } ?: return@withLock false
                 if (done == 0) runCatching { setForeground(getForegroundInfo()) }.onFailure {
                     if (it is CancellationException) throw it
@@ -253,18 +256,19 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val edge = if (cut >= 2) SMALLER_EDGE else null
         notify(app, "Merging $name")
         val began = now()
-        Made.read(File(cacheDir(app), key), used, set.shape)?.takeIf { it.picture != null }?.let { made ->
+        Made.read(File(cacheDir(app), key), set)?.takeIf { it.picture != null }?.let { made ->
             saving(app, key, name, set.auto != null) { saveFullSize(app, key, set, name, used, made, began) }
             return
         }
         log("full size: $name began" + (if (cut > 0) ", LightCraft was closed during it $cut times before" else "") + ", ${memoryFree(app)} MB of memory free")
         write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + MERGING_MS, progress = 0.0, error = null, picture = null, result = null) }
         saving(app, key, name, set.auto != null) {
-            val made = Made.read(File(cacheDir(app), key), used, set.shape) ?: run {
+            val made = Made.read(File(cacheDir(app), key), set) ?: run {
                 val files = originals(app, key, used)
                 // what an earlier try left beside them
                 files.first().parentFile?.listFiles()?.filter { it !in files }?.forEach { it.delete() }
                 log("full size: $name: its photos are here after ${(now() - began) / 1000} s")
+                if (HandMerge.stopped(key)) return@saving dropped(app, key, name, null)
                 tries.begin()
                 try {
                     makeFull(app, key, set, files, edge, careful = cut >= 1)
@@ -274,7 +278,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 }
             }
             currentCoroutineContext().ensureActive()
-            if (!wanted(app, key, name)) return@saving
+            if (!wanted(app, key, name, made)) return@saving
             log("full size: $name merged after ${(now() - began) / 1000} s, ${made.dng.length() / 1_000_000} MB DNG, ${made.memory ?: "?"} MB of memory at most; saving")
             val picture = CloudLibrary.withLibrary(app) { sync ->
                 val r = sync.uploadEdited(used.first(), PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options)
@@ -291,24 +295,31 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     /** The second turn of [merge]: [made]'s DNG into the library. */
     private suspend fun saveFullSize(app: Context, key: String, set: MergeSet, name: String, used: List<String>, made: Made, began: Long) {
         val mb = made.dng.length() / 1_000_000
-        if (!wanted(app, key, name)) return
+        if (!wanted(app, key, name, made)) return
         notify(app, "Saving the full-size file of $name ($mb MB)")
         val (result, saved) = CloudLibrary.withLibrary(app) { sync ->
+            // (asked again: between two turns it may have been stopped)
+            if (HandMerge.stopped(key) || !HandMerges(book(sync)).mine(key)) return@withLibrary null
             val r = sync.uploadMerged(used.first(), PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options)
             // the DNG has no picture inside: its thumbnails come from the JPEG
             saved(sync, r, made)
+            val b = book(sync)
+            b.working(key)?.let {
+                // (with it goes to the trash what it takes the place of)
+                HandMerges(b).finish(key, it.copy(work = MergeWork.DONE, workAt = maxOf(now(), set.decisionAt + 1), progress = null, result = r.entryId, picture = made.picture,
+                    note = listOfNotNull(made.note, "$mb MB DNG").joinToString(" · ")))
+            }
             sync.save()
+            HandMerge.changed(app, sync)
             r.entryId to (sync.manifest.get(r.entryId)?.name ?: made.dng.name)
-        }
-        write(app, key) {
-            it.copy(work = MergeWork.DONE, workAt = maxOf(now(), set.decisionAt + 1), progress = null, result = result, picture = made.picture,
-                note = listOfNotNull(made.note, "$mb MB DNG").joinToString(" · "))
-        }
+        } ?: return dropped(app, key, name, made)
         val seconds = ((now() - began) / 1000).coerceAtLeast(1)
         log("full size: $name: its $mb MB DNG is saved after $seconds s (${"%.1f".format(java.util.Locale.ROOT, mb.toDouble() / seconds)} MB/s)")
         CloudLibrary.keepMade(app, result, saved, made.dng)
         File(cacheDir(app), key).deleteRecursively()
         if (set.auto != null) tell(app)
+        // the finished photo into LightCraft's library
+        if (set.onPhone) ImportWorker.start(app, force = true)
     }
 
     /** Shutterkeep goes on with the client album that waits for a set. */
@@ -317,13 +328,26 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     }
 
     /** Whether the merge of [key] is still asked for: it may have been undone, or a bracket turned out larger, while it was made. */
-    private suspend fun wanted(app: Context, key: String, name: String): Boolean {
-        val s = CloudLibrary.withLibrary(app) { sync -> book(sync).state().sets[key] }
-        if (s?.decision == MergeDecision.MERGE) return true
-        log("full size: $name isn't wanted any more")
-        File(cacheDir(app), key).deleteRecursively()
-        if (s != null) waitAgain(app, key)
+    private suspend fun wanted(app: Context, key: String, name: String, made: Made): Boolean {
+        if (!HandMerge.stopped(key) && CloudLibrary.withLibrary(app) { sync -> HandMerges(book(sync)).mine(key) }) return true
+        dropped(app, key, name, made)
         return false
+    }
+
+    /** Stopped or undone, another device's now, or its photos are in another merge: nothing of [made] stays. */
+    private suspend fun dropped(app: Context, key: String, name: String, made: Made?) {
+        log("full size: $name isn't wanted any more")
+        val picture = made?.picture
+        File(cacheDir(app), key).deleteRecursively()
+        CloudLibrary.withLibrary(app) { sync ->
+            val b = book(sync)
+            val s = b.state().sets[key]
+            val spare = picture?.takeIf { it != s?.picture && it !in s?.replaces.orEmpty() && sync.manifest.get(it)?.trashed == false }
+            if (spare != null) sync.trash(listOf(spare))
+            // (another device's work on it is never written over)
+            if (s != null && s.workDevice == b.device && s.work == MergeWork.MERGING) b.working(key)?.let { b.writeSet(key, it.copy(work = MergeWork.PREVIEWED, workAt = now(), workUntil = 0, progress = null)) }
+            sync.save()
+        }
     }
 
     /** What was just uploaded gets its thumbnails, and comes out of the trash if an undone merge left it there. */
@@ -357,7 +381,11 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     private val stopReasonText get() = if (android.os.Build.VERSION.SDK_INT >= 31) "reason $stopReason" else "no reason given"
 
     /** Back to waiting its turn, so Shutterkeep doesn't say it's being merged. */
-    private suspend fun waitAgain(app: Context, key: String) = write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), progress = null) }
+    private suspend fun waitAgain(app: Context, key: String) = write(app, key) {
+        // (started by hand here: it stays this phone's)
+        if (it.onPhone) it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + MERGE_LEASE_MS, progress = null)
+        else it.copy(work = MergeWork.PREVIEWED, workAt = now(), progress = null)
+    }
 
     /** Merge [files] full size (at most [edge] long; [careful]: with no more memory than is free now), and keep the result in the set's cache until it's saved. */
     private fun makeFull(app: Context, key: String, set: MergeSet, files: List<File>, edge: Int?, careful: Boolean): Made = withSession(app, key) { session ->
@@ -367,76 +395,22 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val path = info["path"]?.jsonPrimitive?.content ?: error("the merge made no file")
         val out = session.export(id.toULong(), """{"format":"jpeg","quality":90,"longEdge":$PICTURE_EDGE}""")
         val note = listOfNotNull(note(set, info), smaller(info)).joinToString(" · ").ifEmpty { null }
-        Made.keep(File(cacheDir(app), key), set.used, set.shape, File(path), out.bytes, note, info["maxMemoryMb"]?.jsonPrimitive?.longOrNull)
+        Made.keep(File(cacheDir(app), key), set, File(path), out.bytes, note, info["maxMemoryMb"]?.jsonPrimitive?.longOrNull)
     }
 
     private fun smaller(info: JsonObject): String? =
         if (info["smaller"]?.jsonPrimitive?.content == "true") "made smaller to fit this phone's memory" else null
-
-    private fun command(set: MergeSet) = when {
-        set.kind == MergeKind.HDR -> "merge.hdr"
-        set.bracket >= 2 -> "merge.hdrPanorama"
-        else -> "merge.panorama"
-    }
-
-    private fun params(set: MergeSet, ids: List<Long>, preview: File?, maxEdge: Int? = null, careful: Boolean = false): JsonObject = buildJsonObject {
-        put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
-        put("autoSettings", true)
-        put("deghost", if (preview != null) AutoMerge.LOW else set.deghost)
-        maxEdge?.let { put("maxEdge", it) }
-        if (careful) put("careful", true)
-        if (set.kind == MergeKind.PANORAMA) {
-            put("projection", set.shape?.takeIf { it in setOf("auto", "cylindrical", "perspective") } ?: "auto")
-            put("autoCrop", true)
-            if (set.bracket >= 2) put("bracket", set.bracket)
-        }
-        if (preview != null) {
-            put("preview", true)
-            // the pictures the camera made, for photos of which only those were downloaded (and any other: the same picture sooner)
-            put("cameraPictures", true)
-            put("previewPath", preview.absolutePath)
-        }
-    }
-
-    /** A panorama "preview" no wider than one of its photos: they didn't stitch. */
-    private fun panoramaTooNarrow(info: JsonObject, photos: Int): Boolean {
-        val used = (info["used"] as? JsonArray)?.size ?: photos
-        if (used < 2) return true
-        val native = info["nativeMegapixels"]?.jsonPrimitive?.doubleOrNull ?: return false
-        // a preview frame is at most 1024 px long: about 0.7 MP at 3:2
-        return native < 0.7 * 1.4
-    }
-
-    private fun note(set: MergeSet, info: JsonObject, highEfficiency: Boolean = false): String? =
-        listOfNotNull(
-            facts(set, info),
-            // High Efficiency NEFs can't be decoded: the full-size JPEGs in them were merged
-            "from the camera's JPEGs".takeIf { highEfficiency || (info["cameraJpegs"]?.jsonPrimitive?.longOrNull ?: 0L) > 0 },
-        ).joinToString(" · ").ifEmpty { null }
-
-    private fun facts(set: MergeSet, info: JsonObject): String? = runCatching {
-        if (set.kind == MergeKind.PANORAMA) {
-            val fov = info["fov"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
-            "about ${fov.roundToInt()}° wide"
-        } else {
-            val ev = (info["evExif"] ?: info["ev"])?.jsonArray?.mapNotNull { it.jsonPrimitive.doubleOrNull }?.takeIf { it.size >= 2 } ?: return@runCatching null
-            val base = ev.sorted()[ev.size / 2]
-            fun f(v: Double) = (v - base).let { d -> (if (d > 0.05) "+" else if (d < -0.05) "−" else "") + "%.1f".format(java.util.Locale.ROOT, kotlin.math.abs(d)).removeSuffix(".0") }
-            "${f(ev.min())} to ${f(ev.max())} EV"
-        }
-    }.getOrNull()
 
     private fun what(set: MergeSet) = if (set.kind == MergeKind.HDR) "an HDR" else "a panorama"
 
     private suspend fun write(app: Context, key: String, change: (MergeSet) -> MergeSet) {
         CloudLibrary.withLibrary(app) { sync ->
             val b = book(sync)
-            val base = b.state().sets[key] ?: return@withLibrary
-            // this device's record: the set as found, with this device's work (another's answer is never copied)
-            val own = b.own(key)?.set
-            val mine = base.copy(decision = own?.decision, decisionAt = own?.decisionAt ?: 0, leaveOut = own?.leaveOut ?: emptyList(), shape = own?.shape, again = own?.again ?: false, auto = own?.auto)
-            b.writeSet(key, change(mine))
+            // (stopped a moment ago, and not in the library yet)
+            if (HandMerge.stopped(key)) return@withLibrary
+            b.writeSet(key, change(b.working(key) ?: return@withLibrary))
             sync.save()
+            HandMerge.changed(app, sync)
         }
     }
 
@@ -458,7 +432,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         /** The usual run (not the one waiting for the charger) is working now. */
         @Volatile private var going = false
 
-        private fun log(text: String) = AppLog.pictures.note("merges: $text")
+        internal fun log(text: String) = AppLog.pictures.note("merges: $text")
 
         /**
          * Given up by a version that couldn't merge High Efficiency NEFs: tried once more. Its notes
@@ -481,6 +455,61 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private const val MERGING_MS = 2L * 3600 * 1000
         private const val SAVING_MS = 6L * 3600 * 1000
 
+        internal fun command(set: MergeSet) = when {
+            set.kind == MergeKind.HDR -> "merge.hdr"
+            set.bracket >= 2 -> "merge.hdrPanorama"
+            else -> "merge.panorama"
+        }
+
+        internal fun params(set: MergeSet, ids: List<Long>, preview: File?, maxEdge: Int? = null, careful: Boolean = false, showRemoved: Boolean = false): JsonObject = buildJsonObject {
+            put("ids", buildJsonArray { ids.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("autoSettings", true)
+            put("deghost", if (preview != null && set.movement == null) AutoMerge.LOW else set.deghost)
+            if (showRemoved) put("showOverlay", true)
+            maxEdge?.let { put("maxEdge", it) }
+            if (careful) put("careful", true)
+            if (set.kind == MergeKind.PANORAMA) {
+                put("projection", set.shape?.takeIf { it in setOf("auto", "cylindrical", "perspective") } ?: "auto")
+                put("autoCrop", (set.edges ?: MergeSet.CROP) == MergeSet.CROP)
+                if (set.edges == MergeSet.FILL) put("fillEdges", true)
+                if (set.bracket >= 2) put("bracket", set.bracket)
+            }
+            if (preview != null) {
+                put("preview", true)
+                // the pictures the camera made, for photos of which only those were downloaded (and any other: the same picture sooner)
+                put("cameraPictures", true)
+                put("previewPath", preview.absolutePath)
+            }
+        }
+
+        /** A panorama "preview" no wider than one of its photos: they didn't stitch. */
+        internal fun panoramaTooNarrow(info: JsonObject, photos: Int): Boolean {
+            val used = (info["used"] as? JsonArray)?.size ?: photos
+            if (used < 2) return true
+            val native = info["nativeMegapixels"]?.jsonPrimitive?.doubleOrNull ?: return false
+            // a preview frame is at most 1024 px long: about 0.7 MP at 3:2
+            return native < 0.7 * 1.4
+        }
+
+        internal fun note(set: MergeSet, info: JsonObject, highEfficiency: Boolean = false): String? =
+            listOfNotNull(
+                facts(set, info),
+                // High Efficiency NEFs can't be decoded: the full-size JPEGs in them were merged
+                "from the camera's JPEGs".takeIf { highEfficiency || (info["cameraJpegs"]?.jsonPrimitive?.longOrNull ?: 0L) > 0 },
+            ).joinToString(" · ").ifEmpty { null }
+
+        internal fun facts(set: MergeSet, info: JsonObject): String? = runCatching {
+            if (set.kind == MergeKind.PANORAMA) {
+                val fov = info["fov"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
+                "about ${fov.roundToInt()}° wide"
+            } else {
+                val ev = (info["evExif"] ?: info["ev"])?.jsonArray?.mapNotNull { it.jsonPrimitive.doubleOrNull }?.takeIf { it.size >= 2 } ?: return@runCatching null
+                val base = ev.sorted()[ev.size / 2]
+                fun f(v: Double) = (v - base).let { d -> (if (d > 0.05) "+" else if (d < -0.05) "−" else "") + "%.1f".format(java.util.Locale.ROOT, kotlin.math.abs(d)).removeSuffix(".0") }
+                "${f(ev.min())} to ${f(ev.max())} EV"
+            }
+        }.getOrNull()
+
         private fun memoryFree(context: Context): Long = runCatching {
             android.app.ActivityManager.MemoryInfo().also { context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it) }.availMem / 1_000_000
         }.getOrDefault(0)
@@ -492,7 +521,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private var books: Pair<com.githin.nikontransfer.cloud.DriveSync, MergeBook>? = null
 
         @Synchronized
-        private fun book(sync: com.githin.nikontransfer.cloud.DriveSync): MergeBook =
+        internal fun book(sync: com.githin.nikontransfer.cloud.DriveSync): MergeBook =
             books?.takeIf { it.first === sync }?.second ?: MergeBook(sync, "LightCraft on ${android.os.Build.MODEL}".take(80)).also { books = sync to it }
 
         /** The library's HDR sets and panoramas as they stand (records are read once, and again when they change). */
@@ -509,11 +538,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 if (!sync.writable) throw IllegalStateException("a newer Shutterkeep changed this library. Update LightCraft first")
                 val b = book(sync)
                 val s = b.state().sets[key] ?: throw IllegalStateException("that set isn't there any more")
-                val at = maxOf(now(), s.decisionAt + 1)
-                val decision = if (merge) MergeDecision.MERGE else MergeDecision.SKIP
+                // (merged already, and asked for all the same: it is made once more)
+                val again = merge && s.work == MergeWork.DONE
+                val at = maxOf(now(), s.decisionAt + 1, if (again) s.workAt + 1 else 0)
+                val answer = MergeSet(s.kind, s.album, s.photos, s.bracket, s.foundAt, if (merge) MergeDecision.MERGE else MergeDecision.SKIP, at, s.leaveOut, s.shape, again, work = MergeWork.FOUND, workAt = s.foundAt)
                 // (this device's own work on it, its preview, stays with it)
-                val own = b.own(key)?.set
-                b.writeSet(key, own?.copy(decision = decision, decisionAt = at, leaveOut = s.leaveOut, shape = s.shape, again = false, auto = null) ?: MergeSet(s.kind, s.album, s.photos, s.bracket, s.foundAt, decision, at, s.leaveOut, s.shape, work = MergeWork.FOUND, workAt = s.foundAt))
+                b.writeSet(key, b.own(key)?.set?.decidedAs(answer) ?: answer)
                 sync.save()
             }
             if (merge) schedule(context)
@@ -523,12 +553,12 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         internal fun plain(m: String?): String = m?.lineSequence()?.firstOrNull()?.replace(Regex("\\S*/(originals|small)/(\\d\\d-)?"), "")?.take(160)?.ifBlank { null } ?: "The merge didn't work"
 
-        private fun cacheDir(context: Context) = File(context.cacheDir, "merges")
+        internal fun cacheDir(context: Context) = File(context.cacheDir, "merges")
 
         private fun scratch(context: Context, key: String) = File(File(cacheDir(context), key), "work").apply { mkdirs() }
 
         /** The originals of [photos], downloaded once into the set's cache (kept until it's merged or skipped). */
-        private suspend fun originals(context: Context, key: String, photos: List<String>): List<File> {
+        internal suspend fun originals(context: Context, key: String, photos: List<String>): List<File> {
             val dir = File(File(cacheDir(context), key), "originals").apply { mkdirs() }
             val names = CloudLibrary.withLibrary(context) { sync ->
                 photos.map { id -> sync.manifest.get(id)?.takeIf { !it.trashed }?.name ?: throw CloudException.NotFound("$id is gone") }
@@ -545,14 +575,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         }
 
         /** Photos of a set of which only the camera's own small pictures were downloaded, [bytes] in all; [highEfficiency]: some can't be decoded, so the full size comes from the camera's JPEGs. */
-        private class SmallPhotos(val files: List<File>, val bytes: Long, val highEfficiency: Boolean)
-        private const val SMALL = "small"
+        internal class SmallPhotos(val files: List<File>, val bytes: Long, val highEfficiency: Boolean)
+        internal const val SMALL = "small"
 
         /**
          * [photos] as a small preview needs them ([CloudLibrary.downloadForPreview]); null when one of
          * them isn't laid out for it, or when their originals are here already.
          */
-        private suspend fun smallPhotos(context: Context, key: String, photos: List<String>): SmallPhotos? {
+        internal suspend fun smallPhotos(context: Context, key: String, photos: List<String>): SmallPhotos? {
             val set = File(cacheDir(context), key)
             if ((File(set, "originals").list { _, n -> !n.endsWith(".part") }?.size ?: 0) >= photos.size) return null
             val names = CloudLibrary.withLibrary(context) { sync ->
@@ -570,7 +600,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return SmallPhotos(all.map { it.first }, all.sumOf { it.second.downloaded }, all.any { it.second.highEfficiency })
         }
 
-        private fun safeName(name: String) = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+        internal fun safeName(name: String) = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
 
         /** A LightCraft library of its own for one set (in the cache), closed after [block]. */
         private fun <T> withSession(context: Context, key: String, block: (MobileSession) -> T): T {
@@ -585,19 +615,19 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
         }
 
-        private fun importOne(session: MobileSession, file: File): Long {
+        internal fun importOne(session: MobileSession, file: File): Long {
             val r = session.import(listOf(file.absolutePath), false, true)
             return r.imported.firstOrNull()?.toLong() ?: error("couldn't read ${file.name.substringAfter('-')}: ${r.failed.firstOrNull() ?: ""}")
         }
 
-        private fun toJpeg(bytes: ByteArray, edge: Int, quality: Int): ByteArray? {
+        internal fun toJpeg(bytes: ByteArray, edge: Int, quality: Int): ByteArray? {
             val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
             val scale = minOf(1.0, edge.toDouble() / maxOf(b.width, b.height))
             val fit = if (scale < 1.0) Bitmap.createScaledBitmap(b, (b.width * scale).toInt().coerceAtLeast(1), (b.height * scale).toInt().coerceAtLeast(1), true) else b
             return ByteArrayOutputStream().also { fit.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
         }
 
-        private fun power(context: Context): BatteryNow = runCatching {
+        internal fun power(context: Context): BatteryNow = runCatching {
             val b = context.getSystemService(BatteryManager::class.java)
             // (a phone that can't tell counts as full enough)
             BatteryNow(b.isCharging, b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: 100)
@@ -709,28 +739,28 @@ internal class Made(val dng: File, val jpeg: File, val note: String?, val memory
         /** The merge kept in the set's cache [dir] has only its DNG left to save. */
         fun pictured(dir: File): Boolean = File(File(dir, "done"), PICTURE).isFile
 
-        /** Which photos and shape it was made from. */
-        private fun of(used: List<String>, shape: String?) = (used + (shape ?: "")).joinToString(",")
+        /** Which photos it was made from, and how. */
+        private fun of(s: MergeSet) = (s.used + (s.shape ?: "") + listOfNotNull(s.deghost.takeIf { it != AutoMerge.LOW }, s.edges?.takeIf { it != MergeSet.CROP }, s.kind.tag.takeIf { s.bracket >= 2 })).joinToString(",")
 
         /** `00-_DSC0690-HDR.dng` (the cache numbers its files) is `_DSC0690-HDR.dng` in the album. */
         internal fun nameOf(dng: String) = dng.replace(Regex("^\\d\\d-"), "")
 
-        fun keep(dir: File, used: List<String>, shape: String?, dng: File, jpeg: ByteArray, note: String?, memory: Long?): Made {
+        fun keep(dir: File, set: MergeSet, dng: File, jpeg: ByteArray, note: String?, memory: Long?): Made {
             val done = File(dir, "done").apply { deleteRecursively(); mkdirs() }
             val to = File(done, nameOf(dng.name))
             if (!dng.renameTo(to)) { dng.copyTo(to, overwrite = true); dng.delete() }
             File(done, to.nameWithoutExtension + ".jpg").writeBytes(jpeg)
             // written last: without it the result isn't whole
-            File(done, "made").writeText(listOf(of(used, shape), to.name, memory?.toString() ?: "", note ?: "").joinToString("\n"))
-            return read(dir, used, shape) ?: error("the merged file couldn't be kept")
+            File(done, "made").writeText(listOf(of(set), to.name, memory?.toString() ?: "", note ?: "").joinToString("\n"))
+            return read(dir, set) ?: error("the merged file couldn't be kept")
         }
 
-        fun read(dir: File, used: List<String>, shape: String?): Made? = runCatching {
+        fun read(dir: File, set: MergeSet): Made? = runCatching {
             val done = File(dir, "done")
             val (from, name, memory, note) = File(done, "made").readText().split("\n", limit = 4)
             val dng = File(done, name)
             val jpeg = File(done, dng.nameWithoutExtension + ".jpg")
-            if (from != of(used, shape) || !dng.isFile || !jpeg.isFile) null else Made(dng, jpeg, note.ifEmpty { null }, memory.toLongOrNull())
+            if (from != of(set) || !dng.isFile || !jpeg.isFile) null else Made(dng, jpeg, note.ifEmpty { null }, memory.toLongOrNull())
         }.getOrNull()
     }
 }

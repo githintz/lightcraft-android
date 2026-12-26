@@ -119,6 +119,8 @@ class LibraryGrid(
     val marks: Map<ULong, TileMarks>,
     /** Of the whole view, whatever the filter. */
     val counts: MarkCounts,
+    /** Merges started by hand that aren't there yet, by the tile they have. */
+    val pending: Map<ULong, ai.storyteller.lightcraft.shutterkeep.StackPending> = emptyMap(),
 ) {
     fun marksOf(p: PhotoInfo): TileMarks = marks[p.id] ?: marksOf(p, emptyList())
 
@@ -170,7 +172,7 @@ object LibraryPlan {
         }
         val trip = view.trip?.let { albums?.trip(it) }
         val sections = if (trip != null) tripSections(trip, items, shown.under, order) else sections(items, order, albums, today)
-        return LibraryGrid(view.key, sections.flatMap { it.photos }, sections, shown.badges, shown.under, marks, MarkCounts(shown.items.size, picks, toEdit, edited, hdr, starred))
+        return LibraryGrid(view.key, sections.flatMap { it.photos }, sections, shown.badges, shown.under, marks, MarkCounts(shown.items.size, picks, toEdit, edited, hdr, starred), shown.pending)
     }
 
     /** A trip's days, each "Day 2 · Fri 25 December" with what its day album says besides the date. */

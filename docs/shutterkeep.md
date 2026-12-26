@@ -16,6 +16,10 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   ("HDR ⧉ 3"), and a raw for the JPEG taken with it ("RAW+JPG"), as in Shutterkeep. Chips under the open
   photo lead to each part. Stars, flags and removing go to both files of a pair. The grid's options have a
   switch, **Stack HDRs and RAW+JPG**, that shows every file by itself.
+- **Merge by hand.** Choose the shots of a bracket or a panorama and tap the button that appears (or More ›
+  Merge photos). You see a preview, leave shots out, and choose how much movement to remove or the panorama's
+  shape and edges. The merge goes on in the background and takes its shots' place in the album; open it to make
+  it again or undo it. Photos already merged by Shutterkeep's own finding are never merged twice.
 - **Search by words.** Type what is in a photo ("sunset over the sea", "snow december 2025", also in other
   languages), or a trip, day, camera or file. **More like this** finds photos that look like one you chose.
   It is off until you turn it on: one download of 305 MB, then the phone looks at each photo's small

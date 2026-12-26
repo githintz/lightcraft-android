@@ -142,7 +142,8 @@ enum class LkIcon(private val path: String) : Glyph {
     Chip("M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"),
     Camera("M6 7h12a2.5 2.5 0 0 1 2.5 2.5v7.5a2.5 2.5 0 0 1 -2.5 2.5h-12a2.5 2.5 0 0 1 -2.5 -2.5v-7.5a2.5 2.5 0 0 1 2.5 -2.5z M9 7l1.3-2.5h3.4L15 7 M8.7 13a3.3 3.3 0 1 0 6.6 0a3.3 3.3 0 1 0 -6.6 0z"),
     More("M11 5.2a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M11 18.8a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"),
-    UpDown("M8 9l4-4 4 4M8 15l4 4 4-4");
+    UpDown("M8 9l4-4 4 4M8 15l4 4 4-4"),
+    Stack("M12 4l8.5 4.2L12 12.4 3.5 8.2z M3.5 12l8.5 4.2 8.5-4.2 M3.5 15.8L12 20l8.5-4.2");
 
     /** Its lines, built once. */
     val vector: ImageVector by lazy { build(null) }

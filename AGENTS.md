@@ -102,6 +102,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `ui/PresetGaps.kt` | after Import Presets: what a preset had that LightCraft can't do, in plain words |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `PhotoStacks.kt` (+ `ui/StackChips.kt`) | merges and RAW+JPG pairs as one tile: made at each refresh from the media list and the merge records, kept in `shutterkeep/stacks.bin`; `arrange` folds a view's list |
+| `HandMerge.kt` (+ `ui/MergeDesk.kt`, `ui/MergePage.kt`) | HDRs and panoramas by hand: which library photos were chosen and what fits them (`choose`, `offer`), what can't be merged (`MergeFit`), previews in a scratch library of the page's own (`Table`), and `start`, `stop`, `retry`, `undo`: shown at once over the library's records (`laidOver`), written behind. The rules are the shared library's `HandMerges`; `MergeWorker` makes the merge, `PhotoStacks.pending` is its tile |
 | `EditedFiles.kt`, `BatchSaveWorker.kt` | which photos have their edit saved as a file (the Edits tab lists the others); saving several photos as files in the background, one after the other |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
 
@@ -221,6 +222,16 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — HDRs and panoramas by hand (Claude, CI dev-81)
+- What and why: asked by the owner, built as in the approved mockup. Photos chosen that belong together get a button over the grid ("Merge 3 shots to an HDR"); More › Merge photos takes any. The page: a preview, which shots, HDR / panorama / HDR panorama, movement removed (and shown), shape, edges,
+  this device or the owner's server. The merge starts without the charger, before automatic ones, and stands in the album while it is made; on the merged photo "Make it again" and "Undo merge".
+- To know when changing code: a merge by hand is an answered set in the library's records, claimed by this device (`onPhone`), so Shutterkeep, other devices and the server leave it alone. Its tile goes once LightCraft has the merged photo in its own list, not when the DNG is saved. A kept result
+  (`Made`) belongs to the set *and* its choices. `MergeWorker` asks `HandMerge.stopped` before each long step; the engine's own work can't be cut short. `MergeWorker.write` works on `MergeBook.working`, so it never writes over another device's finished merge (it could, after a failed try).
+- Files: `shutterkeep/HandMerge.kt`, `ui/MergeDesk.kt`, `ui/MergePage.kt` (new), `shutterkeep/MergeWorker.kt`, `PhotoStacks.kt`, `CloudLibrary.kt`, `ui/AppViewModel.kt`, `LibraryHome.kt`, `LibraryLook.kt`, `LibraryPlan.kt`, `FoundPlan.kt`, `LightcraftRoot.kt`, `PhotosTab.kt`, `SelectBar.kt`, `StackChips.kt`,
+  `lightcraft-cloud/` (sync), `docs/shutterkeep.md`. Tests: `HandMergeTest` (4), `MergeByHandTest` (emulator), both new, +3 in `PhotoStacksTest`.
+- Tests run / results: all unit tests pass. Under Robolectric (not committed): `MergeByHandTest` with the real engine on a made-up library (a bracket with a shot left out, preview, merge, made again, undone, stopped), and every page drawn at 360, 780 x 360, 800 and 1120 dp and looked at.
+- Not yet checked (needs phone): real brackets chosen by hand, a real panorama, the page on mobile data, a tablet. The owner's server takes these merges only with its next version.
+
 ### 2026-12-26 — A job that makes the files for searching by words (Claude, no build)
 - What and why: LightCraft downloads three files (305 MB) to find photos by words. The owner agreed that a GitHub job makes them from the original model and publishes them as the release `search-model-1`. Originals, tools and results are pinned by version and checksum; a release that exists is never touched.
 - Files: `.github/workflows/search-model.yml`, `.github/scripts/search-model.py` (both new).

@@ -397,11 +397,26 @@ object CloudLibrary {
         if (merges != null) makeAsking(merges, photoOf)
         filed.value = EditedFiles.of(media.items, photoOf::get)
         val now = PhotoStacks.of(media.items.filter(CloudPlanner::shows), merges ?: MergeState.EMPTY, photoOf::get)
-            .let { if (merges == null) PhotoStacks(it.pairs, before.merges) else it }
+            .let { if (merges == null) it.with(before.merges, before.pending, before.gone) else HandMerge.laidOver(it, merges, sync, photoOf::get) }
         if (now == before && stacks.value != null) return
         stacks.value = now
         runCatching { PhotoStacks.write(stacksFile(context), now) }.onFailure { Log.w(TAG, "keeping the stacks", it) }
     }
+
+    /** The merges as [change] leaves them, shown and kept at once (one started, stopped or undone here). */
+    internal fun restack(context: Context, change: (PhotoStacks) -> PhotoStacks) {
+        val before = stacks.value ?: PhotoStacks.read(stacksFile(context)) ?: PhotoStacks.NONE
+        val now = change(before)
+        if (now == before) return
+        stacks.value = now
+        runCatching { PhotoStacks.write(stacksFile(context), now) }.onFailure { Log.w(TAG, "keeping the stacks", it) }
+    }
+
+    /** Which photo of LightCraft each library entry is. */
+    internal fun photosByEntry(context: Context): (String) -> Long? = records(context).all().let { all -> { entry -> all[entry]?.takeIf { !it.removed }?.photo } }
+
+    /** [block] with the library as the phone knows it: nothing is read anew first, and nothing may be changed. */
+    internal suspend fun <T> reading(context: Context, block: suspend (DriveSync) -> T): T = block(library(context.applicationContext, fresh = false))
 
     /** The library entry of the other file of [entry]'s RAW+JPG pair ([photoOf]: every entry's photo). */
     private fun partners(context: Context, photoOf: Map<String, Long>): (String) -> String? {
@@ -457,6 +472,7 @@ object CloudLibrary {
         albumsFile(context).delete()
         stacksFile(context).delete()
         albums.value = null
+        HandMerge.forget()
         stacks.value = null
         asking.value = emptyMap()
         filed.value = null
