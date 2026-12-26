@@ -146,9 +146,12 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
             try {
                 val r = session.import(listOf(original.absolutePath), false, true)
                 val id = r.imported.firstOrNull() ?: error("couldn't read it: ${r.failed.firstOrNull() ?: ""}")
+                removedPixels(session, entry, settings)
                 session.applyEdit(id, PhotoEdit(settings, 0u, PhotoFlag.UNFLAGGED, null), "Edit")
                 // an edit made on the photo's preview has its white balance on the preview's scale
                 session.cloudOriginalArrived(id)
+                // (and objects removed on it get the original's detail)
+                session.removalRefine(id)
                 val out = session.export(id, """{"format":"jpeg","quality":$QUALITY}""")
                 return File(dir(app), "${System.nanoTime()}.jpg").apply { writeBytes(out.bytes) } to variant
             } finally {
@@ -157,6 +160,19 @@ class ClientEditsWorker(context: Context, params: WorkerParameters) : CoroutineW
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    /** The pixels of objects [settings] removed from library photo [entry], for [session]: from this device's LightCraft, else the library. */
+    private suspend fun removedPixels(session: MobileSession, entry: String, settings: String) {
+        val to = session.removalsDir()?.let(::File) ?: return
+        val fields = EditFields(develop = settings, rating = 0, flag = "none", label = null, edited = true)
+        for (name in KeptPixels.needed(fields)) {
+            val here = File(KeptPixels.folder(app), "$name.lcpatch")
+            if (here.isFile) here.copyTo(File(to.apply { mkdirs() }, here.name), overwrite = true)
+        }
+        val all = CloudLibrary.withLibrary(app) { sync -> KeptPixels.fetch(sync, entry, fields, to) }
+        // sent without them the object would be back
+        if (!all) throw CloudException.Transient("what was removed can't be read just now")
     }
 
     /** Put [files] into the library and note them, with what is in [made], in this device's records. */

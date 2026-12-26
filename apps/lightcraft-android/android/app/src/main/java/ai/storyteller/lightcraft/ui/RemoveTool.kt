@@ -9,10 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -122,7 +119,8 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                 val slop = viewConfiguration.touchSlop / z
                 fun near(s: SpotInfo, at: Offset, by: List<Double> = listOf(0.0, 0.0)) =
                     spotPoints(s).any { (x, y) -> (map.screen(x + by[0], y + by[1]) - at).getDistance() <= max(map.radius(s.size), 24f / z) }
-                val hit = spots.indexOfFirst { near(it, down.position) }
+                // (removed objects have rings of their own, under Objects)
+                val hit = spots.indexOfFirst { it.patch == null && near(it, down.position) }
                 val sel = picked?.let { i -> spots.getOrNull(i)?.let { i to it } }
                 // the finger on the picked spot's source, or on the picked spot itself
                 val grab = when {
@@ -214,6 +212,7 @@ fun RemoveOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
         val map = ViewMap(geometry, fittedRect(IntSize(size.width.toInt(), size.height.toInt()), imageSize))
         drawOnZoomed(zoom()) {
         spots.forEachIndexed { i, s ->
+            if (s.patch != null) return@forEachIndexed
             val selected = i == ed.selectedSpot
             val color = if (selected) Color.White else Color.White.copy(alpha = 0.55f)
             // the picked spot drawn where the finger has it (its source moves along)
@@ -263,7 +262,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSpot(pts: List<
 }
 
 /** A synthetic slider of the brush (and the picked spot). */
-private fun brushControl(id: String, label: String, min: Double, max: Double, default: Double, value: Double) =
+internal fun brushControl(id: String, label: String, min: Double, max: Double, default: Double, value: Double) =
     DevelopControl(id, label, "", "", min, max, default, 1.0, 0u, value, SliderTrack.Plain)
 
 /** The spot menu's sheet colour (the reference's). */
@@ -313,81 +312,62 @@ private val spotMenuText = Color(0xFFEBEBEB)
 private val removeModes = listOf<Triple<String, String, Glyph>>(Triple("remove", "Remove", LcIcon.Heal), Triple("heal", "Heal", MdIcon.Healing), Triple("clone", "Clone", LcIcon.Clone))
 
 /**
- * Remove's panel, as the reference's: the way it takes things away (a 40 dp blue button, its name
- * under it; tap it for the others) beside the brush's size; under them, at the right, Refine, which opens the picked spot's (or the brush's) feather and opacity and its
- * delete in the panel's place. Each spot is a step of its own (no cancel).
+ * Remove › Spots, for dust and specks: the way it takes them away (a 40 dp blue button, its name
+ * under it; tap it for the others) beside the brush's size; under them Refine, which opens the picked
+ * spot's (or the brush's) feather and opacity and its delete in their place. Each spot is a step of
+ * its own (no cancel).
  */
 @Composable
-fun RemoveSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
+internal fun SpotsPanel(vm: AppViewModel, ed: EditorState) {
     val selected = ed.selectedSpot?.let { ed.spots.getOrNull(it) }
     // the brush's settings: a picked spot's while one is picked (changing them changes it)
     val size = ed.brushSize.toDouble() * 1000
-    val feather = ed.brushFeather.toDouble()
-    val opacity = ed.brushOpacity.toDouble()
     val mode = selected?.mode ?: ed.removeMode
     var refine by remember { mutableStateOf(false) }
-    Column(modifier) {
-        if (refine) {
-            LazyColumn(Modifier.sheetList(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                item(key = "head") {
-                    Row(Modifier.fillMaxWidth().height(48.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(48.dp).clickable(role = Role.Button) { refine = false }.semantics { contentDescription = "Back" }, contentAlignment = Alignment.Center) {
-                            LcIcon(LcIcon.Back, null, tint = Lc.panelText, size = 22.dp, weight = 1.2f)
-                        }
-                        Text("Refine", color = Lc.panelText, fontFamily = Inter, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        if (selected != null) PanelButton("Delete", LcIcon.Trash) { vm.deleteSpot() }
-                    }
+    val sizeSlider = @Composable { m: Modifier ->
+        DevelopSlider(
+            brushControl("brush.size", "Size", 2.0, 100.0, 25.0, size),
+            onChange = { vm.setBrush(size = (it / 1000).toFloat()) },
+            onFinished = { vm.brushDone() },
+            onReset = { vm.setBrush(size = 0.025f); vm.brushDone() },
+            modifier = m,
+        )
+    }
+    if (refine) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clickable(role = Role.Button) { refine = false }.semantics { contentDescription = "Back" }, contentAlignment = Alignment.Center) {
+                    LcIcon(LcIcon.Back, null, tint = Lc.panelText, size = 22.dp, weight = 1.2f)
                 }
-                item(key = "size") {
-                    val c = brushControl("brush.size", "Size", 2.0, 100.0, 25.0, size)
-                    DevelopSlider(c, onChange = { vm.setBrush(size = (it / 1000).toFloat()) }, onFinished = { vm.brushDone() }, onReset = { vm.setBrush(size = 0.025f); vm.brushDone() })
-                }
-                item(key = "feather") {
-                    val c = brushControl("brush.feather", "Feather", 0.0, 100.0, 50.0, feather)
-                    DevelopSlider(c, onChange = { vm.setBrush(feather = it.toFloat()) }, onFinished = { vm.brushDone() }, onReset = { vm.setBrush(feather = 50f); vm.brushDone() })
-                }
-                item(key = "opacity") {
-                    val c = brushControl("brush.opacity", "Opacity", 1.0, 100.0, 100.0, opacity)
-                    DevelopSlider(c, onChange = { vm.setBrush(opacity = it.toFloat()) }, onFinished = { vm.brushDone() }, onReset = { vm.setBrush(opacity = 100f); vm.brushDone() })
-                }
+                Text("Refine", color = Lc.panelText, fontFamily = Inter, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                if (selected != null) PanelButton("Delete", LcIcon.Trash) { vm.deleteSpot() }
             }
-            return@Column
+            sizeSlider(Modifier)
+            DevelopSlider(
+                brushControl("brush.feather", "Feather", 0.0, 100.0, 50.0, ed.brushFeather.toDouble()),
+                onChange = { vm.setBrush(feather = it.toFloat()) }, onFinished = { vm.brushDone() }, onReset = { vm.setBrush(feather = 50f); vm.brushDone() },
+            )
+            DevelopSlider(
+                brushControl("brush.opacity", "Opacity", 1.0, 100.0, 100.0, ed.brushOpacity.toDouble()),
+                onChange = { vm.setBrush(opacity = it.toFloat()) }, onFinished = { vm.brushDone() }, onReset = { vm.setBrush(opacity = 100f); vm.brushDone() },
+            )
         }
-        // sideways, as the reference's: the way a pill with its name in it, the size under it
-        val sideways = LocalSheetLimit.current == null
-        LazyColumn(Modifier.sheetList(), contentPadding = PaddingValues(top = 20.dp, bottom = 8.dp)) {
-            item(key = "mode-size") {
-                val c = brushControl("brush.size", "Size", 2.0, 100.0, 25.0, size)
-                val slider = @Composable { m: Modifier ->
-                    DevelopSlider(
-                        c,
-                        onChange = { vm.setBrush(size = (it / 1000).toFloat()) },
-                        onFinished = { vm.brushDone() },
-                        onReset = { vm.setBrush(size = 0.025f); vm.brushDone() },
-                        modifier = m,
-                    )
-                }
-                if (sideways) {
-                    Column(Modifier.fillMaxWidth()) {
-                        RemoveModeButton(mode, pill = true, modifier = Modifier.padding(start = 20.dp)) { vm.setRemoveMode(it) }
-                        slider(Modifier.padding(top = 12.dp))
-                    }
-                } else {
-                    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp)) {
-                        RemoveModeButton(mode) { vm.setRemoveMode(it) }
-                        slider(Modifier.weight(1f).padding(start = 4.dp))
-                    }
-                }
-            }
-            item(key = "buttons") {
-                // the reference puts Refine on its sheet's last row, 140 dp down (its 184 dp sheet)
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 68.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f))
-                    // as the reference's: faint until there is a spot to refine
-                    PanelButton("Refine", LcIcon.Pencil, enabled = ed.spots.isNotEmpty()) { refine = true }
-                }
-            }
+        return
+    }
+    // sideways, as the reference's: the way a pill with its name in it, the size under it
+    if (LocalSheetLimit.current == null) {
+        RemoveModeButton(mode, pill = true) { vm.setRemoveMode(it) }
+        sizeSlider(Modifier)
+    } else {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            RemoveModeButton(mode) { vm.setRemoveMode(it) }
+            sizeSlider(Modifier.weight(1f).padding(start = 4.dp))
         }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Dust, wires and small specks", color = Lc.panelTextSoft, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        // as the reference's: faint until there is a spot to refine
+        PanelButton("Refine", LcIcon.Pencil, enabled = ed.spots.any { it.patch == null }) { refine = true }
     }
 }
 

@@ -326,7 +326,11 @@ class Fleet(
         val existing = manifest.get(entry.id)
         val replacing = existing != null && existing.content != content
         when {
-            existing == null -> record(OpKind.Create(entry.copy(content = content, size = data.size, replicas = emptyMap(), trashed = false)))
+            existing == null -> {
+                record(OpKind.Create(entry.copy(content = content, size = data.size, replicas = emptyMap(), trashed = false)))
+                // an entry of this name deleted before comes back with the copies it had then: those files are gone
+                for (a in manifest.get(entry.id)!!.replicas.keys) record(OpKind.RemoveReplica(entry.id, a))
+            }
             !replacing && existing.trashed -> record(OpKind.SetTrashed(entry.id, false))
         }
         // new content for an entry is recorded once a copy of it is stored: until then the entry keeps the old one

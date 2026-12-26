@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -13,6 +14,32 @@ import kotlin.coroutines.coroutineContext
 
 /** One model file: where it comes from, its exact size and SHA-256 (a file that differs is thrown away). */
 data class AiModelFile(val name: String, val url: String, val bytes: Long, val sha256: String)
+
+/** What finds the thing that is tapped (MobileSAM), for Select Object and for Remove. */
+private val objectFiles = listOf(
+    AiModelFile(
+        "mobile_sam_image_encoder.onnx",
+        "https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx",
+        28_157_093L,
+        "580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749",
+    ),
+    AiModelFile(
+        "sam_mask_decoder_single.onnx",
+        "https://huggingface.co/Acly/MobileSAM/resolve/main/sam_mask_decoder_single.onnx",
+        16_501_323L,
+        "93915fc7c993ab9d59ab8c9ccd3bce37f7509c81ab4150a74abd4d2abbd8570d",
+    ),
+)
+
+/**
+ * What draws the place behind a removed object: LaMa (Apache-2.0; Carve's ONNX export of its authors' `big-lama`).
+ */
+private val removeFile = AiModelFile(
+    "lama_fp32.onnx",
+    "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+    208_044_816L,
+    "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+)
 
 /**
  * The phone's AI selections and the small models each needs, downloaded the first time it is used
@@ -47,28 +74,18 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
     OBJECT(
         "Select Object",
         "object",
-        listOf(
-            AiModelFile(
-                "mobile_sam_image_encoder.onnx",
-                "https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx",
-                28_157_093L,
-                "580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749",
-            ),
-            AiModelFile(
-                "sam_mask_decoder_single.onnx",
-                "https://huggingface.co/Acly/MobileSAM/resolve/main/sam_mask_decoder_single.onnx",
-                16_501_323L,
-                "93915fc7c993ab9d59ab8c9ccd3bce37f7509c81ab4150a74abd4d2abbd8570d",
-            ),
-        ),
+        objectFiles,
     ),
+
+    /** Remove › Objects: finding what is tapped, and drawing what was behind it. */
+    REMOVE("Remove whole objects", "remove", objectFiles + removeFile),
     ;
 
     val bytes: Long get() = files.sumOf { it.bytes }
 
     companion object {
         /** What finds a preset's selection [kind] (`PresetInfo.selects`). */
-        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && it != OBJECT }
+        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && it != OBJECT && it != REMOVE }
     }
 }
 
@@ -79,6 +96,17 @@ object AiModels {
 
     /** Every file of [feature] is on the phone (checked when it was downloaded). */
     fun ready(context: Context, feature: AiFeature): Boolean = feature.files.all { file(context, it).length() == it.bytes }
+
+    /** How much of [feature] still has to be downloaded. */
+    fun missing(context: Context, feature: AiFeature): Long = feature.files.filter { file(context, it).length() != it.bytes }.sumOf { it.bytes }
+
+    /** The file that draws what was behind a removed object. */
+    internal val drawing: AiModelFile get() = removeFile
+
+    /** Throw away the begun downloads of [feature] (cancelled for good). */
+    fun forgetBegun(context: Context, feature: AiFeature) = feature.files.forEach { part(context, it).delete() }
+
+    private fun part(context: Context, f: AiModelFile) = File(dir(context), f.name + ".part")
 
     /** Downloads what [feature] still needs, telling [progress] bytes done of all; checks each file. */
     suspend fun download(context: Context, feature: AiFeature, progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
@@ -92,9 +120,18 @@ object AiModels {
                 progress(before, total)
                 continue
             }
-            val part = File(dir, f.name + ".part")
-            part.delete()
+            val part = part(context, f)
             val digest = MessageDigest.getInstance("SHA-256")
+            // a download cut off is carried on: a large one would never get through a bad connection
+            var done = part.length().takeIf { it in 1 until f.bytes } ?: 0L
+            if (done == 0L) {
+                part.delete()
+            } else {
+                part.inputStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) digest.update(buf, 0, input.read(buf).takeIf { it > 0 } ?: break)
+                }
+            }
             var url = URL(f.url)
             var conn: HttpURLConnection
             var hops = 0
@@ -104,6 +141,7 @@ object AiModels {
                     connectTimeout = 20_000
                     readTimeout = 30_000
                     instanceFollowRedirects = false
+                    if (done > 0) setRequestProperty("Range", "bytes=$done-")
                 }
                 val code = conn.responseCode
                 if (code in 300..399 && hops < 6) {
@@ -113,13 +151,19 @@ object AiModels {
                     hops++
                     continue
                 }
-                if (code != 200) throw IOException("The download answered $code")
+                if (code == 200 && done > 0) {
+                    // the whole file again
+                    done = 0
+                    digest.reset()
+                } else if (code != 200 && code != 206) {
+                    if (code == 416) part.delete()
+                    throw IOException("The download answered $code")
+                }
                 break
             }
             try {
-                var done = 0L
                 conn.inputStream.use { input ->
-                    part.outputStream().use { out ->
+                    FileOutputStream(part, done > 0).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             coroutineContext.ensureActive()
@@ -128,18 +172,22 @@ object AiModels {
                             out.write(buf, 0, n)
                             digest.update(buf, 0, n)
                             done += n
+                            if (done > f.bytes) part.delete()
                             if (done > f.bytes) throw IOException("The download was bigger than it should be")
                             progress(before + done, total)
                         }
                     }
                 }
                 val hex = digest.digest().joinToString("") { "%02x".format(it) }
-                if (done != f.bytes || hex != f.sha256) throw IOException("The download didn't check out; try again")
+                if (done < f.bytes) throw IOException("The download was cut off")
+                if (hex != f.sha256) {
+                    part.delete()
+                    throw IOException("The download didn't check out; try again")
+                }
                 if (!part.renameTo(target)) throw IOException("Couldn't keep the download")
                 before += f.bytes
             } finally {
                 conn.disconnect()
-                part.delete()
             }
         }
     }

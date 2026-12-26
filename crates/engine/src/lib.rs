@@ -88,6 +88,7 @@ pub mod profile_refs;
 pub mod proof;
 pub(crate) mod read_file;
 pub mod relocate;
+pub mod removal;
 pub mod rename;
 pub mod scope;
 pub mod segment;

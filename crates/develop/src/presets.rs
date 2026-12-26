@@ -182,7 +182,7 @@ pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
             if *k != "negative"
                 && let Some(v) = full.get(*k)
             {
-                out.insert((*k).to_string(), v.clone());
+                out.insert((*k).to_string(), if *k == "spots" { without_removed(v) } else { v.clone() });
             }
             // (default HDR is left out of the JSON: stated here, so a copy from a photo without HDR switches it off)
             if *k == "hdr"
@@ -205,6 +205,21 @@ pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// Spots (as JSON) without the objects removed with kept pixels: those are of their own photo, and stay with it.
+fn without_removed(spots: &Value) -> Value {
+    let list = spots.as_array().map(|a| a.iter().filter(|s| s.get("patch").is_none_or(Value::is_null)).cloned().collect());
+    list.map_or_else(|| spots.clone(), Value::Array)
+}
+
+/// The objects removed from `photo` kept in `out`, where `settings` (another photo's, or a preset's) replaced its spots.
+fn keep_removed(mut out: DevelopSettings, photo: &DevelopSettings, settings: &Value) -> DevelopSettings {
+    if settings.get("spots").is_some() && out.spots != photo.spots {
+        out.spots.retain(|s| s.patch.is_none());
+        out.spots.splice(0..0, photo.spots.iter().filter(|s| s.patch.is_some()).cloned());
+    }
+    out
 }
 
 /// Take from `settings` (the settings of a photo `s` as JSON, or a part of them) what a preset made from `s` can't
@@ -268,7 +283,7 @@ pub fn apply_partial(s: &DevelopSettings, partial: &Value, amount: f64) -> Devel
         Cow::Owned(Value::Object(partial.as_object().map(|p| interpolate_object(base.as_object(), p, amount, "")).unwrap_or_default()))
     };
     // (a white balance without a scale keeps its old meaning: `DevelopSettings::merged`)
-    s.merged(&patch).unwrap_or_else(|_| s.clone())
+    s.merged(&patch).map_or_else(|_| s.clone(), |out| keep_removed(out, s, partial))
 }
 
 /// What applying a preset left out, for the caller that reports it once: applying itself stays
@@ -309,7 +324,8 @@ fn compose_named(current: &DevelopSettings, original: &DevelopSettings, settings
     // panel calls this for every visible row on every frame, so the scaling base is built below only
     // and nothing here logs.
     if (amount - 1.0).abs() < 1e-9 {
-        return merged_or_keep(current, &with_measurement_border(settings));
+        let (out, failed) = merged_or_keep(current, &with_measurement_border(settings));
+        return (keep_removed(out, current, settings), failed);
     }
     let cur = current.to_json();
     let mut base = blend_base(original);
@@ -325,7 +341,8 @@ fn compose_named(current: &DevelopSettings, original: &DevelopSettings, settings
         None => Value::Object(Map::new()),
     };
     // `merged` deep-merges: the named settings replace, everything else stays as `current` has it
-    merged_or_keep(current, &composed)
+    let (out, failed) = merged_or_keep(current, &composed);
+    (keep_removed(out, current, settings), failed)
 }
 
 /// `current` merged with `patch`, or `current` kept as it is (and `true`) when the patch does not
@@ -714,6 +731,32 @@ mod tests {
         for p in [Process::V1.version(), Process::V6.version(), ProcessVersion(ProcessVersion::LATEST.0 + 1)] {
             assert_eq!(light.apply(&on(p), 1.0).process, p);
         }
+    }
+
+    /// The kept pixels of a removed object are of one photo: no copy or preset takes them to another, and pasted or
+    /// preset spots don't bring the photo's own removed objects back.
+    #[test]
+    fn removed_objects_stay_with_their_photo() {
+        let spot = |patch: Option<&str>, x: f64| crate::Spot {
+            mode: crate::SpotMode::Fill,
+            points: vec![lightcraft_geom::Point::new(x, 0.5)],
+            size: 0.05,
+            feather: 20.0,
+            opacity: 100.0,
+            source_offset: None,
+            patch: patch.map(str::to_string),
+        };
+        let a = DevelopSettings { spots: vec![spot(Some("a"), 0.1), spot(None, 0.2)], ..Default::default() };
+        let b = DevelopSettings { spots: vec![spot(None, 0.3), spot(Some("b"), 0.4)], ..Default::default() };
+        let want = vec![spot(Some("b"), 0.4), spot(None, 0.2)];
+        let copied = extract_groups(&a, &[SettingsGroup::Spots]);
+        assert_eq!(copied["spots"].as_array().map(Vec::len), Some(1));
+        assert_eq!(apply_partial(&b, &copied, 1.0).spots, want);
+        let preset = Preset::from_settings("p", "P", "User", &a, &[SettingsGroup::Spots]);
+        assert_eq!(preset.apply(&b, 1.0).spots, want);
+        assert_eq!(preset.apply(&b, 0.5).spots, want);
+        // settings without spots change none
+        assert_eq!(apply_partial(&b, &extract_groups(&a, &[SettingsGroup::Light]), 1.0).spots, b.spots);
     }
 
     #[test]

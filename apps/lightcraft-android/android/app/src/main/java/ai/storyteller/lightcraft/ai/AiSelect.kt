@@ -145,7 +145,29 @@ class AiSelect(private val context: Context) {
      * Select Object: MobileSAM's object at [include] points (photo 0–1), leaving out [exclude].
      * The photo is read once per [key] (about half a second), each tap after that is quick.
      */
-    fun objectAt(key: Any, img: SegInput, include: List<Pair<Double, Double>>, exclude: List<Pair<Double, Double>>): String {
+    fun objectAt(key: Any, img: SegInput, include: List<Pair<Double, Double>>, exclude: List<Pair<Double, Double>>): String =
+        found(key, img, include, exclude, null) { a, w, h ->
+            val side = min(OBJECT_SIDE, max(w, h))
+            SegMaskCodec.encode(side, SegMaskCodec.toSquare(a, w, h, side))
+        }
+
+    /**
+     * What [objectAt] finds as 0 or 255 for each of [img]'s pixels; [box]: a box around the thing
+     * (left, top, right, bottom, 0–1), surer than a tap.
+     */
+    fun objectPixels(key: Any, img: SegInput, include: List<Pair<Double, Double>>, box: DoubleArray? = null): ByteArray =
+        found(key, img, include, emptyList(), box) { a, w, h ->
+            ByteArray(img.width * img.height) { i ->
+                val x = min(w - 1, (i % img.width) * w / img.width)
+                val y = min(h - 1, (i / img.width) * h / img.height)
+                if (a[y * w + x] > 0f) -1 else 0
+            }
+        }
+
+    private fun <T> found(
+        key: Any, img: SegInput, include: List<Pair<Double, Double>>, exclude: List<Pair<Double, Double>>, box: DoubleArray?,
+        take: (FloatArray, Int, Int) -> T,
+    ): T {
         val (w, h) = img.width to img.height
         val scale = 1024f / max(w, h)
         val emb = embedding.takeIf { embedFor == key } ?: run {
@@ -173,8 +195,10 @@ class AiSelect(private val context: Context) {
                 embedding = it
             }
         }
-        val pts = include.map { it to 1f } + exclude.map { it to 0f }
-        val k = pts.size + 1
+        // a box is its two corners, labelled 2 and 3; points alone end with SAM's padding point
+        val corners = box?.let { listOf((it[0] to it[1]) to 2f, (it[2] to it[3]) to 3f) }.orEmpty()
+        val pts = corners + include.map { it to 1f } + exclude.map { it to 0f }
+        val k = pts.size + (if (box == null) 1 else 0)
         val coords = FloatArray(k * 2)
         val labels = FloatArray(k)
         pts.forEachIndexed { i, (p, l) ->
@@ -182,8 +206,7 @@ class AiSelect(private val context: Context) {
             coords[i * 2 + 1] = (p.second * h).toFloat() * scale
             labels[i] = l
         }
-        // SAM's padding point
-        labels[k - 1] = -1f
+        if (box == null) labels[k - 1] = -1f
         session(AiFeature.OBJECT.files[1]).use { s ->
             val inputs = mapOf(
                 "image_embeddings" to OnnxTensor.createTensor(env, FloatBuffer.wrap(emb), longArrayOf(1, 256, 64, 64)),
@@ -201,8 +224,7 @@ class AiSelect(private val context: Context) {
                     val mw = shape[shape.size - 1].toInt()
                     val b = m.floatBuffer
                     val a = FloatArray(mw * mh).also { b.get(it) }
-                    val side = min(OBJECT_SIDE, max(mw, mh))
-                    return SegMaskCodec.encode(side, SegMaskCodec.toSquare(a, mw, mh, side))
+                    return take(a, mw, mh)
                 }
             } finally {
                 inputs.values.forEach { it.close() }

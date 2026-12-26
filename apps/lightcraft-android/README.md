@@ -150,6 +150,10 @@ rebuilds only what changed. Gradle finds `cargo` in `~/.cargo/bin` (or `$CARGO`)
 - [JNA](https://github.com/java-native-access/jna) (Apache-2.0, dual-licensed with LGPL-2.1): how the
   Kotlin bindings call the library. The app uses it under Apache-2.0.
 - AndroidX, Jetpack Compose and kotlinx.coroutines (Apache-2.0).
+- Models, not in the app but downloaded when first used, with fixed checksums (`ai/AiModels.kt`):
+  [LaMa](https://github.com/advimman/lama) (Apache-2.0, Carve's ONNX file) for removing objects,
+  [MobileSAM](https://github.com/ChaoningZhang/MobileSAM), U²-Netp and PP-MobileSeg (Apache-2.0) for
+  selections. They run with [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
 - [Material Icons](https://github.com/google/material-design-icons) by Google (Apache-2.0): the
   ones the reference app shows on its library screens, as path data in `ui/MaterialIcons.kt`
   (listed in `assets/ATTRIBUTION.md`). The other icons are LightCraft's own, drawn in code

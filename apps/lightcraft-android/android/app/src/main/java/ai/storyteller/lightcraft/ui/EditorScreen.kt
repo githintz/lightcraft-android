@@ -1797,7 +1797,9 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         }
         if (ed.tool == MainTool.MASKING && geometry != null && image != null && !ed.showingCropView) BrushRing(ed, geometry, IntSize(image.width, image.height), Modifier.fillMaxSize())
         if (ed.tool == MainTool.REMOVE && !ed.showingCropView && geometry != null && image != null) {
-            RemoveOverlay(vm, ed, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
+            val over = Modifier.fillMaxSize().then(onPhoto)
+            if (vm.remover.objects) ObjectOverlay(vm, ed, geometry, IntSize(image.width, image.height), overlayZoom, overlayVisible, over)
+            else RemoveOverlay(vm, ed, geometry, IntSize(image.width, image.height), overlayZoom, over)
         }
         // Guided Upright: its guides on the photo without its crop, and a finger to draw more
         if (ed.tool == MainTool.CROP && ed.cropTab == "geometry" && ed.state?.upright == "guided" && ed.showingCropView && image != null) {

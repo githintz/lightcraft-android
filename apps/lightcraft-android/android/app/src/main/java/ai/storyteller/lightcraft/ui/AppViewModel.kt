@@ -206,6 +206,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     /** The picked spot's menu (a long press on a spot, or a tap on the picked one). */
     var spotMenu by mutableStateOf(false)
     var geometry by mutableStateOf<ViewGeometry?>(null)
+
+    /** Remove › Objects: what is chosen, and the results. */
+    val objects = ObjectState()
     var removeMode by mutableStateOf("remove")
     var brushSize by mutableFloatStateOf(0.025f)
     var brushFeather by mutableFloatStateOf(50f)
@@ -1017,6 +1020,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         profiles = pf
                     }
                     launch { renderDetails(e) }
+                    launch(Dispatchers.IO) {
+                        // the pixels of removed objects no edit has needed for a month
+                        delay(CLEAN_AFTER_MS)
+                        runCatching { e.command { removalClean(30u) } }
+                    }
                     renderViews(e)
                 }
                 .onFailure { loadError = it.message ?: it.toString() }
@@ -1026,7 +1034,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** HDRs and panoramas merged from photos chosen here. */
     val merges by lazy { MergeDesk(this, viewModelScope, ::say, MergeSource.Library(getApplication())) }
 
-    private fun say(text: String?, actionLabel: String? = null, action: (() -> Unit)? = null) {
+    internal fun say(text: String?, actionLabel: String? = null, action: (() -> Unit)? = null) {
         messages.trySend(UiMessage(text ?: "Something went wrong", actionLabel, action))
     }
 
@@ -1403,6 +1411,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 requestView()
                 requestDetail()
             }
+            // what was removed on the preview, before anyone exports it
+            remover.sharpen(e, ed)
             refreshPhotos()
         }
     }
@@ -1425,6 +1435,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * background); one still downloading is let go, to start again when the photo is opened again.
      */
     private fun leaveCloud(e: Engine, ed: EditorState) {
+        if (ed.objects.job?.isActive == true) ed.objects.job?.cancel()
         val c = ed.cloud ?: return
         if (c.ready) {
             viewModelScope.launch {
@@ -2996,7 +3007,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("${whole.size} photos in the library")
             e.problem?.let { appendLine("Library problem: $it") }
             appendLine()
-            append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0.")
+            append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0. ")
+            append("Downloaded when first used: LaMa (removing objects), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
         }.trim()
     }
 
@@ -3071,7 +3083,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (prepare == null) ed.ready = true
         viewModelScope.launch {
             when (prepare?.invoke() ?: Opening.LOCAL) {
-                Opening.LOCAL -> Unit
+                // (removed on another device's preview, or while this one had only that)
+                Opening.LOCAL -> viewModelScope.launch {
+                    delay(1_500)
+                    if (editor === ed) remover.sharpen(e, ed)
+                }
                 Opening.CLOUD -> if (editor === ed) startCloud(e, ed)
                 Opening.DOWNLOAD -> {
                     if (editor === ed) editor = null
@@ -3414,6 +3430,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (tool == MainTool.REMOVE) {
             ed.tool = if (ed.tool == tool) null else tool
             ed.selectedSpot = null
+            if (ed.objects.working == null) remover.clear()
             if (ed.tool == tool) {
                 // (the photo stays as far in as it was, and sharp)
                 refreshSpots()
@@ -3494,7 +3511,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { e.command { Triple(spots(ed.photoId), selectedSpot(), viewGeometry(ed.photoId)) } }.onSuccess { (sp, sel, g) ->
                 ed.spots = sp
-                ed.selectedSpot = sel?.toInt()?.takeIf { it < sp.size }
+                ed.selectedSpot = sel?.toInt()?.takeIf { it < sp.size && sp[it].patch == null }
+                if (ed.objects.ring?.let { sp.getOrNull(it)?.patch } == null) ed.objects.ring = null
                 ed.geometry = g
             }
         }
@@ -4432,6 +4450,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setConstrainCrop(on: Boolean) =
         cropCommand("develop.merge", JSONObject().put("settings", JSONObject().put("geometry", JSONObject().put("constrain_crop", on))).put("label", "Constrain Crop"))
 
+    /** Remove's Objects. */
+    val remover by lazy { ObjectRemover(this) }
+
+    /** Run the model that finds a tapped thing (one selection at a time). */
+    internal suspend fun <T> finding(block: (AiSelect) -> T): T = withContext(aiRuns) { block(aiSelect) }
+
+    /** [ed]'s spots changed ([ObjectRemover]): its panels and its picture follow. */
+    internal suspend fun spotsChanged(ed: EditorState) {
+        val e = engine ?: return
+        val (snap, sp) = e.command { snapshot(ed.photoId) to spots(ed.photoId) }
+        if (editor !== ed) return
+        ed.update(snap)
+        ed.spots = sp
+        ed.detail = null
+        requestView()
+        requestDetail()
+    }
+
     /** A spot over [points] (the photo's 0–1): one point a round spot, more a brushed path. */
     fun addSpot(points: List<Pair<Double, Double>>) {
         val ed = editor ?: return
@@ -5253,6 +5289,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val PICTURES_GAP_MS = 400L
         /** The Shutterkeep refresh when LightCraft starts waits this long after the grid shows (ms). */
         const val START_REFRESH_AFTER_MS = 4_000L
+        private const val CLEAN_AFTER_MS = 60_000L
         /** The grid's list is kept for the next start this long after its last change (ms). */
         const val QUICK_SAVE_AFTER_MS = 5_000L
 

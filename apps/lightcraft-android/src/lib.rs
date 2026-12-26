@@ -25,6 +25,9 @@ use serde_json::{Value, json};
 
 uniffi::setup_scaffolding!();
 
+mod removal;
+pub use removal::{RemovalJob, RemovalStep};
+
 /// What went wrong, as a message the user can act on.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -233,6 +236,8 @@ pub struct SpotInfo {
     pub opacity: f64,
     /// Where it takes its pixels from, offset from the spot (none: found automatically).
     pub source: Option<Vec<f64>>,
+    /// The kept pixels of an object removed with the model (none: an ordinary spot).
+    pub patch: Option<String>,
 }
 
 /// A part of a mask: a shape it adds, subtracts or intersects.
@@ -680,6 +685,8 @@ impl MobileSession {
                 ["lutProfiles", "dcpProfiles"].into_iter().filter_map(|k| Some((k.to_string(), prefs.get(k)?.clone()))).collect();
             std::fs::write(to.join("prefs.json"), Value::Object(kept).to_string()).map_err(fail)?;
         }
+        // (and the user's edits find what they removed)
+        lightcraft_engine::pipeline::removal::add_dir(&lightcraft_engine::removal::dir(from));
         Self::open(dir, false)
     }
 
@@ -1695,6 +1702,7 @@ impl MobileSession {
                 feather: sp.feather,
                 opacity: sp.opacity,
                 source: sp.source_offset.map(|o| vec![o.x, o.y]),
+                patch: sp.patch.clone(),
             })
             .collect()
     }

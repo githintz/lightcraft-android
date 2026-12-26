@@ -1111,6 +1111,55 @@ class DriveSync private constructor(
         writeRecord(id, EDIT_NAME, data)
     }
 
+    // ---- the pixels of objects removed from a photo (`lcpatch.*`): hidden files an edit record's
+    // settings name (`spots[].patch`), written by the LightCraft that removed them
+
+    /** The kept pixels of the photo stored as [photo] that can be read, by their name. */
+    fun keptPixels(photo: String): Map<String, Entry> {
+        val prefix = keptPixelsPrefix(photo)
+        return manifest.entriesUnder(prefix).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }.associateBy { it.id.removePrefix(prefix) }
+    }
+
+    /** The kept pixels [name] of the photo stored as [photo], checked against their content id; null when the library doesn't have them. */
+    fun readKeptPixels(photo: String, name: String): ByteArray? {
+        val e = keptPixels(photo)[name] ?: return null
+        if (e.size > PIXELS_MAX) throw CloudException.Corrupt("kept pixels ${e.id} are ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [data] as the kept pixels [name] of the photo stored as [photo], on up to two accounts; nothing when they are there. In the manifest with the next [save]. */
+    fun storeKeptPixels(photo: String, name: String, data: ByteArray) {
+        require(PIXELS_NAME_OK.matches(name)) { "not kept pixels: $name" }
+        require(data.size <= PIXELS_MAX) { "kept pixels of ${data.size} bytes" }
+        if (name in keptPixels(photo)) return
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val content = ContentId.of(data)
+        synchronized(edits) {
+            fleet.storeFile(Entry.file(keptPixelsPrefix(photo) + name, PIXELS_NAME, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
+        }
+        changed()
+    }
+
+    /**
+     * Delete the kept pixels [names] of the photo stored as [photo], which no edit record has named
+     * for [PIXELS_KEPT_MS] (the caller's to know: another device's edit that needs them may still be
+     * on its way). Their files go with the next [save]. Returns how many.
+     */
+    fun dropKeptPixels(photo: String, names: Set<String>): Int {
+        val gone = keptPixels(photo).filterKeys { it in names }.values.toList()
+        if (gone.isEmpty()) return 0
+        checkWritable()
+        synchronized(edits) {
+            for (e in gone) {
+                e.content?.let { c -> for ((a, k) in e.replicas) purgeLater(e, a, k, c) }
+                fleet.record(OpKind.Delete(e.id))
+            }
+        }
+        changed()
+        return gone.size
+    }
+
     // ---- merge records (`lcmerge.*`, MergeSets.kt): sets of photos to merge and albums' settings,
     // one small file per set (or album) and device, written like edit records
 
@@ -1940,6 +1989,17 @@ class DriveSync private constructor(
         const val EDIT_NAME = "lightcraft edit"
         const val EDIT_MAX = 2 shl 20
         private const val EDIT_COPIES = 2
+
+        /** The pixels of objects removed from photos: `lcpatch.<photo>.<name>` ([keptPixelsPrefix]). */
+        const val PIXELS_PREFIX = "lcpatch."
+        private const val PIXELS_NAME = "lightcraft pixels"
+        private const val PIXELS_MAX = 64 shl 20
+        private val PIXELS_NAME_OK = Regex("[0-9a-f]{32}")
+        /** How long kept pixels no edit record names are left where they are. */
+        const val PIXELS_KEPT_MS = 30L * 24 * 60 * 60 * 1000
+
+        /** The kept pixels of the photo stored as [photoEntry] start with this. */
+        fun keptPixelsPrefix(photoEntry: String): String = PIXELS_PREFIX + hex(sha256(photoEntry.toByteArray(Charsets.UTF_8))).take(16) + "."
 
         /** Merge records: `lcmerge.<set or album key>.<device>` ([mergeRecordId], MergeSets.kt). */
         const val MERGE_PREFIX = "lcmerge."

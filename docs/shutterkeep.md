@@ -51,7 +51,8 @@ Shutterkeep is a separate app that keeps an encrypted photo library on your own 
   one step in the photo's history ("From Pixel 8"), so Undo goes back. If both devices changed
   the same photo, the later edit wins and the other stays a step back in the history. Edits made
   offline wait on the phone and go once there is a network, even with LightCraft closed. A photo
-  open in the editor takes other devices' edits once you leave it.
+  open in the editor takes other devices' edits once you leave it. What was drawn in place of an object
+  you removed goes along (a small file for each), so it is gone on the other devices too.
 - **Share › Save to Shutterkeep** in the editor. It renders the photo at your last export
   settings and sends it, encrypted, into `LightCraft/<year>/<day>` in the library. Shutterkeep
   shows it there.
@@ -101,6 +102,9 @@ settings, rating, flag and colour label as JSON, and a small picture of the edit
 devices can show it before downloading the original. Shutterkeep keeps these like any other file;
 they don't show in My files. The format is in Shutterkeep's
 `android/docs/LIGHTCRAFT_ANDROID_PLAN.md` (phase 2, step 2).
+
+The pixels drawn in place of removed objects are kept beside it (`lcpatch.*`), encrypted like the rest, and cleared
+away once no edit has needed them for 30 days.
 
 ## How it's built
 

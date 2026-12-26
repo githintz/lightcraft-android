@@ -1167,6 +1167,7 @@ mod tests {
                     feather: 0.0,
                     opacity: 0.0,
                     source_offset: Some(Point::new(8.0 / 64.0, 0.0)),
+                    patch: None,
                 };
                 apply(&mut img, &[spot], &frame, frame.px_per_long(64), method);
                 for (i, (actual, expected)) in img.data.iter().zip(&original.data).enumerate() {
@@ -1193,6 +1194,7 @@ mod tests {
                 feather: 0.0,
                 opacity: 100.0,
                 source_offset: Some(Point::new(0.125, 0.0)),
+                patch: None,
             };
             apply(&mut img, &[spot], &frame, frame.px_per_long(w), method);
             let (x, y) = (cx as usize, cy as usize);
@@ -1215,6 +1217,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(dx / 64.0, 0.0)),
+            patch: None,
         };
         apply_with_alpha(&mut img, Some(&mut alpha), &[spot], &frame, frame.px_per_long(64), method, None);
         (img, alpha)
@@ -1247,6 +1250,7 @@ mod tests {
                 feather: 50.0,
                 opacity: 100.0,
                 source_offset: Some(Point::new(0.2, 0.1)),
+                patch: None,
             };
             let (mut plain, mut with) = (original.clone(), original.clone());
             let mut alpha = Plane::filled(64, 48, 1.0);
@@ -1317,6 +1321,7 @@ mod tests {
             feather: 50.0,
             opacity: 100.0,
             source_offset: Some(Point::new(off.0, off.1)),
+            patch: None,
         };
         let spots = [
             spot(SpotMode::Heal, 0.5, 0.5, (0.17, 0.06)),
@@ -1465,6 +1470,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            patch: None,
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -1473,6 +1479,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(-0.30, 0.0)),
+            patch: None,
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -1495,6 +1502,7 @@ mod tests {
             feather: 0.0,
             opacity,
             source_offset,
+            patch: None,
         };
         let idle = [
             spot(3.0, 100.0, Some(Point::new(-2.7, 0.0))),
@@ -1528,6 +1536,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            patch: None,
         };
         let spot2 = Spot {
             mode: SpotMode::Remove,
@@ -1536,6 +1545,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: None,
+            patch: None,
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -2031,6 +2041,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.1, 0.1)),
+            patch: None,
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -2039,6 +2050,7 @@ mod tests {
             feather: 0.0,
             opacity: 50.0,
             source_offset: Some(Point::new(0.0, 0.0)),
+            patch: None,
         };
         apply(&mut img, &[spot1, spot2], &frame, ppl, HealMethod::Pinned);
         let c = img.get(50, 50);
@@ -2060,6 +2072,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.30, 0.0)),
+            patch: None,
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -2068,6 +2081,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(-0.10, 0.0)),
+            patch: None,
         };
         let mut img = base.clone();
         apply(&mut img, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -2098,6 +2112,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            patch: None,
         };
         let spot2 = Spot {
             mode: SpotMode::Remove,
@@ -2106,6 +2121,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: None,
+            patch: None,
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);

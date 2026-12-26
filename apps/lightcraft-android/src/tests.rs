@@ -1,4 +1,5 @@
 use super::*;
+use crate::removal::{removal_file_ok, removal_files};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("lc-mobile-{tag}-{}", std::process::id()));
@@ -477,6 +478,57 @@ fn remove_spots_and_the_view_geometry() {
     assert_eq!((spots[0].mode.as_str(), spots[0].points.len(), spots[0].size), ("heal", 4, 0.03));
     assert_eq!(s.selected_spot(), Some(0));
     assert!(s.view_geometry(u64::MAX).is_none() && s.spots(u64::MAX).is_empty());
+}
+
+/// Plays the model: every hole drawn in one grey.
+fn drawn(job: &std::sync::Arc<crate::removal::RemovalJob>) -> usize {
+    let mut n = 0;
+    while let Some(step) = job.next() {
+        assert_eq!((step.rgb.len(), step.hole.len()), (512 * 512 * 12, 512 * 512 * 4));
+        let grey: Vec<u8> = std::iter::repeat_n(0.5f32.to_le_bytes(), 512 * 512 * 3).flatten().collect();
+        job.answer(grey).unwrap();
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn an_object_is_removed_tried_again_and_put_back() {
+    let dir = temp_dir("removal");
+    let s = MobileSession::open(dir.join("library").to_string_lossy().into_owned(), true).unwrap();
+    let id = first_photo(&s);
+    let before = s.history_depth();
+    let (w, h) = (96u32, 64u32);
+    let area: Vec<u8> = (0..w * h).map(|i| if (30..45).contains(&(i % w)) && (20..34).contains(&(i / w)) { 255 } else { 0 }).collect();
+    let job = s.removal_begin(id, area, w, h, 0, None).unwrap();
+    assert!(drawn(&job) >= 1);
+    assert_eq!(s.removal_keep(id, &job, None).unwrap(), vec![0]);
+    assert!(s.removal_keep(id, &job, None).is_err(), "a removal is kept once");
+    assert_eq!(s.history_depth(), before + 1);
+    let first = s.spots(id)[0].patch.clone().unwrap();
+    let files = removal_files(s.edit_of(id).unwrap().develop);
+    assert_eq!(files, vec![first.clone()]);
+    let file = std::path::Path::new(&s.removals_dir().unwrap()).join(format!("{first}.lcpatch"));
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(removal_file_ok(first.clone(), bytes.clone()));
+    assert!(!removal_file_ok(first.clone(), bytes[..bytes.len() - 9].to_vec()));
+    // another answer for the same place, then the first one again
+    let kept = s.removal_result(id, 0).unwrap();
+    let area = s.removal_area(id, 0, w, h).unwrap();
+    assert!(area[(27 * w + 37) as usize] > 0 && area[0] == 0);
+    let again = s.removal_begin(id, area, w, h, 1, Some(0)).unwrap();
+    drawn(&again);
+    assert_eq!(s.removal_keep(id, &again, Some(0)).unwrap(), vec![0]);
+    assert_eq!(s.removal_attempt(id, 0), Some(1));
+    assert_ne!(s.spots(id)[0].patch, Some(first.clone()));
+    s.removal_use(id, 0, kept).unwrap();
+    assert_eq!((s.spots(id).len(), s.spots(id)[0].patch.clone(), s.removal_attempt(id, 0)), (1, Some(first), Some(0)));
+    assert!(s.removal_begin(id, vec![0; 6], w, h, 0, None).is_err());
+    // put back
+    s.execute("spot.delete".into(), r#"{"index": 0}"#.into()).unwrap();
+    assert!(s.spots(id).is_empty());
+    assert!(s.removal_coarse(id).is_empty() && !s.removal_refine(id).unwrap());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

@@ -1613,8 +1613,8 @@ fn linear(
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
     let s = &*plan.settings;
-    let img = if lightcraft_pipeline::lin_needs_cpu_stage(info, s) {
-        // the camera's local tone mapping (ProRAW gain table, off by default) or Convert Negative:
+    let img = if lightcraft_pipeline::lin_needs_cpu_stage(info, s) || !plan.removals.is_empty() {
+        // the camera's local tone mapping (ProRAW gain table, off by default), Convert Negative or removed objects:
         // the whole scene-linear stage on the CPU
         let mut img = match host.sampled.take() {
             Some(i) => i,

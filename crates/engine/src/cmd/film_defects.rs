@@ -514,6 +514,7 @@ pub fn apply(s: &mut Session, plan: &Plan, d: Detected) -> Result<Value> {
             feather: FEATHER,
             opacity: 100.0,
             source_offset: Some(sp.source),
+            patch: None,
         });
     }
     s.set_develop(plan.id, dd, "Find Film Defects")?;

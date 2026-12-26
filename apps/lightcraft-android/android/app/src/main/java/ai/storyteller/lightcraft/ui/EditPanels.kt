@@ -137,7 +137,7 @@ fun Modifier.sheetList(): Modifier {
 /**
  * Sideways, how wide the open panel is, as the reference's: as wide as its content needs between
  * a slider's least (224 dp) and 320 dp: 320 for Light and Optics (their widest rows), the width of
- * their tabs for Effects and Detail, 306 for Presets, 250 for Remove; Crop 317 and Profiles 305
+ * their tabs for Effects and Detail, 306 for Presets, 320 for Remove; Crop 317 and Profiles 305
  * with their strip of Cancel and Apply; Curve, Mix and Grading take 320 dp and the columns' room
  * besides (the columns step aside for them).
  */
@@ -153,7 +153,7 @@ fun sidewaysPanelWidth(ed: EditorState): Dp = when (ed.tool) {
     }
     MainTool.PRESETS -> 306.dp
     MainTool.CROP -> 317.dp
-    MainTool.REMOVE -> 250.dp
+    MainTool.REMOVE -> 320.dp
     else -> 320.dp
 }
 

@@ -43,5 +43,6 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
         if (vm.slideshow != null) Slideshow(vm)
         CloudDownloadDialog(vm)
         AiModelDialog(vm)
+        RemoveDownloadDialog(vm)
     }
 }

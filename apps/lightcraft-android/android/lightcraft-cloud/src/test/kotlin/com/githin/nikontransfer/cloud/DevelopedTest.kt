@@ -58,7 +58,8 @@ class DevelopedTest {
         server.storeDeveloped("album", photo, ByteArraySource(jpeg(1)))
         server.save()
         phone.pull()
-        assertNotNull(phone.developed("album", photo))
+        val again = File(temp, "again.jpg").also { phone.download(phone.developed("album", photo)!!.id, it) }
+        assertContentEquals(jpeg(1), again.readBytes())
     }
 
     @Test

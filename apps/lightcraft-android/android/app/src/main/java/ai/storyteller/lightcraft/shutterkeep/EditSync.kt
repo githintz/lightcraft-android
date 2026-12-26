@@ -299,7 +299,11 @@ object EditSync {
             entries.firstOrNull { it.id == mine }?.let { read += it.id to it.content!!.hex }
             val state = states.get(r.entry)
             val pending = outFile(app, mine).isFile
-            when (val step = EditPlanner.decide(r.content, state, pending, records)) {
+            val step = EditPlanner.decide(r.content, state, pending, records)
+            val theirs = (step as? EditStep.Take)?.record ?: (step as? EditStep.KeepOurs)?.record
+            // the pixels of objects removed there; not to be had just now: with the next refresh
+            if (theirs != null && !KeptPixels.fetch(sync, r.entry, theirs.fields, KeptPixels.folder(app))) continue
+            when (step) {
                 EditStep.Keep -> Unit
                 is EditStep.Take -> {
                     val id = r.photo.toULong()
@@ -369,7 +373,14 @@ object EditSync {
                     return@mapNotNull null
                 }
                 val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null
+                // the pixels of removed objects first: a record never names what isn't there
+                val record = EditRecord.decode(bytes)
+                record?.let { KeptPixels.store(sync, it, KeptPixels.folder(context)) }
                 sync.writeEditRecord(id, bytes)
+                record?.let { r ->
+                    runCatching { KeptPixels.tidy(sync, r, File(Shutterkeep.dir(context), "removals-unused.json")) }
+                        .onFailure { Log.i(TAG, "unused pixels stay for now: $it") }
+                }
                 f to bytes
             }
             sync.save()

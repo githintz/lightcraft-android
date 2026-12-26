@@ -1188,6 +1188,9 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         crate::cmd::previews::retire_smart_folder(self);
         self.media.smart_dir = on_disk.then(|| crate::smart::dir(&dir));
+        if on_disk {
+            lightcraft_pipeline::removal::add_dir(&crate::removal::dir(&dir));
+        }
         // Photo ids belong to one library; denoise work must not carry into the next.
         self.denoise.library_changed();
         self.media.denoise.clear();

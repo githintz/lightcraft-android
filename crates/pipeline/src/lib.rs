@@ -73,6 +73,7 @@ pub mod optics;
 pub mod output;
 pub mod profiles;
 pub mod proraw;
+pub mod removal;
 pub mod redeye;
 pub mod spots;
 pub mod stand_in;
@@ -676,6 +677,8 @@ pub struct Plan<'a> {
     /// reduced size, for a windowed render (whose pixels hold a small part of it; see
     /// [`local::frame_context`]).
     pub frame_context: Option<Plane>,
+    /// The kept pixels of removed objects ([`removal`]); their spots aren't in [`Self::settings`].
+    pub removals: Vec<removal::Placed>,
 }
 
 /// Long edge of the small render a windowed render estimates the whole frame's airlight from.
@@ -701,6 +704,12 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
     if mask_pick::wants_ranks(&settings) {
         let table = mask_pick::luminance_ranks(src, info, &settings);
         mask_pick::set_ranks(settings.to_mut(), &table);
+    }
+    // (objects a model removed are drawn first of all, from their kept pixels: no longer spots here)
+    let mut removals = Vec::new();
+    if settings.spots.iter().any(|sp| sp.patch.is_some()) {
+        removals = removal::placed(src, &settings);
+        settings.to_mut().spots.retain(|sp| !sp.patch.as_ref().is_some_and(|id| removals.iter().any(|r| r.id == *id)));
     }
     // a window must not choose a spot's source from the pixels it happens to hold: fix them
     // from a fixed-size render of the whole frame first
@@ -785,7 +794,7 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
         // Updating or undoing the process can switch between legacy, checked and bounded Bradford WB.
         (local::checked_wb(s), local::smooth_wb_tint(s)),
-        format!("{:?}", s.spots),
+        (format!("{:?}", s.spots), removals.iter().map(removal::Placed::key).collect::<Vec<_>>()),
         // the process picks how spots heal (Update to Current Process, undo)
         (!s.spots.is_empty()).then(|| spots::HealMethod::of(s)),
         format!("{eyes:?}"),
@@ -834,6 +843,7 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         full,
         lr_tone,
         frame_context,
+        removals,
     }
 }
 
@@ -875,6 +885,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                     mattes: None,
                     full: p.full.clone(),
                     frame_context: None,
+                    removals: Vec::new(),
                     ..*p
                 };
                 negative::apply_in(img, s, Some(&tile.frame));
@@ -926,6 +937,7 @@ pub fn black_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<f32>
                 mattes: None,
                 full: p.full.clone(),
                 frame_context: None,
+                removals: Vec::new(),
                 ..*p
             };
             negative::apply_in(&mut img, s, Some(&tile.frame));
@@ -967,6 +979,9 @@ pub fn lin_cpu(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, black: Option<
 /// [`lin_cpu`] of an image that keeps transparency: retouching moves its `alpha` with the colour.
 fn lin_cpu_with_alpha(img: &mut Rgb32f, alpha: Option<&mut Plane>, info: &SourceInfo, p: &Plan<'_>, black: Option<f32>) {
     let s = &*p.settings;
+    // (what stands in for a removed object is part of the photo, before anything edits it)
+    let mut alpha = alpha;
+    removal::apply_plan(img, alpha.as_deref_mut(), p);
     // (the negative becomes a positive before anything edits it)
     negative::apply_in(img, s, Some(&p.frame));
     // (before the white balance: the gain's input is the as-shot development, as in the file)
