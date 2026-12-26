@@ -212,6 +212,13 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
     /** An index naming [parts] (the whole manifest at [clock]), encrypted. */
     fun index(clock: Long, parts: List<Part>): ByteArray = BlobCrypto.encrypt(dataKey, indexJson(clock, parts), rng)
 
+    /** The parts the encrypted index saved under the number [clock] names; one that was saved under another isn't it. */
+    fun readIndex(cipher: ByteArray, clock: Long): List<Part> {
+        val (own, parts) = readIndex(cipher)
+        if (own != clock) throw CloudException.Corrupt("a manifest index under another's name")
+        return parts
+    }
+
     /** The parts an encrypted index names, and its clock. */
     fun readIndex(cipher: ByteArray): Pair<Long, List<Part>> = parseIndex(BlobCrypto.decrypt(dataKey, cipher, MAX_INDEX))
 
@@ -283,7 +290,7 @@ class ManifestParts(private val dataKey: Key, private val store: PartStore, priv
         }
 
         internal fun gunzip(data: ByteArray, max: Long): ByteArray {
-            val out = ByteArrayOutputStream(data.size * 4)
+            val out = ByteArrayOutputStream(minOf(data.size * 4L, max, 1L shl 20).toInt())
             GZIPInputStream(ByteArrayInputStream(data)).use { inp ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {

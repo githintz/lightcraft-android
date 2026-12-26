@@ -632,8 +632,14 @@ class Fleet(
         indexes.sortWith(newestFirst)
         var merged: Manifest? = null
         var found = false
-        for ((clock, a, remote) in snaps.take(MAX_SNAPSHOT_READS)) {
+        // only what could be read counts: a broken file with a high number doesn't hide the good ones
+        val readClocks = HashSet<Long>()
+        var broken = 0
+        for ((clock, a, remote) in snaps) {
+            if (readClocks.size >= MAX_SNAPSHOT_READS || broken >= MAX_BROKEN) break
+            if (clock in readClocks) continue // the same snapshot on another account
             if (parts.wasMerged(into, ManifestParts.snapshotKey(clock))) {
+                readClocks += clock
                 found = true
                 if (merged == null) merged = into
                 continue
@@ -647,8 +653,10 @@ class Fleet(
                 continue // removed by its device since the listing
             } catch (e: CloudException) {
                 lastError = e
+                broken++
                 continue
             }
+            readClocks += clock
             found = true
             merged = (merged ?: into)?.also { it.merge(m) } ?: m
             merged?.let { parts.noteMerged(it, listOf(ManifestParts.snapshotKey(clock))) }
@@ -657,11 +665,13 @@ class Fleet(
         val done = HashSet<String>()
         val seenClocks = HashSet<Long>()
         var readIndexes = 0
+        broken = 0
         for ((clock, a, remote) in indexes) {
-            if (readIndexes >= MAX_SNAPSHOT_READS) break
-            if (!seenClocks.add(clock)) continue // the same index on another account
+            if (readIndexes >= MAX_SNAPSHOT_READS || broken >= MAX_BROKEN) break
+            if (clock in seenClocks) continue // the same index on another account
             if (parts.wasMerged(into, ManifestParts.indexKey(clock))) {
                 // taken in on an earlier refresh (or saved from here): nothing new in it
+                seenClocks += clock
                 readIndexes++
                 found = true
                 if (merged == null) merged = into
@@ -669,15 +679,17 @@ class Fleet(
                 continue
             }
             val list = try {
-                parts.readIndex(a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_INDEX, BlobCrypto.MIN_SEGMENT))).second
+                parts.readIndex(a.provider.get(remote, BlobCrypto.encryptedLen(ManifestParts.MAX_INDEX, BlobCrypto.MIN_SEGMENT)), clock)
             } catch (e: CloudException.Transient) {
                 throw e
             } catch (e: CloudException.NotFound) {
                 continue
             } catch (e: CloudException) {
                 lastError = e
+                broken++
                 continue
             }
+            seenClocks += clock
             readIndexes++
             found = true
             val target = merged ?: (into ?: Manifest()).also { merged = it }
@@ -743,7 +755,8 @@ class Fleet(
         val listings = accounts.associateWith { a -> runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }.getOrNull() }
         val highest = listings.values.filterNotNull().flatten()
             .mapNotNull { ObjectName.snapshotClock(it.name) ?: ObjectName.indexClock(it.name) }
-            .maxWithOrNull { x, y -> java.lang.Long.compareUnsigned(x, y) }
+            // (a file named far beyond any other isn't followed there: it would use the numbers up)
+            .filter { it - manifest.clock <= MAX_AHEAD }.maxOrNull()
         manifest.advanceClock(ownClock(maxOf(manifest.clock, (highest ?: 0) + 1)))
         return if (writeParts) saveParts(listings) else saveSnapshot()
     }
@@ -770,8 +783,9 @@ class Fleet(
                 a.provider.put(name, ByteArraySource(cipher))
                 saved++
                 val listed = runCatching { a.provider.list(ObjectName.SNAPSHOT_PREFIX) }.getOrNull() ?: continue
-                listed.mapNotNull { l -> ObjectName.snapshotClock(l.name)?.let { it to l.remote } }
-                    .sortedWith { x, y -> java.lang.Long.compareUnsigned(y.first, x.first) }
+                // (one with a higher number than this may be broken: it takes no good one's place)
+                listed.mapNotNull { l -> ObjectName.snapshotClock(l.name)?.takeIf { it <= clock }?.let { it to l.remote } }
+                    .sortedByDescending { it.first }
                     .drop(KEEP_SNAPSHOTS)
                     .forEach { (_, r) -> runCatching { a.provider.delete(r) } }
             } catch (e: CloudException) {
@@ -804,7 +818,7 @@ class Fleet(
                 a.provider.put(name, ByteArraySource(index))
                 parts.noteMerged(manifest, listOf(ManifestParts.indexKey(clock)))
                 saved++
-                forgetOld(a)
+                forgetOld(a, clock)
             } catch (e: CloudException) {
                 errors += a.id to e
             }
@@ -814,16 +828,18 @@ class Fleet(
     }
 
     /**
-     * After an index was saved on [a]: remove its older indexes (keeping [KEEP_INDEXES]), every
+     * After the index [saved] was saved on [a]: remove its older indexes (keeping [KEEP_INDEXES]), every
      * snapshot older than them, and parts no kept index names once unused for [PART_GRACE_MS]
      * (another device may be sending a new index's parts right now).
      */
-    private fun forgetOld(a: Account) {
+    private fun forgetOld(a: Account, saved: Long) {
         val listed = runCatching { a.provider.list(ObjectName.MANIFEST_PREFIX) }.getOrNull() ?: return
         val idx = listed.mapNotNull { l -> ObjectName.indexClock(l.name)?.let { Triple(it, l.remote, l) } }
-            .sortedWith { x, y -> java.lang.Long.compareUnsigned(y.first, x.first) }
-        val kept = idx.take(KEEP_INDEXES)
-        idx.drop(KEEP_INDEXES).forEach { runCatching { a.provider.delete(it.second) } }
+            .sortedByDescending { it.first }
+        // newer than ours: another device's (saved this moment), or a broken one. Kept, and in no good one's place
+        val (newer, ours) = idx.partition { it.first > saved }
+        val kept = newer + ours.take(KEEP_INDEXES)
+        ours.drop(KEEP_INDEXES).forEach { runCatching { a.provider.delete(it.second) } }
         val oldestKept = kept.lastOrNull()?.first ?: return
         listed.mapNotNull { l -> ObjectName.snapshotClock(l.name)?.let { it to l.remote } }
             .filter { java.lang.Long.compareUnsigned(it.first, oldestKept) < 0 }
@@ -910,5 +926,11 @@ class Fleet(
         const val PART_GRACE_MS = 60L * 60 * 1000
         /** Enough for a few accounts' newest two each. */
         const val MAX_SNAPSHOT_READS = 12
+
+        /** Manifests that can't be read are passed over up to this many. */
+        private const val MAX_BROKEN = 24
+
+        /** A manifest's number is followed when it is at most this far beyond this device's own (years of saves). */
+        private const val MAX_AHEAD = 1L shl 40
     }
 }

@@ -71,6 +71,13 @@ object PlainPath {
     }
 }
 
+/**
+ * The most to take in answer to a read of [part] bytes of a file of [size]: that part, or the whole
+ * file when it is small (a server that knows no parts sends all of it). Without a limit such a
+ * server would fill the phone's memory with a video.
+ */
+internal fun answerLimit(size: Long, part: Int): Long = maxOf(part.toLong(), minOf(size, 64L shl 20))
+
 /** A stored file's content, readable at any position, and copied out whole with a check. */
 interface StoredReader : ByteSource {
     /**
@@ -78,6 +85,9 @@ interface StoredReader : ByteSource {
      * [CloudException.Corrupt]; the caller throws away what was written).
      */
     fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit = {})
+
+    /** All of it is about to be read ([Provider.aboutToRead]); [copyTo] says so itself. */
+    fun aboutToReadAll() {}
 }
 
 /**
@@ -99,7 +109,7 @@ class PlainReader(
         cache[i]?.let { return it }
         val start = i * block
         val len = minOf(block.toLong(), size - start).toInt()
-        val got = provider.getRange(remote, start, len, Long.MAX_VALUE)
+        val got = provider.getRange(remote, start, len, answerLimit(size, len))
         if (got.size != len) throw CloudException.Corrupt("plain copy: shorter than the library says (${provider.info.label})")
         cache[i] = got
         while (cache.size > cacheBlocks.coerceAtLeast(1)) cache.remove(cache.keys.first())
@@ -122,11 +132,12 @@ class PlainReader(
     }
 
     override fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit) {
+        aboutToReadAll()
         val digest = MessageDigest.getInstance("SHA-256")
         var done = 0L
         while (done < size) {
             val len = minOf(COPY_CHUNK.toLong(), size - done).toInt()
-            val got = provider.getRange(remote, done, len, Long.MAX_VALUE)
+            val got = provider.getRange(remote, done, len, answerLimit(size, len))
             if (got.size != len) throw CloudException.Corrupt("plain copy: shorter than the library says (${provider.info.label})")
             digest.update(got)
             out.write(got)
@@ -137,6 +148,8 @@ class PlainReader(
             throw CloudException.Corrupt("its content doesn't match the library (the plain copy on ${provider.info.label} was changed or replaced)")
         }
     }
+
+    override fun aboutToReadAll() = provider.aboutToRead(size)
 
     private companion object {
         const val COPY_CHUNK = 4 shl 20
@@ -184,13 +197,15 @@ class PieceReader(private val provider: Provider, private val remote: RemoteRef,
     }
 
     private fun fetch(offset: Long, length: Int): ByteArray {
-        val got = provider.getRange(remote, offset, length, Long.MAX_VALUE)
+        val got = provider.getRange(remote, offset, length, answerLimit(size, length))
         if (got.size != length) throw CloudException.Corrupt("plain copy: shorter than the library says (${provider.info.label})")
         return got
     }
 
     override fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit) =
         PlainReader(provider, remote, size, checked).copyTo(out, content, onProgress)
+
+    override fun aboutToReadAll() = provider.aboutToRead(size)
 
     companion object {
         const val PIECE = 64 * 1024

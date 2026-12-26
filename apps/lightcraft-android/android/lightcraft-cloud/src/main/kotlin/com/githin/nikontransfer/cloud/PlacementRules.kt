@@ -49,8 +49,11 @@ data class AccountRule(
     val order: Int? = null,
     val maxFileSize: Long? = null,
     val dailyDownload: Long? = null,
+    /** What a newer version put into it: kept. */
+    val more: JsonObject = JsonObject(emptyMap()),
 ) {
     fun toJson(): JsonObject = buildJsonObject {
+        for ((k, v) in more) put(k, v)
         put("role", JsonPrimitive(role.json))
         share?.let { put("share", JsonPrimitive(it)) }
         order?.let { put("order", JsonPrimitive(it)) }
@@ -68,6 +71,7 @@ data class AccountRule(
                 order = p("order")?.intOrNull?.takeIf { it > 0 },
                 maxFileSize = p("maxFileSize")?.longOrNull?.takeIf { it > 0 },
                 dailyDownload = p("dailyDownload")?.longOrNull?.takeIf { it > 0 },
+                more = JsonObject(o - setOf("role", "share", "order", "maxFileSize", "dailyDownload")),
             )
         }
     }

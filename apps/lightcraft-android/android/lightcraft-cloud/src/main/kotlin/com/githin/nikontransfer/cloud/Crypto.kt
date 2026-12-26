@@ -1,5 +1,6 @@
 package com.githin.nikontransfer.cloud
 
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -145,6 +146,23 @@ object BlobCrypto {
 
     fun encrypt(dataKey: Key, plain: ByteArray, rng: Random = Random.SECURE, segment: Int = DEFAULT_SEGMENT): ByteArray =
         EncryptingSource(dataKey, ByteArraySource(plain), rng, segment).readAll()
+
+    /** Encrypt [plain] into [file], whole or not at all, a piece at a time: no encrypted copy of it in memory. */
+    fun encryptTo(file: File, dataKey: Key, plain: ByteArray) {
+        val sealed = EncryptingSource(dataKey, ByteArraySource(plain))
+        val tmp = File(file.parentFile, ".${file.name}.tmp")
+        tmp.outputStream().use { out ->
+            val piece = ByteArray(1 shl 18)
+            var at = 0L
+            while (at < sealed.size) {
+                val n = minOf(piece.size.toLong(), sealed.size - at).toInt()
+                sealed.read(at, piece, 0, n)
+                out.write(piece, 0, n)
+                at += n
+            }
+        }
+        DriveSync.replace(tmp, file)
+    }
 
     fun decrypt(dataKey: Key, data: ByteArray, maxPlain: Long): ByteArray {
         fun corrupt(why: String): Nothing = throw CloudException.Corrupt("encrypted blob: $why")

@@ -90,6 +90,7 @@ data class Op(val stamp: Stamp, val kind: OpKind) {
                 Manifest.checkId("entry", e.id)
                 Manifest.checkText("name", e.name, Manifest.MAX_NAME)
                 e.parent?.let { Manifest.checkId("parent", it) }
+                e.content?.let { Manifest.checkContent(it, e.size) }
                 if (e.replicas.size > Manifest.MAX_REPLICAS) throw CloudException.Corrupt("more than ${Manifest.MAX_REPLICAS} replicas")
                 for ((a, key) in e.replicas) {
                     Manifest.checkId("account", a)
@@ -100,7 +101,7 @@ data class Op(val stamp: Stamp, val kind: OpKind) {
             is OpKind.Move -> { Manifest.checkId("entry", k.id); k.parent?.let { Manifest.checkId("parent", it) } }
             is OpKind.AddReplica -> { Manifest.checkId("entry", k.id); Manifest.checkId("account", k.account); Manifest.checkText("key", k.key, Manifest.MAX_KEY) }
             is OpKind.RemoveReplica -> { Manifest.checkId("entry", k.id); Manifest.checkId("account", k.account) }
-            is OpKind.SetContent -> Manifest.checkId("entry", k.id)
+            is OpKind.SetContent -> { Manifest.checkId("entry", k.id); Manifest.checkContent(k.content, k.size) }
             is OpKind.SetAvailability -> Manifest.checkId("entry", k.id)
             is OpKind.SetTrashed -> Manifest.checkId("entry", k.id)
             is OpKind.Delete -> Manifest.checkId("entry", k.id)
@@ -421,14 +422,25 @@ class Manifest {
         val mine = records[id] ?: return null
         val first = mine.parent.value ?: return null
         folder(first) ?: return null
-        // (only a folder can be above itself; a cycle [id] isn't part of ends at the depth limit)
+        // (only a folder can be above itself)
         if (mine.kind.value != EntryKind.FOLDER) return first
         var cur = first
-        repeat(MAX_DEPTH) {
+        // a circle further up, which [id] isn't part of, is one [mark] comes round again in (Brent's way: nothing to remember)
+        var mark = first
+        var steps = 0
+        var upTo = 8
+        repeat(MAX_CLIMB) {
             if (cur == id) return null
             cur = folder(cur)?.parent?.value ?: return first
+            if (cur == mark) return if (cur == id) null else first
+            if (++steps == upTo) {
+                steps = 0
+                upTo *= 2
+                mark = cur
+            }
         }
-        return first
+        // deeper than any library: at the top, where it can be found
+        return null
     }
 
     /** Visible entries directly in [parent] (null = the top), by name then id. */
@@ -477,6 +489,8 @@ class Manifest {
         const val MAX_KEY = 2048
         const val MAX_REPLICAS = 64
         const val MAX_DEPTH = 256
+        /** Folders above a folder looked through for a circle. */
+        private const val MAX_CLIMB = 4096
         /** Records copied at a time while another copy is folded in ([merge]). */
         private const val MERGE_STEP = 2000
         /** Largest snapshot read back (as LightCraft's backup). */
@@ -486,6 +500,11 @@ class Manifest {
             if (s.isEmpty() || s.length > MAX_ID || !s.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.' }) {
                 throw CloudException.Corrupt("bad $what id ${s.take(40)}")
             }
+        }
+
+        fun checkContent(content: ContentId, size: Long) {
+            ContentId.parse(content.hex)
+            if (size < 0) throw CloudException.Corrupt("bad size ${java.lang.Long.toUnsignedString(size)}")
         }
 
         fun checkText(what: String, s: String, max: Int) {
@@ -515,6 +534,8 @@ class Manifest {
                 throw it as? CloudException ?: CloudException.Corrupt("manifest record $id: ${it.message}")
             }
             if (r.visible) checkText("name", r.name.value, MAX_NAME)
+            r.parent.value?.let { checkId("parent", it) }
+            r.content.value?.let { (content, size) -> checkContent(content, size) }
             if (r.replicas.size > MAX_REPLICAS) throw CloudException.Corrupt("more than $MAX_REPLICAS replicas")
             for ((a, k) in r.replicas) {
                 checkId("account", a)

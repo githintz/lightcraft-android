@@ -1,10 +1,11 @@
 package com.githin.nikontransfer.cloud
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Which versions of the apps may use a library. The apps update at different times, so a newer
@@ -45,9 +46,17 @@ data class Requires(val read: Int = 1, val write: Int = 1) {
     }
 
     companion object {
-        /** From the vault's `requires`; a missing or unreadable level is 1. */
-        fun fromJson(o: JsonObject?): Requires {
-            fun level(name: String) = o?.get(name)?.let { runCatching { it.jsonPrimitive.intOrNull }.getOrNull() }?.coerceAtLeast(1) ?: 1
+        /** A level this code can't read: from a newer version, so above any it knows. */
+        const val UNKNOWN = Int.MAX_VALUE
+
+        /** From the vault's `requires`; a missing level is 1, one that can't be read [UNKNOWN] ("needs an update"). */
+        fun fromJson(e: JsonElement?): Requires {
+            if (e == null || e is JsonNull) return Requires()
+            val o = e as? JsonObject ?: return Requires(UNKNOWN, UNKNOWN)
+            fun level(name: String): Int {
+                val v = o[name]?.takeIf { it !is JsonNull } ?: return 1
+                return (v as? JsonPrimitive)?.intOrNull?.coerceAtLeast(1) ?: UNKNOWN
+            }
             return Requires(level("read"), level("write"))
         }
     }

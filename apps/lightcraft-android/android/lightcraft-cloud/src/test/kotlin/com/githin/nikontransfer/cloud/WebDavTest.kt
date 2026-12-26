@@ -386,10 +386,9 @@ class WebDavTest {
         assertNull(p.relative("/remote.php/dav/files/me/Other/x"))
         val xml = """<D:multistatus xmlns:D="DAV:"><D:response><D:href>/a/b&amp;c</D:href><D:propstat><D:prop><D:resourcetype><D:collection /></D:resourcetype></D:prop></D:propstat></D:response>
 <response xmlns="DAV:"><href>/a/x</href><propstat><prop><getcontentlength>42</getcontentlength></prop></propstat></response></D:multistatus>"""
-        val rs = WebDavProvider.responses(xml)
-        assertEquals(2, rs.size)
-        assertEquals(listOf("/a/b&c"), WebDavProvider.elements(rs[0], "href"))
-        assertEquals(listOf("42"), WebDavProvider.elements(rs[1], "getcontentlength"))
+        val (folder, file) = DavXml.read(xml).also { assertTrue(it.whole) }.items
+        assertEquals("/a/b&c" to true, folder.href to folder.folder)
+        assertEquals("42" to false, file.props["getcontentlength"] to file.folder)
     }
 
     @Test

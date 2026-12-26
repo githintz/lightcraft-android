@@ -19,6 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.io.File
 
 /** What the manifest doesn't record about a drive item (times in ms since 1970). */
 data class ItemMeta(val added: Long = 0, val modified: Long = 0, val starred: Boolean = false, val trashedAt: Long? = null)
@@ -67,9 +68,31 @@ class DriveMeta(val items: MutableMap<String, ItemMeta> = sortedMapOf()) {
         return out.append("}}").toString().toByteArray(Charsets.UTF_8)
     }
 
+    /** Keep it in [dir], a device's own folder, encrypted with the library's [key]. */
+    fun saveLocal(dir: File, key: Key) = saveLocal(dir, key, toJson())
+
     companion object {
         const val ID = "meta.drive"
         const val FILE = "drive.json"
+
+        /** The device's own copy. (Until December 2026 it was [FILE] there, not encrypted.) */
+        const val LOCAL_FILE = "drive-meta.enc"
+
+        /** [json] (as [toJson] writes it) kept as the device's copy; one of the old kind goes. */
+        fun saveLocal(dir: File, key: Key, json: ByteArray) {
+            BlobCrypto.encryptTo(File(dir, LOCAL_FILE), key, json)
+            File(dir, FILE).delete()
+        }
+
+        /** The device's own copy, of the new kind or the old one; null when there is none, or none that can be read. */
+        fun loadLocal(dir: File, key: Key): DriveMeta? {
+            File(dir, LOCAL_FILE).takeIf { it.isFile }?.let { f ->
+                runCatching { fromJson(BlobCrypto.decrypt(key, f.readBytes(), MAX_LOCAL)) }.getOrNull()?.let { return it }
+            }
+            return File(dir, FILE).takeIf { it.isFile }?.let { f -> runCatching { fromJson(f.readBytes()) }.getOrNull() }
+        }
+
+        private const val MAX_LOCAL = 512L shl 20
 
         fun fromJson(data: ByteArray): DriveMeta = try {
             DriveMeta(ItemsReader.read(data))

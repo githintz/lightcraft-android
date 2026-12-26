@@ -104,7 +104,11 @@ class EditLook(
             return inner.takeIf { it.isNotEmpty() && it.toIntOrNull() == null }
         }
 
-        private fun picture(base64: String): ByteArray? = runCatching { Base64.getMimeDecoder().decode(base64) }.getOrNull()
+        /** (A picture of at most 512 px is some 100 KB; one far larger isn't one, and a record may hold many.) */
+        private fun picture(base64: String): ByteArray? =
+            if (base64.length > MAX_PICTURE) null else runCatching { Base64.getMimeDecoder().decode(base64) }.getOrNull()
+
+        private const val MAX_PICTURE = 1 shl 20
 
         private fun print(name: String?, settings: Any?) = hex(sha256((name.orEmpty() + "\n" + settings.toString()).toByteArray(Charsets.UTF_8))).take(16)
 

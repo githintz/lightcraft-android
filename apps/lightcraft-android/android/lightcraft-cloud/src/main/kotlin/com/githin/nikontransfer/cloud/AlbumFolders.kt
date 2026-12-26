@@ -42,6 +42,8 @@ data class AlbumFolder(
      * day yet or its last day is long past (a trip started, or picked up again, from Shutterlink).
      */
     val joinFrom: String? = null,
+    /** What a newer version put into it: kept. */
+    val more: JsonObject = JsonObject(emptyMap()),
 )
 
 /**
@@ -291,6 +293,7 @@ class AlbumFolders(
         put("version", JsonPrimitive(VERSION))
         put("folders", JsonObject(all().associate { f ->
             f.id to buildJsonObject {
+                for ((k, v) in f.more) put(k, v)
                 put("name", JsonPrimitive(f.name))
                 put("albums", JsonArray(f.albums.map(::JsonPrimitive)))
                 put("cover", f.cover?.let(::JsonPrimitive) ?: JsonNull)
@@ -383,6 +386,7 @@ class AlbumFolders(
                     addsNewDays = o["addsNewDays"]?.jsonPrimitive?.booleanOrNull ?: false,
                     joinFrom = o["joinFrom"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
                         ?.takeIf { runCatching { java.time.LocalDate.parse(it) }.isSuccess },
+                    more = JsonObject(o - setOf("name", "albums", "cover", "created", "modified", "deleted", "addsNewDays", "joinFrom")),
                 )
             }
             val notes = sortedMapOf<String, AstroNote>()

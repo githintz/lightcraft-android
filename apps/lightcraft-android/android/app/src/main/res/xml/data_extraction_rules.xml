@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing goes to a cloud backup (as allowBackup="false" says). When the phone is copied to a new
+     one, LightCraft's own library goes along, but not the link to Shutterkeep: its key can't leave
+     this phone, and two phones mustn't share one name in the library. The new phone is linked with a
+     code of its own. What stays behind is what unlinking takes away (Shutterkeep.forgetLink). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="shutterkeep.xml" />
+        <exclude domain="file" path="shutterkeep/link.enc" />
+        <exclude domain="file" path="shutterkeep/state" />
+        <exclude domain="file" path="shutterkeep/library-state" />
+        <exclude domain="file" path="shutterkeep/edits-state" />
+        <exclude domain="file" path="shutterkeep/picture-lists" />
+        <exclude domain="file" path="shutterkeep/trips.json" />
+        <exclude domain="file" path="shutterkeep/trips.seen" />
+        <exclude domain="file" path="shutterkeep/albums.bin" />
+        <exclude domain="file" path="shutterkeep/cull.json" />
+        <exclude domain="file" path="shutterkeep/looks" />
+    </device-transfer>
+</data-extraction-rules>

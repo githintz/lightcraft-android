@@ -101,16 +101,20 @@ class SourceChangedException(message: String) : RuntimeException(message)
 
 /**
  * [source], checked against [expected] (its content id from a first pass) while it is read again
- * to be sent: what is read in order is hashed, and a piece read again (a resumed upload) must be
- * what it was the first time, else [SourceChangedException]. [verify] after the upload finishes
- * the hash. Nothing read, nothing to check: the account already had the file.
+ * to be sent: what is read in order is hashed, and what is read once more (a resumed upload), in
+ * whatever pieces, must be what it was the first time, else [SourceChangedException]. [verify]
+ * after the upload finishes the hash. Nothing read, nothing to check: the account already had
+ * the file.
  */
 class VerifyingSource(private val source: ByteSource, private val expected: ContentId) : ByteSource {
     override val size: Long = source.size
     private val digest = MessageDigest.getInstance("SHA-256")
     private var hashed = 0L
     private var readAny = false
-    private val pieces = HashMap<Pair<Long, Int>, String>()
+
+    /** The hash of each whole [BLOCK] read so far, and the bytes of the one begun. */
+    private val blocks = ArrayList<ByteArray>()
+    private val begun = ByteArray(BLOCK)
 
     @Synchronized
     override fun read(position: Long, dst: ByteArray, off: Int, len: Int) {
@@ -118,15 +122,47 @@ class VerifyingSource(private val source: ByteSource, private val expected: Cont
         source.read(position, dst, off, len)
         readAny = true
         if (len == 0) return
-        val piece = hex(MessageDigest.getInstance("SHA-256").apply { update(dst, off, len) }.digest())
-        val key = position to len
-        if (position == hashed) {
-            digest.update(dst, off, len)
-            hashed += len
-            pieces[key] = piece
-        } else {
-            val first = pieces[key]
-            if (first != null && first != piece) throw SourceChangedException("bytes $position..${position + len} changed")
+        val again = minOf(position + len, hashed)
+        if (position < again) compare(position, again, dst, off)
+        val new = (position + len - again).toInt()
+        if (new > 0) hash(dst, off + len - new, new)
+    }
+
+    /** Take in the next [len] bytes in order. */
+    private fun hash(b: ByteArray, off: Int, len: Int) {
+        digest.update(b, off, len)
+        var o = off
+        var left = len
+        while (left > 0) {
+            val within = (hashed % BLOCK).toInt()
+            val n = minOf(left, BLOCK - within)
+            System.arraycopy(b, o, begun, within, n)
+            hashed += n
+            o += n
+            left -= n
+            if (within + n == BLOCK) blocks += sha256(begun)
+        }
+    }
+
+    /** The bytes [from] up to [to], just read into [b] from [off], against those of the first time. */
+    private fun compare(from: Long, to: Long, b: ByteArray, off: Int) {
+        var i = from / BLOCK
+        while (i * BLOCK < to) {
+            val start = i * BLOCK
+            val a = maxOf(from, start)
+            val e = minOf(to, start + BLOCK)
+            val same = if (i < blocks.size) {
+                // the rest of the block is read along, so what is compared is always all of it
+                val whole = ByteArray(BLOCK)
+                if (a > start) source.read(start, whole, 0, (a - start).toInt())
+                System.arraycopy(b, off + (a - from).toInt(), whole, (a - start).toInt(), (e - a).toInt())
+                if (e < start + BLOCK) source.read(e, whole, (e - start).toInt(), (start + BLOCK - e).toInt())
+                sha256(whole).contentEquals(blocks[i.toInt()])
+            } else {
+                (0 until (e - a).toInt()).all { b[off + (a - from).toInt() + it] == begun[(a - start).toInt() + it] }
+            }
+            if (!same) throw SourceChangedException("bytes $a..$e changed")
+            i++
         }
     }
 
@@ -135,18 +171,21 @@ class VerifyingSource(private val source: ByteSource, private val expected: Cont
         while (hashed < to) {
             val n = minOf(buf.size.toLong(), to - hashed).toInt()
             source.read(hashed, buf, 0, n)
-            digest.update(buf, 0, n)
-            hashed += n
+            hash(buf, 0, n)
         }
     }
 
-    /** Hash what wasn't read yet and compare with [expected]: [SourceChangedException] when it differs. */
+    /** Hash whatever wasn't read, then compare the whole: [SourceChangedException] when it differs. */
     @Synchronized
     fun verify() {
         if (!readAny) return
         catchUp(size)
         val got = hex(digest.digest())
         if (got != expected.hex) throw SourceChangedException("its content is now $got, not ${expected.hex}")
+    }
+
+    private companion object {
+        const val BLOCK = 256 * 1024
     }
 }
 
@@ -241,8 +280,17 @@ value class ObjectName private constructor(val value: String) {
 
         fun indexClock(name: ObjectName): Long? =
             name.value.removePrefix(INDEX_PREFIX).takeIf { it != name.value }
-                ?.removeSuffix(".json.enc")?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
-                ?.let { runCatching { java.lang.Long.parseUnsignedLong(it) }.getOrNull() }
+                ?.let(::clock)
+
+        /**
+         * The highest number a manifest is saved under. They go up by some ten thousand with each
+         * save, so a real library never comes near it; a file named with a higher one isn't a
+         * manifest (taken for one, its number would be the last there is).
+         */
+        const val MAX_CLOCK = 1L shl 53
+
+        private fun clock(rest: String): Long? = rest.removeSuffix(".json.enc").takeIf { it.length in 1..20 && it.all(Char::isDigit) }
+            ?.let { runCatching { java.lang.Long.parseUnsignedLong(it) }.getOrNull() }?.takeIf { it in 0..MAX_CLOCK }
 
         fun part(id: String): ObjectName {
             require(ManifestParts.isPartId(id)) { "bad part id" }
@@ -254,8 +302,7 @@ value class ObjectName private constructor(val value: String) {
 
         fun snapshotClock(name: ObjectName): Long? =
             name.value.removePrefix(SNAPSHOT_PREFIX).takeIf { it != name.value }
-                ?.removeSuffix(".json.enc")?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
-                ?.let { runCatching { java.lang.Long.parseUnsignedLong(it) }.getOrNull() }
+                ?.let(::clock)
     }
 }
 

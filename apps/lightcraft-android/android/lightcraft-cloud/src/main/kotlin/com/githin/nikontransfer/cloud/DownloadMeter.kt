@@ -109,6 +109,14 @@ class DownloadMeter(
         runCatching { save(out) }
     }
 
+    /** The library is gone from this device: forget its accounts. */
+    @Synchronized
+    fun clear() {
+        counts.clear()
+        limits = emptyMap()
+        dirty = false
+    }
+
     @Synchronized
     fun toJson(): ByteArray = toJsonLocked()
 
@@ -156,6 +164,8 @@ class MeteredProvider(
         meter.check(account, label, 0)
         return inner.get(remote, maxLen).also { meter.add(account, it.size.toLong()) }
     }
+
+    override fun aboutToRead(bytes: Long) = meter.check(account, label, bytes)
 
     override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
         meter.check(account, label, length.toLong())

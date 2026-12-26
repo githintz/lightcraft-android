@@ -76,7 +76,7 @@ class PlacementRulesTest {
         val json = """{"version":2,"mode":"share","future":{"x":1},"accounts":{"a":{"role":"backup","share":0.25,"order":2,"maxFileSize":100000000,"later":true},"b":{"role":"weird"}}}"""
         val r = PlacementRules.fromJson(json.toByteArray())
         assertEquals(SplitMode.SHARE, r.mode)
-        assertEquals(AccountRule(AccountRole.BACKUP, 0.25, 2, 100_000_000), r.rule("a"))
+        assertEquals(AccountRule(AccountRole.BACKUP, 0.25, 2, 100_000_000, more = kotlinx.serialization.json.JsonObject(mapOf("later" to kotlinx.serialization.json.JsonPrimitive(true)))), r.rule("a"))
         assertEquals(AccountRole.MAIN, r.rule("b").role, "an unknown role is a main account")
         val again = PlacementRules.fromJson(r.toJson())
         assertEquals(r, again)

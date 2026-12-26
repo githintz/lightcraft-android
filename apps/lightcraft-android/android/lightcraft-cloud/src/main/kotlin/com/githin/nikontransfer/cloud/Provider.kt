@@ -32,6 +32,9 @@ interface Provider {
      */
     fun put(name: ObjectName, data: ByteSource, onProgress: (Long) -> Unit = {}): RemoteRef
 
+    /** [bytes] of this account are about to be read, one part after another: a daily allowance that hasn't that much left refuses now, not halfway ([MeteredProvider]). */
+    fun aboutToRead(bytes: Long) {}
+
     /** The whole object; [CloudException.TooLarge] when it's over [maxLen]. */
     fun get(remote: RemoteRef, maxLen: Long): ByteArray
 

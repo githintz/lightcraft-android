@@ -21,6 +21,8 @@ class BlobReader(
     override val size: Long,
     private val fetch: (offset: Long, length: Int) -> ByteArray,
     private val cacheSegments: Int = 3,
+    /** Called before all of it is read ([Provider.aboutToRead]). */
+    private val whole: () -> Unit = {},
 ) : StoredReader {
     private val header: ByteArray
     private val fileKey: ByteArray
@@ -107,6 +109,7 @@ class BlobReader(
      * bytes written so far.
      */
     override fun copyTo(out: OutputStream, content: ContentId, onProgress: (Long) -> Unit) {
+        aboutToReadAll()
         val digest = MessageDigest.getInstance("SHA-256")
         var done = 0L
         for (i in 0 until segments) {
@@ -119,13 +122,15 @@ class BlobReader(
         if (hex(digest.digest()) != content.hex) corrupt("its content doesn't match the manifest (a damaged or swapped copy)")
     }
 
+    override fun aboutToReadAll() = whole()
+
     companion object {
         private const val LAST = 0x8000_0000L
 
         /** A reader over part-reads of [remote] on [provider]. */
         fun open(dataKey: Key, provider: Provider, remote: RemoteRef, plainSize: Long): BlobReader {
             val maxStored = BlobCrypto.encryptedLen(plainSize, BlobCrypto.MIN_SEGMENT)
-            return BlobReader(dataKey, plainSize, { offset, length -> provider.getRange(remote, offset, length, maxStored) })
+            return BlobReader(dataKey, plainSize, { offset, length -> provider.getRange(remote, offset, length, answerLimit(maxStored, length)) }, whole = { provider.aboutToRead(plainSize) })
         }
     }
 }

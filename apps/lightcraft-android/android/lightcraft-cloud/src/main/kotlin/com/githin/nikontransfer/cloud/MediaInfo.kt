@@ -141,7 +141,7 @@ object MediaInspector {
     // ---- TIFF (and RAW files built on it) ----
 
     /** [check]: look at each preview found (its first bytes), not only at where the file says it is. */
-    private class Tiff(private val src: ByteSource, private val base: Long, private val check: Boolean = true) {
+    private class Tiff(private val src: ByteSource, private val base: Long, private val check: Boolean = true, private val note: Boolean = false) {
         private var little = true
         private val previews = ArrayList<EmbeddedJpeg>()
         private var taken: String? = null
@@ -277,10 +277,11 @@ object MediaInspector {
 
         /** Nikon's maker note: "Nikon\0", a version, then a TIFF of its own whose tag 0x0011 is a preview IFD. */
         private fun makerNote(t: Tag) {
-            if (t.count < 18 || t.count > (16L shl 20)) return
+            // (a maker note inside a maker note: a file made to be followed for ever)
+            if (note || t.count < 18 || t.count > (16L shl 20)) return
             val sig = read(src, t.valueAt, 6) ?: return
             if (String(sig, Charsets.ISO_8859_1) != "Nikon\u0000") return
-            val inner = Tiff(src, t.valueAt + 10, check)
+            val inner = Tiff(src, t.valueAt + 10, check, note = true)
             val h = read(src, inner.base, 8) ?: return
             inner.little = h[0] == 'I'.code.toByte()
             if (!(h[0] == h[1] && (h[0] == 'I'.code.toByte() || h[0] == 'M'.code.toByte()))) return

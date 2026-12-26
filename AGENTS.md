@@ -201,6 +201,15 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Shared library update; moving to a new phone; pinned build steps (Claude, CI dev-74)
+- What and why: the shared library at 49c61d8 (Shutterkeep dev-138). When a phone is copied to a new one, LightCraft's library goes along but not the link to Shutterkeep (`res/xml/data_extraction_rules.xml`, the same
+  list as `Shutterkeep.forgetLink`: a new file of the link belongs in both); the new phone is linked with a code of its own. Build steps are fixed to exact versions. The old, unused copy of the
+  shared library at `apps/lightcraft-android/lightcraft-cloud` is gone (the one in use is `apps/lightcraft-android/android/lightcraft-cloud`).
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (sync), `app/src/main/AndroidManifest.xml`, `res/xml/data_extraction_rules.xml` (new), `.github/workflows/`.
+- Tests run / results: lightcraft-cloud 304 and the app's unit tests 114 pass.
+- Shared library: synced.
+- Not yet checked (needs phone): moving to a new phone.
+
 ### 2026-12-25 — The desktop's newer engine: Lightroom presets as bright as in Lightroom (Claude, CI dev-73)
 - What and why: the owner wants presets that work in LightCraft and Lightroom alike. The desktop's engine has its sliders, curves, colour mixer and grading fitted to Adobe's own output since process V18, so the
   engine was brought from v0.20.0 to the desktop's `main` (`d6ba082`, process V31) and its rendering taken over whole; section 4b lists what of ours stays and how to update again.

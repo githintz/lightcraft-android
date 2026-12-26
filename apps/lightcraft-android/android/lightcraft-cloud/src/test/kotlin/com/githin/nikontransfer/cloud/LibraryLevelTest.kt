@@ -56,8 +56,8 @@ class LibraryLevelTest {
         assertEquals(Requires(1, newer), changed.requires)
         assertEquals(Requires(1, newer), Links.open(Links.seal(changed, link.id, link.key), link.id, link.key).requires)
         assertEquals(Requires(1, newer), changed.withoutLink(link.id).withoutLinks().requires)
-        // a level that can't be read is 1
-        assertEquals(Requires(), Requires.fromJson(buildJsonObject { put("read", JsonPrimitive("x")); put("write", JsonPrimitive(-4)) }))
+        // a level that can't be read is a newer version's
+        assertEquals(Requires(Requires.UNKNOWN, 1), Requires.fromJson(buildJsonObject { put("read", JsonPrimitive("x")); put("write", JsonPrimitive(-4)) }))
     }
 
     @Test

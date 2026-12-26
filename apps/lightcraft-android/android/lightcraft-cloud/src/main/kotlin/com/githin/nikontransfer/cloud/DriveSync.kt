@@ -1844,7 +1844,7 @@ class DriveSync private constructor(
         fleet.unusedParts()?.let { writeAtomic(File(dir, UNUSED_PARTS_FILE), it) }
         val metaNow = metaNow()
         if (metaSaved?.items != metaNow.items) {
-            writeAtomic(File(dir, DriveMeta.FILE), metaNow.toJson())
+            metaNow.saveLocal(dir, fleet.dataKey)
             metaSaved = metaNow
         }
         writeAtomic(File(dir, DIRTY_FILE), if (changes != saved) byteArrayOf(1) else byteArrayOf(0))
@@ -1988,7 +1988,7 @@ class DriveSync private constructor(
             val purgeRecords = HashSet<Pair<String, String>>()
             if (localDir != null) {
                 LocalManifest.load(localDir, vault.dataKey, parts)?.let { manifest = it }
-                File(localDir, DriveMeta.FILE).takeIf { it.isFile }?.let { f -> runCatching { meta.merge(DriveMeta.fromJson(f.readBytes())) } }
+                DriveMeta.loadLocal(localDir, vault.dataKey)?.let(meta::merge)
                 dirty = File(localDir, DIRTY_FILE).takeIf { it.isFile }?.readBytes()?.firstOrNull() == 1.toByte()
                 File(localDir, PURGE_FILE).takeIf { it.isFile }?.let { f ->
                     runCatching {
@@ -2106,6 +2106,11 @@ class DriveSync private constructor(
         internal fun writeAtomic(f: File, data: ByteArray) {
             val tmp = File(f.parentFile, ".${f.name}.tmp")
             tmp.writeBytes(data)
+            replace(tmp, f)
+        }
+
+        /** [tmp] in the place of [f], in one step. */
+        internal fun replace(tmp: File, f: File) {
             try {
                 Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {

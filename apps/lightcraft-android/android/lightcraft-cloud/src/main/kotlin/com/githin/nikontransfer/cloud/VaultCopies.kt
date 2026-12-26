@@ -65,7 +65,7 @@ object VaultCopies {
         val m = theirs.mergedWith(mine)
         val keep = theirs.accounts.associateBy { it.id }
         // mergedWith lets the other copy's credentials win: here the accounts' copy is the newer one
-        return Vault(m.dataKey, m.accounts.map { keep[it.id] ?: it }, m.removed, m.links, m.requires)
+        return Vault(m.dataKey, m.accounts.map { keep[it.id] ?: it }, m.removed, m.links, m.requires, m.more)
     }
 
     /** The key-derivation settings [sealed] was made with, when they are ones the phone accepts. */
