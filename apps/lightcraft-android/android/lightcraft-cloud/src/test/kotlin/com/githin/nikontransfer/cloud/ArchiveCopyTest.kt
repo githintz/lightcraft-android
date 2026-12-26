@@ -6,6 +6,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -21,6 +22,7 @@ class ArchiveCopyTest {
         override val info = inner.info.copy(provider = "folder-$account")
         @Volatile var read: (String) -> CloudException? = { null }
         @Volatile var store: (String) -> CloudException? = { null }
+        @Volatile var quota: () -> Quota = { inner.quota() }
         @Volatile var damage = false
         @Volatile var slow = 0L
         val made = CopyOnWriteArrayList<MarkedCopy>()
@@ -28,6 +30,7 @@ class ArchiveCopyTest {
         val atOnce = AtomicInteger()
         @Volatile var most = 0
 
+        override fun quota(): Quota = quota.invoke()
         override fun getRange(remote: RemoteRef, offset: Long, length: Int, maxLen: Long): ByteArray {
             read(remote.key)?.let { throw it }
             most = maxOf(most, atOnce.incrementAndGet())
@@ -324,6 +327,23 @@ class ArchiveCopyTest {
         assertEquals(3, phone.copies().size)
         assertEquals(900_000, w.left)
         assertEquals(ArchiveState.DONE, copier().run().state)
+    }
+
+    @Test
+    fun `an account that can't be asked how much room it has isn't called full`() {
+        val phone = Phone()
+        phone.plan(ArchivePlan())
+        val sync = open(server)
+        sync.fleet.account(phone.b)!!.let { it.settings = it.settings.copy(cap = null); it.quota = null }
+        val b = drives.getValue(server to phone.b)
+        b.quota = { throw CloudException.Transient("no connection") }
+        assertFailsWith<CloudException.Transient> { copier(sync = sync).run() }
+        b.quota = { throw CloudException.Denied("signed out") }
+        assertEquals("signed out", assertFailsWith<CloudException.Denied> { copier(sync = sync).run() }.message)
+        assertTrue(phone.copies().isEmpty())
+        b.quota = { Quota(10L shl 30, 0) }
+        assertEquals(ArchiveState.DONE, copier(sync = sync).run().state)
+        assertEquals(phone.before, phone.archive())
     }
 
     @Test

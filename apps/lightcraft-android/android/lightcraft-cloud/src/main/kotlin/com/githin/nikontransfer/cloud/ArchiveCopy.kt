@@ -65,7 +65,7 @@ class ArchiveCopy(
     /** Accounts that took nothing more in this run. */
     private val full = HashSet<String>()
 
-    /** Copy until there is a reason not to; what was said last. [CloudException.Transient] when the library itself can't be reached. */
+    /** Copy until there is a reason not to; what was said last. [CloudException.Transient] when the library itself, or the account to copy to, can't be reached. */
     fun run(): ArchiveWork {
         val before = book.own()
         work = (before ?: ArchiveWork(ArchiveState.READY, 0)).copy(error = null, until = 0, left = 0, job = job)
@@ -79,7 +79,13 @@ class ArchiveCopy(
         roll(day)
         settled = counted
         if (allowance(plan) <= 0) return tomorrow(day)
-        fleet.refreshQuotas()
+        val unread = fleet.refreshQuotas().toMap()
+        // an account that couldn't be asked how much room it has looks full, and mustn't be called that
+        // (nor can a record be stored there to say so: the caller tells why)
+        val to = fleet.archiveAccounts().mapNotNull { fleet.account(it) }
+        if (to.isNotEmpty() && to.all { it.quota == null && it.settings.cap == null }) {
+            throw to.firstNotNullOfOrNull { unread[it.id] } ?: CloudException.Transient("${to.first().provider.info.label} didn't say how much room it has")
+        }
         // (taking over from another device: what that one made last, too)
         find(if (before != null && before.state != ArchiveState.READY) before.at else listOfNotNull(status.work?.at, status.server?.at, plan.at).min().coerceAtLeast(now() - FIND_MOST))
 

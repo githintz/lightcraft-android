@@ -202,6 +202,12 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-26 — Shared library update 2 (Claude, no build)
+- What and why: copying photos to a main account stops with the real reason when that account couldn't be asked how much room it has. Nothing changes in this app.
+- Files: `apps/lightcraft-android/android/lightcraft-cloud/` (synced), `AGENTS.md`.
+- Tests run / results: app unit tests pass.
+- Not yet checked: nothing.
+
 ### 2026-12-26 — Shared library update (Claude, no build)
 - What and why: Shutterkeep can have photos it reads in place copied to a main account. Nothing changes in this app: such photos are then read from that copy, by the order the shared library already had.
 - Files: `apps/lightcraft-android/android/lightcraft-cloud/` (synced), `AGENTS.md`.
