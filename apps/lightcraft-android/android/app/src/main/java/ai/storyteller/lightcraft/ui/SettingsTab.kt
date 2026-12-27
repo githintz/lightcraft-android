@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import ai.storyteller.lightcraft.core.rawAddOn
 import ai.storyteller.lightcraft.search.PhotoSearch
 import ai.storyteller.lightcraft.shutterkeep.BatchSaveWorker
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
@@ -152,6 +153,7 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
                         LkRow(LkIcon.Send, if (gathering) "Gathering the log…" else "Share the log", "File names and dates, never passwords or keys") {
                             if (!gathering) ai.storyteller.lightcraft.engine.AppLog.share(context, scope) { gathering = it }
                         }
+                        if (remember { rawAddOn() } != null) LkRow(LkIcon.Camera, "Reads High Efficiency RAWs", "This copy is for personal use only: don't pass it on")
                         LkRow(LkIcon.Info, "About and licences") { onPage("about") }
                     }
                     Spacer(Modifier.height(24.dp))

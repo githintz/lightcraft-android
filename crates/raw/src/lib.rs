@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod add_on;
 mod binned;
 mod bridge;
 pub mod color;
@@ -50,6 +51,7 @@ pub mod spectral;
 mod wb_estimate;
 mod white;
 
+pub use add_on::{Plain, add_on, set_add_on};
 pub use convert::{dng_lacks_analog_balance, is_supported_downsized_sony_arw};
 pub use craft_raw::{
     BlackLevel, Cfa, MAX_SAMPLES, PREVIEW_PREFIX, PreviewColorSpace, PreviewRange, RawData, RawError, RawFormat, Rect, Result, SemanticMask,
@@ -151,6 +153,9 @@ pub(crate) enum Mode {
 fn decode_with(bytes: &[u8], mode: Mode) -> Result<RawImage> {
     if probe(bytes).is_none() {
         return Err(RawError::NotRaw);
+    }
+    if let Some(plain) = add_on::plain(bytes, mode == Mode::Full) {
+        return convert::decode(&plain?, mode);
     }
     convert::decode(bytes, mode)
 }

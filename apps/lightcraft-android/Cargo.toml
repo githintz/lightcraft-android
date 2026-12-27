@@ -16,6 +16,8 @@ workspace = true
 
 [dependencies]
 lightcraft-engine = { workspace = true }
+# which decoders there are (add_ons.rs)
+lightcraft-raw = { workspace = true }
 # the view ↔ photo mapping (an affine) for the tools that act on the photo
 lightcraft-geom = { workspace = true }
 # the point curves' spline, for the Curve tool to draw them as the engine applies them

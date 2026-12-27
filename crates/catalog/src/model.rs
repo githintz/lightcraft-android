@@ -561,17 +561,22 @@ pub const SENSOR_PROMOTION_STAMP: &str = "sensor-promoted";
 /// The [`Photo::preview_checked`] stamp for a `preview_only` decided by this build: its version
 /// when the photo is preview-only, empty otherwise.
 pub fn preview_stamp(preview_only: &Option<String>) -> String {
-    if preview_only.is_some() { APP_VERSION.to_string() } else { String::new() }
+    if preview_only.is_some() { preview_check_version("") } else { String::new() }
 }
 
-fn preview_check_version(format: &str) -> &'static str {
-    if format.eq_ignore_ascii_case("orf") { lightcraft_raw::ORF_DECODER_VERSION } else { APP_VERSION }
+/// (a decoder the app brought along counts too: photos looked at without it are looked at again, and the other way round)
+fn preview_check_version(format: &str) -> String {
+    match lightcraft_raw::add_on() {
+        _ if format.eq_ignore_ascii_case("orf") => lightcraft_raw::ORF_DECODER_VERSION.to_string(),
+        Some(name) => format!("{APP_VERSION}+{name}"),
+        None => APP_VERSION.to_string(),
+    }
 }
 
 /// A fresh probe's stamp using the format it actually found, including supported ORFs.
 /// ORFs follow the decoder identity so an upgrade within the same app version is rechecked.
 pub fn preview_stamp_for(format: &str, preview_only: &Option<String>) -> String {
-    if format.eq_ignore_ascii_case("orf") { preview_check_version(format).to_string() } else { preview_stamp(preview_only) }
+    if format.eq_ignore_ascii_case("orf") { preview_check_version(format) } else { preview_stamp(preview_only) }
 }
 
 impl Photo {

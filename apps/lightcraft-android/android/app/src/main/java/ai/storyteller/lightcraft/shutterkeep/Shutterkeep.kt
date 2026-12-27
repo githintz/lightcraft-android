@@ -241,6 +241,7 @@ object Shutterkeep {
         editsStateDir(context).deleteRecursively()
         CloudLibrary.forgetTrips(context)
         CullSync.clear(context)
+        RawAgain.clear(context)
         prefs(context).edit().remove("linkCode").putString("lastLibrary", was).commit()
         runCatching { keyStore().deleteEntry(KEY_ALIAS) }
         update(context) { it.copy(linked = false, accounts = emptyList(), skipped = emptyList(), readOnly = false) }

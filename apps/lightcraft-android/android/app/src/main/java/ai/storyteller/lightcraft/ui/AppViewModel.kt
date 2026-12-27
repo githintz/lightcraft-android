@@ -36,6 +36,7 @@ import ai.storyteller.lightcraft.engine.Engine
 import ai.storyteller.lightcraft.engine.PhotoFiles
 import ai.storyteller.lightcraft.engine.toImageBitmap
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
+import ai.storyteller.lightcraft.shutterkeep.RawAgain
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
@@ -1024,6 +1025,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         profiles = pf
                     }
                     launch { renderDetails(e) }
+                    // raws this version can read and the last one couldn't
+                    launch { if (runCatching { withContext(Dispatchers.IO) { RawAgain.readAgain(getApplication(), e) } }.getOrDefault(0) > 0) refreshPhotos() }
                     launch(Dispatchers.IO) {
                         // the pixels of removed objects no edit has needed for a month
                         delay(CLEAN_AFTER_MS)
@@ -2811,6 +2814,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val linked = Shutterkeep.linked(app)
         say(if (linked) "Saving ${chosen(ids.size)}. They go to Shutterkeep one by one." else "Saving ${chosen(ids.size)} to Pictures/LightCraft")
         if (selecting) endSelecting()
+    }
+
+    /** Saved [files] made again from their raws and put in place of the old ones, in the background ([RawAgain]). */
+    fun replaceFromRaw(files: List<RawAgain.Saved>) {
+        if (files.isEmpty()) return
+        RawAgain.start(getApplication(), files, exportChoice.json())
+        say(if (files.size == 1) "Making ${files[0].name} again from the RAW" else "Making ${files.size} files again from their RAWs, one by one")
     }
 
     // ------------------------------------------------------------- choosing photos one by one

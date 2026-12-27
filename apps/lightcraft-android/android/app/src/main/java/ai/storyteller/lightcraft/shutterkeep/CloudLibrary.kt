@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import ai.storyteller.lightcraft.core.rawAddOn
 import com.githin.nikontransfer.cloud.MergeKind
 import com.githin.nikontransfer.cloud.MergeState
 import ai.storyteller.lightcraft.core.CloudPhoto
@@ -345,6 +346,7 @@ object CloudLibrary {
         val made = SkAlbums.build(media, folders, photoOf::get)
         makeStacks(context, sync, media, photoOf)
         albums.value = made
+        RawAgain.lookLater(context, sync, media.items, photoOf::get)
         // kept, so the next start shows them at once
         runCatching { KeptAlbums.write(albumsFile(context), made) }.onFailure { Log.w(TAG, "keeping the albums", it) }
     }
@@ -1410,13 +1412,14 @@ object CloudLibrary {
 
     /**
      * As much of library file [entry] as a merge needs, in [target]: all of it ([downloadEntry]), or
-     * of a High Efficiency NEF its front ([MergeFiles.front]), the rest left empty. Returns the bytes downloaded.
+     * of a High Efficiency NEF its front ([MergeFiles.front]), the rest left empty, when its raw data
+     * can't be read anyway. Returns the bytes downloaded.
      */
     suspend fun downloadForMerge(context: Context, entry: String, target: File): Long = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         try {
             val job = currentCoroutineContext()
-            MergeFiles.front(library(app, fresh = false), entry, target) { job.ensureActive() }?.let { return@withContext it }
+            if (rawAddOn() == null) MergeFiles.front(library(app, fresh = false), entry, target) { job.ensureActive() }?.let { return@withContext it }
         } catch (e: CloudException) {
             Log.i(TAG, "all of ${target.name} instead of its front: $e")
         }

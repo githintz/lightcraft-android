@@ -47,6 +47,7 @@ fun EditsTab(vm: AppViewModel, onSearch: () -> Unit, modifier: Modifier = Modifi
     val link by remember { Shutterkeep.state(context) }.collectAsState()
     val saving by remember { BatchSaveWorker.left() }.collectAsState(0)
     var looking by remember { mutableStateOf(false) }
+    var replacing by remember { mutableStateOf(false) }
     Column(modifier) {
         val n = d.counts.toEdit
         LkHeader("Edits", if (n == 0) "No picks wait for an edit" else if (n == 1) "1 pick waits for an edit" else "${"%,d".format(n)} picks wait for an edit") {
@@ -85,6 +86,7 @@ fun EditsTab(vm: AppViewModel, onSearch: () -> Unit, modifier: Modifier = Modifi
                         }
                     }
                 }
+                item(key = "again") { RawAgainCard(vm) { replacing = true } }
                 if (d.lately.isEmpty()) {
                     if (d.toEdit.isEmpty()) item(key = "none") { LkEmpty("Nothing to edit yet", "Pick the photos you like (Choose photos in a trip, or hold a photo › Rate). They wait here for their edit.", Modifier.fillMaxWidth()) }
                 } else {
@@ -102,6 +104,7 @@ fun EditsTab(vm: AppViewModel, onSearch: () -> Unit, modifier: Modifier = Modifi
             }
         }
     }
+    OverlayHost(replacing.takeIf { it }) { RawAgainSheet(vm) { replacing = false } }
     OverlayHost(looking.takeIf { it }) {
         LkSheet({ looking = false }, top = { LkText("Edits without a file", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), size = 17, weight = FontWeight.SemiBold) }) {
             d.unfiled.take(LOOK_AT).chunked(4).forEach { row ->

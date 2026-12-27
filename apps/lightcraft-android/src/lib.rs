@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 uniffi::setup_scaffolding!();
 
+mod add_ons;
 mod parts;
 mod removal;
 pub use parts::{PartsFinder, PartsModel, PartsPerson, PartsStep, parts_begin, parts_edge, parts_has};
@@ -69,6 +70,19 @@ fn kelvin_from_preview(d: &lightcraft_engine::develop::DevelopSettings, info: &l
     d.wb.mode = WbMode::Custom;
     d.wb.scale = WbScale::Kelvin;
     Some(d)
+}
+
+/// A photo's saved versions with [`kelvin_from_preview`] done to each; none when there was nothing to do.
+fn versions_from_preview(versions: &[catalog::Version], info: &lightcraft_engine::pipeline::SourceInfo) -> Option<Vec<catalog::Version>> {
+    let mut out = versions.to_vec();
+    let mut carried = false;
+    for v in &mut out {
+        if let Some(d) = kelvin_from_preview(&v.settings, info) {
+            v.settings = d.into();
+            carried = true;
+        }
+    }
+    carried.then_some(out)
 }
 
 /// The long edge (px) of the original that a preview `long` px long was made from: a camera's full-size
@@ -665,6 +679,7 @@ impl MobileSession {
         if !std::path::Path::new(&dir).is_absolute() {
             return Err(MobileError::Library(format!("the library folder must be an absolute path, not `{dir}`")));
         }
+        add_ons::install();
         // the phone's own time for imports, edits and versions (the engine's default is a fixed test date)
         let mut s = Session::new().with_fs().with_system_clock();
         s.open_library(&dir, seed_demo).map_err(|e| MobileError::Library(e.to_string()))?;
@@ -1343,7 +1358,28 @@ impl MobileSession {
         } else if let Some(d) = kelvin_from_preview(&p.develop, &lightcraft_engine::media::source_info(&p)) {
             s.apply_unrecorded(catalog::Op::SetDevelop { id: PhotoId(id), settings: d.into(), label: "White Balance".into(), edited: p.edited.clone() })?;
         }
+        // the photo's saved versions (its variants) were made on the preview too
+        if let Some(versions) = versions_from_preview(&p.versions, &lightcraft_engine::media::source_info(&p)) {
+            s.apply_unrecorded(catalog::Op::SetVersions { id: PhotoId(id), versions })?;
+        }
         Ok(())
+    }
+
+    /// The photos shown from the picture inside their raw because no decoder read it, last looked at by another
+    /// version of the app or without the decoder it has now, whose files are here: [`Self::cloud_original_arrived`]
+    /// (whichever way they came in) has them read again.
+    pub fn raws_to_read_again(&self) -> Vec<u64> {
+        let stale: Vec<(u64, String)> = {
+            let s = self.lock();
+            let unread = s.catalog.photos().filter(|p| !p.deleted && p.kind == MediaKind::Raw && p.preview_only.is_some() && p.preview_only_stale());
+            unread
+                .filter_map(|p| match &p.source {
+                    catalog::Source::File { path } => Some((p.id.0, path.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        stale.into_iter().filter(|(_, path)| std::path::Path::new(path).is_file()).map(|(id, _)| id).collect()
     }
 
     /// Photo `id`'s edit as an edit record carries it to the user's other devices.
@@ -1922,6 +1958,13 @@ fn develop_control(c: &ControlSpec, value: f64) -> DevelopControl {
         value,
         track: c.track.into(),
     }
+}
+
+/// The decoder this build of the app brings along for raws LightCraft itself can't read, by name; none as a rule.
+#[uniffi::export]
+pub fn raw_add_on() -> Option<String> {
+    add_ons::install();
+    lightcraft_raw::add_on().map(str::to_owned)
 }
 
 /// White balance modes in the Color panel's order (for rendered files it lists As Shot, Auto and

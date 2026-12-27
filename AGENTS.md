@@ -183,6 +183,7 @@ desktop's as a whole, processes V1 to V31, so an edit looks the same on both. On
 | `crates/engine/src/{merge,memory}.rs`, `crates/merge` | merges within the phone's memory, from camera pictures (`Frame::camera_curve`: the light under the usual camera curve is merged, and the DNG names that curve), with the camera's white |
 | `crates/engine/src/export/` (border, encoding), `crates/geom/src/crop.rs`, `cmd/develop.rs` | the phone's export and crop, `version.set`, `Session::first_edit_on_latest`, a preset moving a photo to the latest process |
 | `crates/engine/src/smart.rs`, `crates/gpu/src/ctx.rs` | a marked rendered smart preview (`stand_in`) serves a raw that isn't on the phone; the GPU's pixel limit |
+| `crates/raw/src/add_on.rs`, `apps/lightcraft-android/src/add_ons.rs` | a place for a decoder brought along by somebody's own build, for raws the engine recognises but can't read. **Empty here, and it stays so** (CI checks it): no such decoder goes into this public repository or its builds |
 | left out: `agent_settings.rs`, `craft-control`, `dirs` | desktop only (and `dirs` brings an MPL-2.0 crate) |
 
 To update: in a scratch repository commit the desktop's old state (`d6ba082`), then its new state on one branch and this repository's `crates/` etc. on another, and merge the two. Then run every crate's tests
@@ -226,6 +227,23 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### YYYY-MM-DD — <short title> (<agent>, <build e.g. dev-23>)
+- What and why:
+- Files:
+- Tests run / results:
+- Not yet checked (needs a phone):
+```
+
+### 2026-12-27 — A place for a decoder of one's own; saved files made again from the raw (Claude, CI dev-87)
+- What and why: a hook. `lightcraft_raw::set_add_on` takes a function that rewrites a raw the engine can't read as one it can; everything else (white balance, crop, colour, merges, looks) then works as for any raw. This repository has none and its builds behave as before; CI fails when one gets in ("No raw decoder from outside").
+- With one: photos shown from the camera's picture until now are read again when the app starts (`raws_to_read_again`, `RawAgain.readAgain`; the stamp in `preview_checked` names the add-on), originals for merges and looks are downloaded whole, and Settings says that the copy is for personal use.
+- Files saved from the camera's JPEG can be made again from the raw (`shutterkeep/RawAgain.kt`, `ui/RawAgainViews.kt`): a card in Edits, a list with ticks, a bar over the open photo. A file is only offered when its own Software tag says LightCraft made it, without the add-on's name (exports carry "LightCraft+<name>" when developed by one), its original is a High Efficiency NEF, and it isn't read in place. The new file keeps the name and size; the old one goes to the trash. If the raw couldn't be read after all, nothing is replaced.
+- Fixed on the way, for every raw: a saved variant's white balance, set on the preview, is carried over to the raw when the original arrives, as the edit's own always was (`versions_from_preview`).
+- Files: `crates/raw/src/add_on.rs` (new), `lib.rs`; `crates/catalog/src/model.rs`; `crates/engine/src/export/encoding.rs`; bridge `add_ons.rs` (new), `lib.rs`; app `RawAgain.kt`, `RawAgainViews.kt` (new), `BatchSaveWorker.kt`, `CloudLibrary.kt`, `MergeWorker.kt`, `HandMerge.kt`, `Shutterkeep.kt`, `AppViewModel.kt`, `EditsTab.kt`, `EditorScreen.kt`, `SettingsTab.kt`; `.github/workflows/android.yml`. Tests: `crates/raw/tests/add_on.rs` (new), `RawAgainTest` (new, 6), +1 in the bridge.
+- Tests run / results: engine (4,180), bridge (39), raw (131, one new: `crates/raw/tests/add_on.rs`), catalog (600), merge program and app unit tests (195, 6 new in `RawAgainTest`) pass. In a scratch copy with an add-on (not committed): the card, list and bar drawn for phone and tablet, upright and sideways; and a whole made-up library, where only the one right file of three was offered, made again at its old size and put in place of the old one, which went to the trash.
+- Shared library synced: no change.
+- Not yet checked (needs phone): ROADMAP 0zzzk in storage-distributor.
+
 ### 2026-12-27 — What hangs on a wire goes with it, and no crumbs in the sky (Claude, CI dev-86)
 - What and why: the owner's photo of a church with tram wires: "The result is still not clean". Three things. (1) Hangers, clamps and Y-shaped fittings on a wire in the sky are found and belong to that wire's area (`Line.beside`, `removal/hanging.rs`): small dark or shiny things that touch it. What goes on down to a roof or mast (`stands`) stays. (2) A wire that leaves the sky behind a spire or arch is found again on the other side (`Hunt::leap`), and the piece in front of the spire is offered with it. (3) Where lines cross, the filling left specks: each line kept a bit because of the soft rim of the next one (`sky.rs` › `crumbs`), and both faded out along the seam between them, since every place belongs to one line only (`found::apart`); a line now reaches 5 pixels into the next one (`SEAM`).
 - The arm of a street lamp was ticked as a wire; now it is only offered (`leave_lamps`).
@@ -538,13 +556,6 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Files: `shutterkeep/MergeWorker.kt`, `lightcraft-cloud/` (synced from 99fe2a2).
 - Tests run / results: app unit tests and the shared library's pass.
 - Not yet checked (needs phone): Shutterkeep's ROADMAP 0zzl.
-
-### YYYY-MM-DD — <short title> (<agent>, <build e.g. dev-23>)
-- What and why:
-- Files:
-- Tests run / results:
-- Not yet checked (needs a phone):
-```
 
 ### 2026-12-24 — The merge engine as a program; merges shared between devices (Claude, CI dev-63)
 - What and why: for Shutterkeep's worker, which makes HDR merges on a Linux computer. New `apps/lightcraft-merge` (package

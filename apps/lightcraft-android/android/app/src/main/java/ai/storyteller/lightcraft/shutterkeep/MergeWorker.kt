@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import ai.storyteller.lightcraft.core.MobileSession
+import ai.storyteller.lightcraft.core.rawAddOn
 import ai.storyteller.lightcraft.engine.AppLog
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -597,7 +598,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
             if (got.any { it == null }) return null
             val all = got.filterNotNull()
-            return SmallPhotos(all.map { it.first }, all.sumOf { it.second.downloaded }, all.any { it.second.highEfficiency })
+            return SmallPhotos(all.map { it.first }, all.sumOf { it.second.downloaded }, rawAddOn() == null && all.any { it.second.highEfficiency })
         }
 
         internal fun safeName(name: String) = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")

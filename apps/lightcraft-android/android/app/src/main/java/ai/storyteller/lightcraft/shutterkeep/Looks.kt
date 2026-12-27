@@ -349,7 +349,7 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     private suspend fun download(job: LookJob, dir: File): File = fetch(job.entry, dir)
 
-    /** Library file [entry] (of a High Efficiency NEF only the front, with the camera's JPEG: more of it can't be read). */
+    /** Library file [entry] ([CloudLibrary.downloadForMerge]: only what can be read of it). */
     private suspend fun fetch(entry: String, dir: File): File {
         val name = CloudLibrary.nameOf(app, entry) ?: throw CloudException.NotFound(entry)
         val f = File(File(dir, "in/" + System.nanoTime().toString(36)), name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").ifBlank { "photo" })

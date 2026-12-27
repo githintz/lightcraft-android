@@ -3205,6 +3205,7 @@ dependencies = [
  "lightcraft-color",
  "lightcraft-engine",
  "lightcraft-geom",
+ "lightcraft-raw",
  "log",
  "serde",
  "serde_json",

@@ -54,8 +54,16 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 try {
                     if (name != null) {
                         if (CloudLibrary.cloudOnly(app, id)) CloudLibrary.download(app, engine, id)
-                        val file = engine.session.export(id.toULong(), job.options)
                         val entry = CloudLibrary.records(app).forPhoto(id)?.entry
+                        if (RawAgain.nameIn(job.options) != null) {
+                            check(entry != null && Shutterkeep.linked(app)) { "it is no longer in the Shutterkeep library" }
+                            val (file, bytes) = RawAgain.make(app, engine, id, job.options)
+                            Shutterkeep.save(app, file, bytes, forEntry = entry, replace = true)
+                            remove(app, job)
+                            done++
+                            continue
+                        }
+                        val file = engine.session.export(id.toULong(), job.options)
                         if (entry != null && Shutterkeep.linked(app)) Shutterkeep.save(app, file.fileName, file.bytes, forEntry = entry) else PhotoFiles.saveToPictures(app, file)
                     }
                 } catch (e: CancellationException) {
@@ -127,9 +135,15 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         private fun remove(context: Context, job: Job) = change(context) { it - job }
 
+        /** The files to be made again ([RawAgain]) that wait here: whose, and their names. */
+        internal fun again(context: Context): List<Pair<Long, String>> = read(context).mapNotNull { j -> RawAgain.nameIn(j.options)?.let { j.photo to it } }
+
         /** Save [photos] as [options] say, after those already waiting. */
-        fun start(context: Context, photos: List<Long>, options: String) {
-            change(context) { before -> (before + photos.map { Job(it, options) }).distinct() }
+        fun start(context: Context, photos: List<Long>, options: String) = start(context, photos.map { Job(it, options) })
+
+        /** Do [jobs] after those already waiting. */
+        internal fun start(context: Context, jobs: List<Job>) {
+            change(context) { before -> (before + jobs).distinct() }
             left.value = read(context).size
             val request = OneTimeWorkRequestBuilder<BatchSaveWorker>().setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
             WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)

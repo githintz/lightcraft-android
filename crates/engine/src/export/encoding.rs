@@ -436,6 +436,16 @@ pub fn removes_location(_photo: &lightcraft_catalog::Photo, _catalog: &lightcraf
     o.remove_location
 }
 
+/// The program an export of `photo` names as its maker: with the decoder the app brought along, when it has one and the
+/// photo is developed from its raw data. A file without it, of a raw only that decoder reads, was made from the
+/// picture inside the raw.
+fn made_with(photo: &lightcraft_catalog::Photo) -> String {
+    match lightcraft_raw::add_on() {
+        Some(name) if photo.develops_raw() => format!("LightCraft+{name}"),
+        _ => "LightCraft".into(),
+    }
+}
+
 /// The metadata to embed for `photo` under `o.metadata` / `o.remove_location`. `None` = embed nothing.
 /// `o.rights` replaces the rights fields (creator, notice, status, terms, URL) under every policy that embeds them.
 /// Keywords follow the catalog's keyword list (`Catalog::export_keywords`).
@@ -449,7 +459,7 @@ pub fn export_metadata(photo: &lightcraft_catalog::Photo, catalog: &lightcraft_c
         usage_terms: text(&m.usage_terms),
         copyright_url: text(&m.copyright_url),
         artist: text(&m.creator),
-        software: Some("LightCraft".into()),
+        software: Some(made_with(photo)),
         ..Default::default()
     };
     if let Some(r) = &o.rights {

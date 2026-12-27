@@ -983,6 +983,26 @@ fn a_kelvin_white_balance_leaves_a_previews_colours_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The variants of a photo were made on its preview as well: those with a white balance of their own are carried
+/// over too, the others stay as they are.
+#[test]
+fn a_saved_versions_white_balance_is_carried_over_too() {
+    use lightcraft_engine::develop::{DevelopSettings, WbScale};
+    use lightcraft_engine::pipeline::SourceInfo;
+    let raw = SourceInfo { raw: true, as_shot_temp: 5200.0, as_shot_tint: 4.0, ..Default::default() };
+    let version = |name: &str, d: DevelopSettings| catalog::Version { name: name.into(), created: "2026-12-27".into(), settings: d.into(), auto: false };
+    let plain = version("Variant · Soft", DevelopSettings::default());
+    assert!(versions_from_preview(std::slice::from_ref(&plain), &raw).is_none(), "nothing to carry over");
+    let mut warm = DevelopSettings::default();
+    warm.wb.mode = WbMode::Custom;
+    warm.wb.temp = 7500.0;
+    let out = versions_from_preview(&[plain.clone(), version("Variant · Warm", warm)], &raw).unwrap();
+    assert_eq!(out[0], plain);
+    assert_eq!((out[1].name.as_str(), out[1].settings.wb.scale), ("Variant · Warm", WbScale::Kelvin));
+    assert!(out[1].settings.wb.temp > 5200.0, "still warmer than as shot: {}", out[1].settings.wb.temp);
+    assert!(versions_from_preview(&out, &raw).is_none(), "once");
+}
+
 /// A white balance set on a cloud photo's preview (relative: 6500 K / 0 is as shot) becomes the
 /// Kelvin value that looks the same on its raw; as shot, Kelvin values and relative raws are left.
 #[test]

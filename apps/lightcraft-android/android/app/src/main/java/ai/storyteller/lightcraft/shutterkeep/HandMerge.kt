@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import ai.storyteller.lightcraft.core.rawAddOn
 import android.content.Context
 import android.util.Log
 import com.githin.nikontransfer.cloud.CloudException
@@ -466,7 +467,7 @@ object HandMerge {
                                 val name = "%s-%s".format(java.util.Locale.ROOT, s.entry.hashCode().toUInt().toString(16), MergeWorker.safeName(s.name))
                                 val f = File(File(dir, if (small) MergeWorker.SMALL else "originals"), name)
                                 val part = if (small) CloudLibrary.downloadForPreview(app, s.entry, f) else null
-                                if (part?.highEfficiency == true) highEfficiency = true
+                                if (part?.highEfficiency == true && rawAddOn() == null) highEfficiency = true
                                 // (not laid out for that: all of it)
                                 if (part == null && !f.isFile) CloudLibrary.downloadForMerge(app, s.entry, f)
                                 s to f

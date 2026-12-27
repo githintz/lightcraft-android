@@ -1845,6 +1845,9 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             // the edited part's tools against the left edge, their foot level with the column's (the reference's)
             if (ed.placing == null) MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp).then(hiddenBefore))
         }
+        if (ed.tool != MainTool.MASKING && ed.tool != MainTool.REMOVE && ed.tool != MainTool.CROP && !ed.immersive && !curving && ed.state?.previewOnly == null) {
+            SavedFromJpegBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(start = 10.dp, end = 10.dp + coveredEnd, bottom = 10.dp).then(hiddenBefore))
+        }
         // (upright, Remove's panel would lie over half of it)
         ed.state?.previewOnly?.takeIf { sideways || ed.tool != MainTool.REMOVE }?.let { why ->
             Text(

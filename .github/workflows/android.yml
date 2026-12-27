@@ -49,6 +49,14 @@ jobs:
       - name: Shared storage library is unchanged
         run: lightcraft-cloud/check-shared.sh
 
+      - name: No raw decoder from outside
+        working-directory: .
+        # add_ons.rs stays empty here: an app that brings a decoder along is built elsewhere, never published
+        run: |
+          if grep -nE "set_add_on\(|extern |^use " apps/lightcraft-android/src/add_ons.rs || grep -niE "tico" Cargo.lock; then
+            echo "::error::a decoder that isn't LightCraft's own must not be in this repository"; exit 1
+          fi
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
