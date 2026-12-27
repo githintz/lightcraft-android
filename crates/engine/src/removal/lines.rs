@@ -1,7 +1,8 @@
-//! Power lines in the sky: long, thin, darker or brighter than the sky on both sides, and hardly bent.
-//! Only the sky is searched (a model outside the engine says where it is): elsewhere a photo is
-//! full of lines that belong there. A line that runs on in front of something else is followed there,
-//! as a piece of its own.
+//! Power lines: long, thin, darker or brighter than what is on both sides, and hardly bent.
+//! A model outside the engine says what is where. The sky is searched first, for faint lines too; then
+//! mountains, trees and fields, where a wire is told from a furrow or a mown edge by how thin and hard it
+//! is; last the houses, whose own lines look like wires: those are only offered. A line that runs on in front
+//! of something else is followed there, as a piece of its own.
 
 use lightcraft_geom::Point;
 use lightcraft_pipeline::geometry::Frame;
@@ -19,6 +20,52 @@ pub struct Line {
     pub thick: f64,
     /// In front of something other than the sky.
     pub covering: bool,
+    /// It may be something else, so it is only offered.
+    pub doubtful: bool,
+}
+
+/// What a place of the photo shows, for telling a wire from other lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// Houses, streets and everything else that has lines of its own.
+    Built,
+    /// Mountains, trees: no straight lines.
+    Far,
+    /// Grass, fields, earth: furrows, paths and mown edges.
+    Near,
+    /// Water, people, vehicles: never searched.
+    Never,
+}
+
+impl Ground {
+    /// From the app's number for it.
+    pub fn of(v: u8) -> Ground {
+        match v {
+            1 => Ground::Far,
+            2 => Ground::Near,
+            3 => Ground::Never,
+            _ => Ground::Built,
+        }
+    }
+}
+
+/// Which part of the photo a search is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Sky,
+    Land,
+    Houses,
+}
+
+impl Part {
+    /// How far a line has to stand out there, and how much of it has to.
+    fn needs(self) -> (f32, f32) {
+        match self {
+            Part::Sky => (STRENGTH, AGREE),
+            Part::Land => (4.0, 0.8),
+            Part::Houses => (9.0, 0.9),
+        }
+    }
 }
 
 /// Long edge of the picture searched: finer lines don't show there, but coarser ones cost more.
@@ -91,7 +138,7 @@ impl Search<'_> {
     }
 
     /// The strongest line through each place of `sky`: how strong, and its direction.
-    fn everywhere(&self, sky: &[bool]) -> Vec<(f32, f32)> {
+    fn everywhere(&self, sky: &[bool], agree: f32) -> Vec<(f32, f32)> {
         let (w, h) = (self.w as i32, self.h as i32);
         let turns: Vec<f32> = (0..DIRECTIONS).map(|q| (q as f32 / DIRECTIONS as f32 - 0.5) * 180.0).filter(|a| a.abs() <= STEEP).map(f32::to_radians).collect();
         let one = |angle: &f32| -> Vec<f32> {
@@ -137,7 +184,7 @@ impl Search<'_> {
                             n += 1;
                         }
                     }
-                    if n > steps.len() as i32 / 2 && signs.abs() as f32 >= AGREE * n as f32 {
+                    if n > steps.len() as i32 / 2 && signs.abs() as f32 >= agree * n as f32 {
                         *out = sum as f32 / (4 * n) as f32;
                     }
                 }
@@ -239,6 +286,21 @@ impl Search<'_> {
         (all.sum::<f32>() / (way.len() as f32 - 1.0).max(1.0)).abs()
     }
 
+    /// How even the line along `way` is: its mean over how much it changes.
+    fn even(&self, way: &[Place]) -> f32 {
+        let v: Vec<f32> = way
+            .windows(2)
+            .map(|p| {
+                let (dx, dy) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+                let l = dx.hypot(dy).max(1e-3);
+                self.stands_out(p[0], (-dy / l, dx / l))
+            })
+            .collect();
+        let n = v.len().max(1) as f32;
+        let mean = v.iter().sum::<f32>() / n;
+        mean.abs() / (v.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / n).sqrt().max(0.1)
+    }
+
     /// How far the line at `p` reaches to both sides of it (`n`: across it), to where it is half as strong; `None`: it hardly shows there.
     fn sides(&self, p: Place, n: Place) -> Option<(f32, f32)> {
         let g = |o: f32| self.at((p.0 + n.0 * o, p.1 + n.1 * o));
@@ -279,25 +341,66 @@ impl Search<'_> {
     }
 }
 
+/// How far `way` is from the smooth curve a wire hangs in, in pixels.
+fn wobble(way: &[Place]) -> f32 {
+    let (Some(a), Some(b)) = (way.first(), way.last()) else { return 0.0 };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l = dx.hypot(dy).max(1.0);
+    // along the straight way between its ends (−0.5 to 0.5), and off it; then the parabola nearest to that
+    let at = |p: &Place| {
+        let (x, y) = (p.0 - a.0, p.1 - a.1);
+        (f64::from((x * dx + y * dy) / (l * l)) - 0.5, f64::from((y * dx - x * dy) / l))
+    };
+    let mut m = [[0.0f64; 4]; 3];
+    for (t, v) in way.iter().map(at) {
+        let q = [1.0, t, t * t, v];
+        for (i, row) in m.iter_mut().enumerate() {
+            row.iter_mut().zip(q).for_each(|(m, w)| *m += q[i] * w);
+        }
+    }
+    for i in 0..3 {
+        let d = m[i][i];
+        if d.abs() < 1e-9 {
+            return 0.0;
+        }
+        m[i].iter_mut().for_each(|v| *v /= d);
+        let row = m[i];
+        for (_, other) in m.iter_mut().enumerate().filter(|(k, _)| *k != i) {
+            let f = other[i];
+            other.iter_mut().zip(row).for_each(|(o, r)| *o -= f * r);
+        }
+    }
+    let off: f64 = way.iter().map(at).map(|(t, v)| (v - m[0][3] - m[1][3] * t - m[2][3] * t * t).powi(2)).sum();
+    (off / way.len() as f64).sqrt() as f32
+}
+
 fn long(way: &[Place]) -> f32 {
     way.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum()
 }
 
+/// The search as it goes on through the parts of a photo.
+struct Hunt<'a> {
+    s: Search<'a>,
+    /// Places of lines already looked at.
+    seen: Vec<bool>,
+    ways: Vec<Vec<Place>>,
+    out: Vec<(f32, Line)>,
+}
+
 /// The power lines in photo `p`; `sky`: how sure a model is, on `side` × `side` places over the
-/// whole photo, that there is sky (above 0: it is).
-pub fn lines(p: &Picture, sky: &[f32], side: usize) -> Vec<Line> {
+/// whole photo, that there is sky (above 0: it is); `ground`: what is there otherwise (empty: not known, only the sky is searched).
+pub fn lines(p: &Picture, sky: &[f32], ground: &[Ground], side: usize) -> Vec<Line> {
     let (w, h) = (p.width, p.height);
     if side == 0 || sky.len() != side * side || w < 64 || h < 64 {
         return Vec::new();
     }
     let grey = p.grey();
     let u = w.max(h) as f32 / EDGE;
-    let s = Search { grey: &grey, w, h, u };
-    // a wire is a gap in the model's sky: closed
+    let place = |i: usize| (((i % w) as f32 + 0.5) / w as f32 * side as f32 - 0.5, ((i / w) as f32 + 0.5) / h as f32 * side as f32 - 0.5);
     let is: Vec<bool> = (0..w * h)
         .into_par_iter()
         .map(|i| {
-            let (x, y) = (((i % w) as f32 + 0.5) / w as f32 * side as f32 - 0.5, ((i / w) as f32 + 0.5) / h as f32 * side as f32 - 0.5);
+            let (x, y) = place(i);
             let (x, y) = (x.clamp(0.0, (side - 1) as f32), y.clamp(0.0, (side - 1) as f32));
             let (x0, y0) = (x as usize, y as usize);
             let (x1, y1, tx, ty) = ((x0 + 1).min(side - 1), (y0 + 1).min(side - 1), x - x0 as f32, y - y0 as f32);
@@ -305,120 +408,231 @@ pub fn lines(p: &Picture, sky: &[f32], side: usize) -> Vec<Line> {
             (g(x0, y0) * (1.0 - tx) + g(x1, y0) * tx) * (1.0 - ty) + (g(x0, y1) * (1.0 - tx) + g(x1, y1) * tx) * ty > 0.0
         })
         .collect();
-    if is.iter().filter(|s| **s).count() * 200 < w * h {
-        return Vec::new();
-    }
+    let enough = |v: &[bool]| v.iter().filter(|s| **s).count() * 200 >= w * h;
     let not = |v: &[bool]| -> Vec<bool> { v.iter().map(|v| !v).collect() };
-    let closed = not(&wider(&not(&wider(&is, w, h, 7.0 * u)), w, h, 7.0 * u));
-    let inner = not(&wider(&not(&closed), w, h, 4.0 * u));
-    let on = |v: &[bool], (x, y): Place| s.holds((x, y)) && v[y as usize * w + x as usize];
+    // a wire is a gap in what the model finds: closed; and a little away from its edge
+    let closed = |v: &[bool]| not(&wider(&not(&wider(v, w, h, 7.0 * u)), w, h, 7.0 * u));
+    let inner = |v: &[bool]| not(&wider(&not(v), w, h, 4.0 * u));
+    let mut f = Hunt { s: Search { grey: &grey, w, h, u }, seen: vec![false; w * h], ways: Vec::new(), out: Vec::new() };
+    if enough(&is) {
+        let all = closed(&is);
+        f.search(Part::Sky, &all, &inner(&all), &[]);
+    }
+    if ground.len() == side * side {
+        let around: Vec<Ground> = (0..w * h)
+            .into_par_iter()
+            .map(|i| {
+                let (x, y) = place(i);
+                ground[(y.round().max(0.0) as usize).min(side - 1) * side + (x.round().max(0.0) as usize).min(side - 1)]
+            })
+            .collect();
+        let land: Vec<bool> = is.iter().zip(&around).map(|(s, g)| *s || matches!(g, Ground::Far | Ground::Near)).collect();
+        if enough(&land) {
+            let all = closed(&land);
+            f.search(Part::Land, &all, &inner(&all), &around);
+        }
+        let any: Vec<bool> = is.iter().zip(&around).map(|(s, g)| *s || *g != Ground::Never).collect();
+        if enough(&any) {
+            let before = f.out.len();
+            f.search(Part::Houses, &any, &inner(&any), &around);
+            // along the edge of the sky or the land there are roofs, not wires
+            let edge = wider(&closed(&land), w, h, 9.0 * u);
+            let deep = not(&wider(&not(&land), w, h, 9.0 * u));
+            f.leave_walls(before, |p| f_at(&edge, w, h, p) && !f_at(&deep, w, h, p));
+        }
+    }
+    f.out.sort_by(|a, b| a.1.doubtful.cmp(&b.1.doubtful).then(b.0.total_cmp(&a.0)));
+    f.out.truncate(MOST);
+    f.out.into_iter().map(|(_, l)| l).collect()
+}
 
-    let found = s.everywhere(&inner);
-    let mut seeds: Vec<usize> = (0..w * h).filter(|i| found[*i].0.abs() >= STRENGTH).collect();
-    seeds.sort_unstable_by(|a, b| found[*b].0.abs().total_cmp(&found[*a].0.abs()));
-    let mut seen = vec![false; w * h];
-    let (mut out, mut ways): (Vec<(f32, Line)>, Vec<Vec<Place>>) = (Vec::new(), Vec::new());
-    let norm = |way: &[Place]| way.iter().map(|p| Point::new(f64::from(p.0) / w as f64, f64::from(p.1) / h as f64)).collect::<Vec<_>>();
-    let long_edge = w.max(h) as f32;
-    for i in seeds {
-        if seen[i] {
-            continue;
+impl Hunt<'_> {
+    fn on(&self, v: &[bool], (x, y): Place) -> bool {
+        self.s.holds((x, y)) && v[y as usize * self.s.w + x as usize]
+    }
+
+    /// Of the lines from `from` on, found on houses, leave those out that lie side by side with others
+    /// (boards, cladding, shutters, steps) or along `eaves`.
+    fn leave_walls(&mut self, from: usize, eaves: impl Fn(&Point) -> bool) {
+        let (w, h, u) = (self.s.w as f64, self.s.h as f64, f64::from(self.s.u));
+        let ends = |l: &Line| {
+            let (a, b) = (l.points[0], l.points[l.points.len() - 1]);
+            ((a.x * w, a.y * h), (b.x * w, b.y * h))
+        };
+        let new = self.out.split_off(from);
+        let beside = |a: &Line, b: &Line| {
+            let ((ax, ay), (bx, by)) = ends(a);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l = dx.hypot(dy).max(1.0);
+            let ((cx, cy), (ex, ey)) = ends(b);
+            let off = |x: f64, y: f64| ((y - ay) * dx - (x - ax) * dy) / l;
+            let along = |x: f64, y: f64| ((x - ax) * dx + (y - ay) * dy) / l;
+            let (c, e) = (off(cx, cy), off(ex, ey));
+            let (p, q) = (along(cx, cy).min(along(ex, ey)), along(cx, cy).max(along(ex, ey)));
+            (c - e).abs() < 0.05 * l.max(q - p) && (c + e).abs() / 2.0 < 90.0 * u && p < l && q > 0.0
+        };
+        let own: Vec<&Line> = new.iter().map(|(_, l)| l).collect();
+        let keep: Vec<bool> = own
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let many = own.iter().enumerate().filter(|(j, o)| *j != i && beside(l, o)).count() >= 2;
+                let roof = l.points.iter().filter(|p| eaves(p)).count() * 2 > l.points.len();
+                !many && !roof
+            })
+            .collect();
+        let mut kept: Vec<(f32, Line)> = new.into_iter().zip(keep).filter(|(_, k)| *k).map(|(l, _)| l).collect();
+        kept.sort_by(|a, b| b.0.total_cmp(&a.0));
+        kept.truncate(8);
+        self.out.append(&mut kept);
+    }
+
+    /// Whether a line found outside the sky is a wire (`Some(true)`: it may be): a furrow, a path or a
+    /// mown edge is soft, changes along its way or isn't smooth.
+    fn wire(&self, part: Part, way: &[Place], contrast: f32, sharp: f32, alone: f32, around: &[Ground]) -> Option<bool> {
+        let s = &self.s;
+        let (even, wobble) = (s.even(way), wobble(way) / s.u);
+        if even < 0.7 || wobble > 1.6 || long(way) < SHORT * s.w.max(s.h) as f32 {
+            return None;
         }
-        let ((v, angle), start) = (found[i], ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
-        let inside = |p: Place| on(&inner, p);
-        let (ahead, a, _) = s.follow(start, angle, v.signum(), 36.0, STRENGTH * 0.7, &inside);
-        let (back, b, _) = s.follow(start, angle + std::f32::consts::PI, v.signum(), 36.0, STRENGTH * 0.7, &inside);
-        let mut way: Vec<Place> = back.iter().rev().copied().chain([start]).chain(ahead).collect();
-        let contrast = s.contrast(&way);
-        let thick = s.centre(&mut way);
-        // seen: this line and the light seam beside it, but not one that crosses it
-        for p in &way {
-            let r = (7.0 * u + thick).ceil() as i32;
-            for y in (p.1 as i32 - r).max(0)..(p.1 as i32 + r + 1).min(h as i32) {
-                for x in (p.0 as i32 - r).max(0)..(p.0 as i32 + r + 1).min(w as i32) {
-                    let j = y as usize * w + x as usize;
-                    let off = (found[j].1 - angle).abs();
-                    seen[j] |= off.min(std::f32::consts::PI - off) < 0.35;
-                }
+        // (a thick cable near the camera)
+        let cable = contrast > 24.0 && sharp > 4.0 && even > 2.5;
+        let near = way.iter().filter(|p| s.holds(**p) && around[p.1 as usize * s.w + p.0 as usize] == Ground::Near).count() * 2 > way.len();
+        match part {
+            Part::Sky => Some(false),
+            Part::Land if near => (alone >= 0.5 && (sharp > 9.0 && even > 1.4 || cable)).then_some(wobble > 1.1),
+            // (rough woods are never even beside a wire: there it has to be longer and clearer)
+            Part::Land => {
+                let through = sharp > 8.0 && even > 1.5 && long(way) > 0.2 * s.w.max(s.h) as f32;
+                (alone >= 0.5 && (sharp > 5.0 || cable) || through).then_some(false)
             }
+            Part::Houses => (sharp > 7.0 && even > 1.2 && wobble < 1.2 && long(way) > 0.14 * s.w.max(s.h) as f32).then_some(true),
         }
-        seen[i] = true;
-        // a streak of cloud is wide and soft
-        let sharp = contrast * u / thick.max(u);
-        let clear = contrast > 9.0 && sharp > 2.0;
-        let alone = s.alone(&way);
-        if long(&way) < if clear { SHORT_CLEAR } else { SHORT } * long_edge || thick > 10.0 * u || sharp < 0.64 || alone < 0.5 {
-            continue;
-        }
-        // (the same one again, from a place beside it)
-        let beside = |p: &Place| ways.iter().any(|w: &Vec<Place>| w.iter().any(|q| (q.0 - p.0).hypot(q.1 - p.1) < 5.0 * u));
-        if way.iter().filter(|p| beside(p)).count() * 2 > way.len() {
-            continue;
-        }
-        // on to where the sky ends, or the photo, and further in front of what is there
-        let mut covering = Vec::new();
-        let mut loose = 0;
-        for (end, turn) in [(false, a), (true, b)] {
-            let (sin, cos) = turn.sin_cos();
-            let mut p = if end { way[0] } else { way[way.len() - 1] };
-            let mut more = Vec::new();
-            let mut left = 0.0;
-            loop {
-                p = (p.0 + cos * u, p.1 + sin * u);
-                left += 1.0;
-                if !s.holds(p) || !on(&closed, p) {
-                    break;
-                }
-                more.push(p);
-                if left > 60.0 {
-                    more.clear();
-                    break;
-                }
-            }
-            if left > 60.0 {
-                loose += 1;
+    }
+
+    /// The lines in the part `inner` of the photo; `closed`: the same up to its edge.
+    fn search(&mut self, part: Part, closed: &[bool], inner: &[bool], around: &[Ground]) {
+        let (w, h, u) = (self.s.w, self.s.h, self.s.u);
+        let (strength, agree) = part.needs();
+        let found = self.s.everywhere(inner, agree);
+        let mut seeds: Vec<usize> = (0..w * h).filter(|i| found[*i].0.abs() >= strength).collect();
+        seeds.sort_unstable_by(|a, b| found[*b].0.abs().total_cmp(&found[*a].0.abs()));
+        let norm = |way: &[Place]| way.iter().map(|p| Point::new(f64::from(p.0) / w as f64, f64::from(p.1) / h as f64)).collect::<Vec<_>>();
+        let long_edge = w.max(h) as f32;
+        for i in seeds {
+            if self.seen[i] {
                 continue;
             }
-            if !s.holds(p) {
-                more.push(p);
-            } else {
-                let (on_it, _, _) = s.follow(p, turn, v.signum(), 14.0, 4.0, &|p| !on(&inner, p));
-                if long(&on_it) > 0.05 * long_edge {
-                    let mut on_it = [vec![p], on_it].concat();
-                    s.centre(&mut on_it);
-                    // (from a little before the sky's end on, so that no stump stays between the two)
-                    let before = more.iter().rev().chain(if end { &way[..] } else { &[] }).copied();
-                    let after = way.iter().rev().filter(|_| !end).copied();
-                    let near: Vec<Place> = before.chain(after).take_while(|q| (q.0 - p.0).hypot(q.1 - p.1) < 22.0 * u).collect();
-                    on_it.splice(0..0, near.into_iter().rev());
-                    covering.push(on_it);
+            let s = &self.s;
+            let ((v, angle), start) = (found[i], ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
+            let inside = |p: Place| self.on(inner, p);
+            let (ahead, a, _) = s.follow(start, angle, v.signum(), 36.0, strength * 0.7, &inside);
+            let (back, b, _) = s.follow(start, angle + std::f32::consts::PI, v.signum(), 36.0, strength * 0.7, &inside);
+            let mut way: Vec<Place> = back.iter().rev().copied().chain([start]).chain(ahead).collect();
+            let contrast = s.contrast(&way);
+            let thick = s.centre(&mut way);
+            // seen: this line and the light seam beside it, but not one that crosses it
+            for p in &way {
+                let r = (7.0 * u + thick).ceil() as i32;
+                for y in (p.1 as i32 - r).max(0)..(p.1 as i32 + r + 1).min(h as i32) {
+                    for x in (p.0 as i32 - r).max(0)..(p.0 as i32 + r + 1).min(w as i32) {
+                        let j = y as usize * w + x as usize;
+                        let off = (found[j].1 - angle).abs();
+                        self.seen[j] |= off.min(std::f32::consts::PI - off) < 0.35;
+                    }
                 }
             }
-            if end {
-                way.splice(0..0, more.into_iter().rev());
+            self.seen[i] = true;
+            // a streak of cloud is wide and soft
+            let sharp = contrast * u / thick.max(u);
+            let clear = contrast > 9.0 && sharp > 2.0;
+            let alone = s.alone(&way);
+            if long(&way) < if clear { SHORT_CLEAR } else { SHORT } * long_edge || thick > 10.0 * u || sharp < 0.64 || (part == Part::Sky && alone < 0.5) {
+                continue;
+            }
+            let doubtful = if part == Part::Sky {
+                false
+            } else if let Some(d) = self.wire(part, &way, contrast, sharp, alone, around) {
+                d
             } else {
-                way.extend(more);
+                continue;
+            };
+            // (the same one again, from a place beside it)
+            let beside = |p: &Place| self.ways.iter().any(|w: &Vec<Place>| w.iter().any(|q| (q.0 - p.0).hypot(q.1 - p.1) < 5.0 * u));
+            if way.iter().filter(|p| beside(p)).count() * 2 > way.len() {
+                continue;
+            }
+            // on to where the sky (the land) ends, or the photo, and further in front of what is there
+            let mut covering = Vec::new();
+            let mut loose = 0;
+            for (end, turn) in [(false, a), (true, b)] {
+                let (sin, cos) = turn.sin_cos();
+                let mut p = if end { way[0] } else { way[way.len() - 1] };
+                let mut more = Vec::new();
+                let mut left = 0.0;
+                loop {
+                    p = (p.0 + cos * u, p.1 + sin * u);
+                    left += 1.0;
+                    if !s.holds(p) || !self.on(closed, p) {
+                        break;
+                    }
+                    more.push(p);
+                    if left > 60.0 {
+                        more.clear();
+                        break;
+                    }
+                }
+                if left > 60.0 {
+                    loose += 1;
+                    continue;
+                }
+                if !s.holds(p) {
+                    more.push(p);
+                } else {
+                    let (on_it, _, _) = s.follow(p, turn, v.signum(), 14.0, 4.0, &|p| !self.on(inner, p));
+                    if long(&on_it) > 0.05 * long_edge {
+                        let mut on_it = [vec![p], on_it].concat();
+                        s.centre(&mut on_it);
+                        // (from a little before the sky's end on, so that no stump stays between the two)
+                        let before = more.iter().rev().chain(if end { &way[..] } else { &[] }).copied();
+                        let after = way.iter().rev().filter(|_| !end).copied();
+                        let near: Vec<Place> = before.chain(after).take_while(|q| (q.0 - p.0).hypot(q.1 - p.1) < 22.0 * u).collect();
+                        on_it.splice(0..0, near.into_iter().rev());
+                        covering.push(on_it);
+                    }
+                }
+                if end {
+                    way.splice(0..0, more.into_iter().rev());
+                } else {
+                    way.extend(more);
+                }
+            }
+            if part == Part::Sky {
+                let goes_on = covering.iter().map(|c| long(c)).fold(0.0, f32::max) > 0.1 * long_edge;
+                if alone < if goes_on || long(&way) > 0.3 * long_edge { 0.65 } else { 0.8 } {
+                    continue;
+                }
+                // a wire comes from somewhere and goes somewhere; a branch or a streak ends in the sky
+                if loose > 0 && long(&way) < 0.3 * long_edge {
+                    continue;
+                }
+            }
+            let share = f64::from(thick.max(1.0) / long_edge);
+            self.out.push((long(&way), Line { points: norm(&way), thick: share, covering: part != Part::Sky, doubtful }));
+            let sure = |c: &[Place]| !doubtful && self.s.contrast(c) * u / thick.max(u) > 3.0 && self.s.even(c) > 0.7;
+            let more: Vec<(f32, Line)> = covering.iter().map(|c| (long(c), Line { points: norm(c), thick: share, covering: true, doubtful: !sure(c) })).collect();
+            self.out.extend(more);
+            self.ways.push(way);
+            self.ways.append(&mut covering);
+            if self.out.len() >= 3 * MOST {
+                break;
             }
         }
-        let goes_on = covering.iter().map(|c| long(c)).fold(0.0, f32::max) > 0.1 * long_edge;
-        if alone < if goes_on || long(&way) > 0.3 * long_edge { 0.65 } else { 0.8 } {
-            continue;
-        }
-        // a wire comes from somewhere and goes somewhere; a branch or a streak ends in the sky
-        if loose > 0 && long(&way) < 0.3 * long_edge {
-            continue;
-        }
-        ways.push(way.clone());
-        let share = f64::from(thick.max(1.0) / long_edge);
-        out.push((long(&way), Line { points: norm(&way), thick: share, covering: false }));
-        out.extend(covering.into_iter().map(|c| (long(&c), Line { points: norm(&c), thick: share, covering: true })));
-        if out.len() >= 3 * MOST {
-            break;
-        }
     }
-    out.sort_by(|a, b| b.0.total_cmp(&a.0));
-    out.truncate(MOST);
-    out.into_iter().map(|(_, l)| l).collect()
+}
+
+fn f_at(v: &[bool], w: usize, h: usize, p: &Point) -> bool {
+    v[((p.y * h as f64).max(0.0) as usize).min(h - 1) * w + ((p.x * w as f64).max(0.0) as usize).min(w - 1)]
 }
 
 /// `lines` as the editor shows the photo, on `width` × `height` places, with their soft edges.
@@ -451,7 +665,8 @@ pub fn shown(lines: Vec<Line>, frame: &Frame, width: usize, height: usize) -> Ve
                 }
             }
             let area = Area::of((width, height), b, |x, y| on.contains(&(y * width + x)))?;
-            let (stays, fill) = if l.covering { (Some(Stays::Covering), Fill::Model) } else { (None, Fill::Sky) };
+            let stays = l.doubtful.then_some(Stays::Covering);
+            let fill = if l.covering { Fill::Model } else { Fill::Sky };
             Some(Found { area, stays, fill })
         })
         .collect()

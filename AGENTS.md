@@ -224,6 +224,15 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-27 — Power lines in front of mountains, trees and houses (Claude, CI dev-85)
+- What and why: the owner's street photo had about 12 wires and only the one in the sky was found. The Select Sky model also says what else is where (`AiSelect.scene`, `ai/Ground.kt`), so the finder now searches mountains and trees, then fields (stricter), then houses (only offered), and never water, people or vehicles. No new model, no server. On that photo: 15 pieces ticked, 7 more offered.
+- What tells a wire from a furrow, gutter or wave (`removal/lines.rs` › `Hunt::wire`): how sharp it is for its thickness, how even all along, how close to a gentle curve, and whether it stands alone. Lines side by side on a wall, or along a roof's edge, are left out (`leave_walls`). A sure wire's piece over a house is ticked when it is as clear there.
+- What isn't in the sky is drawn by LaMa, so removing may now ask for that download. The picture searched is 1600 px, not 1280.
+- Files: engine `removal/lines.rs`, `removal/tests/finding.rs`; bridge `src/removal.rs`, `src/tests.rs`; app `ai/AiSelect.kt`, `ai/Ground.kt` (new), `ui/ObjectRemover.kt`, `RemovePlan.kt`, `RemovePlanTest`.
+- Tests run / results: engine removal (34, 2 new), bridge (38) and app unit tests pass. In the drawing rig (not committed) the app found and removed the wires on the owner's photo with the real models. Tried on 17 photos: nothing was ticked on the 5 without wires (two offered a traffic light's arm or a quay's edge without a tick). Weak: bars of a pylon seen from above are sometimes ticked, and thick or blurred cables close up are missed.
+- Shared library synced: no change.
+- Not yet checked (needs phone): how long finding and removing take there.
+
 ### 2026-12-27 — The people download works (Claude, CI dev-84)
 - What and why: in dev-83 the download for "Find people" stopped at 0 bytes for everybody: its address missed the folder `models/tiny/` (404). The file itself was the right one; the drawing tests had it linked in, so nobody had asked the address. Corrected.
 - `ModelAddressTest` now asks every model's real address (search's too) for its first byte and size; no network or a busy server is no failure. **A new model file goes into `AiFeature` or `SearchFiles.ALL`, so that it is asked for.**

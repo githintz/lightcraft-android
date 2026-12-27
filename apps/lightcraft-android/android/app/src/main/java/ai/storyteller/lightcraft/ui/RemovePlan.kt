@@ -116,7 +116,8 @@ class RemovePlan private constructor(val kind: FindKind, val width: Int, val hei
                 FoundStays.SUBJECT in stay && on.isEmpty() -> "This looks like your subject, so nobody is ticked. Tap the ring to choose them anyway."
                 FoundStays.SUBJECT in stay -> "Your subject starts without a tick. Red goes, with their shadow and bicycle."
                 FoundStays.VEHICLE in stay -> "Someone in a car starts without a tick, or the car would drive by itself."
-                FoundStays.COVERING in stay -> "A line in front of something else starts without a tick. Look closely there if you add it."
+                FoundStays.COVERING in stay && on.isEmpty() -> "None of these is surely a power line. Tap a ring to take one along."
+                FoundStays.COVERING in stay -> "Red goes. A line without a tick may be something else: tap its ring to take it along."
                 kind == FindKind.LINES -> "Red goes. Tap a tick to keep a line."
                 else -> "Red goes, with their shadow and bicycle. Tap a tick to keep someone."
             }

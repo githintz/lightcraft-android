@@ -93,10 +93,13 @@ class AiSelect(private val context: Context) {
      * Select Sky: PP-MobileSeg's ADE20K classes at 512 × 512, the sky's (class 2) logit against all
      * the others. Its answer (150 classes, 157 MB) goes into memory outside the Java heap.
      */
-    fun sky(img: SegInput): String = SegMaskCodec.encode(SKY_SIDE, skyLogits(img))
+    fun sky(img: SegInput): String = SegMaskCodec.encode(SKY_SIDE, scene(img).sky)
 
-    /** How sure it is that there is sky, on [SKY_SIDE] × [SKY_SIDE] places over the photo: above 0, it is. */
-    fun skyLogits(img: SegInput): FloatArray {
+    /** [sky]: how sure it is that there is sky (above 0, it is); [ground]: what is there otherwise ([Ground]). */
+    class Scene(val sky: FloatArray, val ground: ByteArray)
+
+    /** What is where, on [SKY_SIDE] × [SKY_SIDE] places over the photo. */
+    fun scene(img: SegInput): Scene {
         val size = SKY_SIDE
         val n = size * size
         val input = planes(img, size, maxDivide = false)
@@ -113,13 +116,18 @@ class AiSelect(private val context: Context) {
             }
             val logits = FloatArray(n)
             val others = FloatArray(n) { Float.NEGATIVE_INFINITY }
+            val ground = ByteArray(n)
             // the strongest other class per pixel, then the sum against it (steady)
             for (c in 0 until CLASSES) {
                 if (c == SKY) continue
                 val base = c * n
+                val kind = Ground.of(c)
                 for (i in 0 until n) {
                     val v = outBuf.get(base + i)
-                    if (v > others[i]) others[i] = v
+                    if (v > others[i]) {
+                        others[i] = v
+                        ground[i] = kind
+                    }
                 }
             }
             val sums = FloatArray(n)
@@ -129,7 +137,7 @@ class AiSelect(private val context: Context) {
                 for (i in 0 until n) sums[i] += exp(outBuf.get(base + i) - others[i])
             }
             for (i in 0 until n) logits[i] = outBuf.get(SKY * n + i) - (others[i] + ln(sums[i]))
-            return logits
+            return Scene(logits, ground)
         } finally {
             mem.close()
         }

@@ -570,8 +570,9 @@ fn what_was_found_is_removed_each_by_itself_and_as_one_step() {
     let rgba = vec![120u8; 96 * 64 * 4];
     assert!(s.find_people(id, rgba.clone(), 96, 64, Vec::new(), w, h).unwrap().is_empty());
     let sky: Vec<u8> = std::iter::repeat_n(4.0f32.to_le_bytes(), 32 * 32).flatten().collect();
-    assert!(s.find_lines(id, rgba.clone(), 96, 64, sky.clone(), 32, w, h).unwrap().is_empty());
-    assert!(s.find_lines(id, rgba.clone(), 95, 64, sky, 32, w, h).is_err());
+    assert!(s.find_lines(id, rgba.clone(), 96, 64, sky.clone(), Vec::new(), 32, w, h).unwrap().is_empty());
+    assert!(s.find_lines(id, rgba.clone(), 96, 64, sky.clone(), vec![1; 32 * 32], 32, w, h).unwrap().is_empty());
+    assert!(s.find_lines(id, rgba.clone(), 95, 64, sky, Vec::new(), 32, w, h).is_err());
     assert!(s.find_people(u64::MAX, rgba, 96, 64, Vec::new(), w, h).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }

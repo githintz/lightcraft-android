@@ -1,6 +1,7 @@
 //! Finding people and power lines, and taking them out one by one.
 
 use super::super::found::{Area, Picture, apart};
+use super::super::lines::Ground;
 use super::super::people::{Found, Outline, Stays, View, people};
 use super::super::sky::BLENDED;
 use super::super::{lines, people as who};
@@ -139,7 +140,7 @@ fn wires_in_the_sky_are_found_each_by_itself() {
     for (thick, gap) in [(0.8, 0.12), (2.0, 0.018), (5.0, 0.12)] {
         let ys: Vec<f32> = (0..4).map(|i| 0.1 + gap * i as f32).collect();
         let rgba = wires(1200, 800, &ys, thick, 0.8);
-        let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &sky(0.8), SIDE);
+        let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &sky(0.8), &[], SIDE);
         assert_eq!(found.len(), 4, "{thick} pixels thick: {:?}", found.iter().map(|l| (l.points[0], l.thick)).collect::<Vec<_>>());
         for l in &found {
             let (a, b) = (l.points[0], l.points[l.points.len() - 1]);
@@ -153,7 +154,7 @@ fn wires_in_the_sky_are_found_each_by_itself() {
 fn clouds_masts_branches_and_roof_edges_are_no_wires() {
     let none = |at: &dyn Fn(f32, f32) -> f32, what: &str| {
         let rgba = picture(1200, 800, at);
-        let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &sky(0.8), SIDE);
+        let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &sky(0.8), &[], SIDE);
         assert!(found.is_empty(), "{what}: {found:?}");
     };
     let base = |x: f32, y: f32| 150.0 + 60.0 * y / 800.0 + noise(x, y);
@@ -163,23 +164,84 @@ fn clouds_masts_branches_and_roof_edges_are_no_wires() {
     none(&|x, y| if y > 640.0 { 60.0 } else { base(x, y) }, "a roof");
     // and without sky nothing is looked for
     let rgba = wires(1200, 800, &[0.2], 2.0, 0.8);
-    assert!(lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &[-3.0; SIDE * SIDE], SIDE).is_empty());
+    assert!(lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &[-3.0; SIDE * SIDE], &[], SIDE).is_empty());
 }
 
 #[test]
-fn where_a_wire_runs_on_over_a_roof_is_a_piece_of_its_own_that_stays() {
+fn where_a_wire_runs_on_over_a_roof_is_a_piece_of_its_own() {
     let rgba = picture(1200, 800, |x, y| {
         let base = if y > 480.0 { 95.0 } else { 190.0 } + noise(x, y) * 0.5;
         let c = cover((y - 200.0 - x * 0.35) * 0.944, 3.0);
         base * (1.0 - c) + 25.0 * c
     });
     let p = Picture::new(1200, 800, &rgba).unwrap();
-    let found = lines::lines(&p, &sky(0.6), SIDE);
+    let found = lines::lines(&p, &sky(0.6), &[], SIDE);
     assert_eq!(found.iter().map(|l| l.covering).collect::<Vec<_>>().len(), 2, "{found:?}");
     let out = lines::shown(found, &Frame::new(1200, 800, &DevelopSettings::default(), false), 1200, 800);
     let (on_sky, on_roof) = (out.iter().find(|f| f.fill == Fill::Sky).unwrap(), out.iter().find(|f| f.fill == Fill::Model).unwrap());
-    assert_eq!((on_sky.stays, on_roof.stays), (None, Some(Stays::Covering)));
+    // (it goes on so clearly there that it is the same wire)
+    assert_eq!((on_sky.stays, on_roof.stays), (None, None));
     assert!(on_sky.area.has(400, 340) && on_roof.area.has(900, 515) && !on_sky.area.has(900, 515));
+}
+
+/// What is where: `far` down to `land`, `under` below.
+fn ground(land: f32, far: Ground, under: Ground) -> Vec<Ground> {
+    (0..SIDE * SIDE).map(|i| if ((i / SIDE) as f32) < land * SIDE as f32 { far } else { under }).collect()
+}
+
+/// A wooded slope: rough, light and dark.
+fn woods(x: f32, y: f32) -> f32 {
+    let n = |k: f32| noise((x / k).floor() + 50.0, (y / k).floor() + 90.0) / 6.0;
+    130.0 + 45.0 * n(9.0) + 30.0 * n(4.0) + 20.0 * n(2.0)
+}
+
+#[test]
+fn wires_in_front_of_a_mountain_are_found_and_followed_across_houses() {
+    let wire = |x: f32, s: f32| s + 0.1 * x + 60.0 * (x / 1200.0) * (1.0 - x / 1200.0);
+    let rgba = picture(1200, 800, |x, y| {
+        // no sky at all; houses to the left, with a gutter that lies as wires do
+        let house = x < 350.0;
+        let base = if house { if (y - 500.0).abs() < 2.0 { 60.0 } else { 190.0 + noise(x, y) } } else { woods(x, y) };
+        [150.0f32, 260.0].iter().fold(base, |v, s| {
+            let c = cover((y - wire(x, *s)) * 0.99, 2.0);
+            v * (1.0 - c) + 15.0 * c
+        })
+    });
+    let p = Picture::new(1200, 800, &rgba).unwrap();
+    let nowhere = [-3.0; SIDE * SIDE];
+    let around: Vec<Ground> = (0..SIDE * SIDE).map(|i| if ((i % SIDE) as f32) < 350.0 / 1200.0 * SIDE as f32 { Ground::Built } else { Ground::Far }).collect();
+    let found = lines::lines(&p, &nowhere, &around, SIDE);
+    let sure: Vec<_> = found.iter().filter(|l| !l.doubtful).collect();
+    let ends = |l: &lines::Line| (l.points[0], l.points[l.points.len() - 1], l.doubtful);
+    assert_eq!(sure.len(), 4, "two wires, each with its piece over the house: {:?}", found.iter().map(ends).collect::<Vec<_>>());
+    assert!(sure.iter().all(|l| l.covering), "a model draws what was behind them");
+    for l in &sure {
+        for q in &l.points {
+            let (x, y) = (q.x as f32 * 1200.0, q.y as f32 * 800.0);
+            assert!([150.0f32, 260.0].iter().any(|s| (wire(x, *s) - y).abs() < 4.0), "on its wire: {x} {y}");
+        }
+    }
+    assert!(sure.iter().any(|l| l.points.iter().any(|q| q.x < 0.02)), "right across the house");
+    // without knowing what is where, only the sky is searched
+    assert!(lines::lines(&p, &nowhere, &[], SIDE).is_empty());
+}
+
+#[test]
+fn furrows_waves_and_walls_are_no_wires() {
+    let nowhere = [-3.0; SIDE * SIDE];
+    let look = |at: &dyn Fn(f32, f32) -> f32, g: Ground| {
+        let rgba = picture(1200, 800, at);
+        lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &nowhere, &ground(1.0, g, g), SIDE)
+    };
+    let soft = |x: f32, y: f32| 120.0 + noise(x, y) + 14.0 * (-((y - 300.0 - x * 0.1 - 6.0 * (x / 60.0).sin()) / 5.0).powi(2)).exp();
+    assert!(look(&soft, Ground::Near).is_empty(), "a mown edge");
+    let hard = |x: f32, y: f32| if (y - 300.0 - x * 0.1).abs() < 1.5 { 20.0 } else { 120.0 + noise(x, y) };
+    assert!(look(&hard, Ground::Never).is_empty(), "a wave");
+    let boards = |x: f32, y: f32| if (y as i32) % 40 < 3 { 60.0 } else { 180.0 + noise(x, y) };
+    assert!(look(&boards, Ground::Built).is_empty(), "boards of a wall");
+    // one line on a house may be a wire: offered, not ticked
+    let one = look(&hard, Ground::Built);
+    assert!(one.len() == 1 && one[0].doubtful, "{one:?}");
 }
 
 /// `rgba` as a photo's light, `k` times as large.

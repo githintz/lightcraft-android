@@ -191,13 +191,16 @@ impl MobileSession {
     }
 
     /// The power lines on photo `id`: `sky` is how sure a model is that there is sky, on `side` × `side`
-    /// places over the picture `rgba` (little-endian 32-bit floats, above 0: it is). As [`Self::find_people`]. Blocks.
+    /// places over the picture `rgba` (little-endian 32-bit floats, above 0: it is), and `ground` what is there
+    /// otherwise, a byte for each: 0 houses, 1 mountains and trees, 2 fields and grass, 3 water, people and
+    /// vehicles; empty, only the sky is searched. As [`Self::find_people`]. Blocks.
     #[allow(clippy::too_many_arguments)]
-    pub fn find_lines(&self, id: u64, rgba: Vec<u8>, picture_width: u32, picture_height: u32, sky: Vec<u8>, side: u32, width: u32, height: u32) -> Result<Vec<FoundThing>, MobileError> {
+    pub fn find_lines(&self, id: u64, rgba: Vec<u8>, picture_width: u32, picture_height: u32, sky: Vec<u8>, ground: Vec<u8>, side: u32, width: u32, height: u32) -> Result<Vec<FoundThing>, MobileError> {
         let p = picture(picture_width, picture_height, &rgba)?;
         let sky: Vec<f32> = sky.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let frame = self.lock().removal_frame(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
-        let found = lines::shown(lines::lines(&p, &sky, side as usize), &frame, width.max(1) as usize, height.max(1) as usize);
+        let ground: Vec<lines::Ground> = ground.into_iter().map(lines::Ground::of).collect();
+        let found = lines::shown(lines::lines(&p, &sky, &ground, side as usize), &frame, width.max(1) as usize, height.max(1) as usize);
         Ok(found.into_iter().map(FoundThing::of).collect())
     }
 

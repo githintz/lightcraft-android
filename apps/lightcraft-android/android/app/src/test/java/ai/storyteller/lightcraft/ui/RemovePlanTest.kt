@@ -25,7 +25,8 @@ class RemovePlanTest {
         val s = plan(thing(10, 10, 40, 40, FoundStays.SUBJECT))
         assertTrue(s.on.isEmpty() && s.area().isEmpty && "nobody is ticked" in s.hint)
         assertTrue(s.allOrNone().all && s.allOrNone().allOrNone().on.isEmpty())
-        assertTrue("in front of something else" in plan(thing(0, 0, 9, 2, FoundStays.COVERING), kind = FindKind.LINES).hint)
+        assertTrue("may be something else" in plan(thing(0, 0, 9, 2), thing(0, 9, 9, 2, FoundStays.COVERING), kind = FindKind.LINES).hint)
+        assertTrue("None of these" in plan(thing(0, 0, 9, 2, FoundStays.COVERING), kind = FindKind.LINES).hint)
     }
 
     @Test

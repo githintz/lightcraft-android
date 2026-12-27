@@ -101,8 +101,11 @@ enum class RemoveNeed(val title: String, val text: String, internal val features
 
     // (nobody can be removed without what draws the place behind them)
     PEOPLE("Find people", "LightCraft can look for the people in a photo, so that you only choose who goes.", listOf(AiFeature.PEOPLE, AiFeature.REMOVE)),
-    LINES("Find power lines", "LightCraft can look for power lines in the sky, so that you only choose which go.", listOf(AiFeature.SKY)),
+    LINES("Find power lines", "LightCraft can look for power lines, so that you only choose which go.", listOf(AiFeature.SKY)),
 }
+
+/** Long edge of the picture power lines are looked for in: wires are thin. */
+private val LINES_EDGE = 1600u
 
 /** How long a new try of a download shows at least (ms). */
 private const val AGAIN_SHOWS_MS = 800L
@@ -341,17 +344,17 @@ class ObjectRemover(private val vm: AppViewModel) {
                 val began = System.nanoTime()
                 if (memoryTight()) e.trimMemory()
                 val none = none(ed)
-                val img = withContext(e.viewRenders) { e.session.renderSegmentInput(ed.photoId, AiPeople.EDGE) }
+                val img = withContext(e.viewRenders) { e.session.renderSegmentInput(ed.photoId, if (kind == FindKind.LINES) LINES_EDGE else AiPeople.EDGE) }
                 val picture = SegInput(img.width.toInt(), img.height.toInt(), img.rgba)
                 val me = currentCoroutineContext()
                 val found = if (kind == FindKind.PEOPLE) {
                     val seen = vm.finding { AiPeople.look(app, picture) { me.ensureActive() } }
                     withContext(Dispatchers.Default) { e.session.findPeople(ed.photoId, picture.rgba, img.width, img.height, seen, none.width.toUInt(), none.height.toUInt()) }
                 } else {
-                    val sky = vm.finding { it.skyLogits(picture) }
-                    val bytes = ByteBuffer.allocate(sky.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(sky) }.array()
+                    val scene = vm.finding { it.scene(picture) }
+                    val bytes = ByteBuffer.allocate(scene.sky.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(scene.sky) }.array()
                     withContext(Dispatchers.Default) {
-                        e.session.findLines(ed.photoId, picture.rgba, img.width, img.height, bytes, AiSelect.SKY_SIDE.toUInt(), none.width.toUInt(), none.height.toUInt())
+                        e.session.findLines(ed.photoId, picture.rgba, img.width, img.height, bytes, scene.ground, AiSelect.SKY_SIDE.toUInt(), none.width.toUInt(), none.height.toUInt())
                     }
                 }
                 Log.i(TAG, "${kind.name.lowercase()}: ${found.size} found in ${(System.nanoTime() - began) / 1_000_000} ms")
