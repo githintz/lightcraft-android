@@ -234,6 +234,12 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-27 — Shared library update (Claude, no app change)
+- What and why: the library keeps the projects of the owner's video editor as hidden records; this app passes them over. A file made from one in an `Edited` folder goes into that same folder.
+- Files: `lightcraft-cloud/` (synced), `AGENTS.md`.
+- Tests run / results: lightcraft-cloud 362 pass; the app's own run in CI.
+- Not yet checked: nothing.
+
 ### 2026-12-27 — A place for a decoder of one's own; saved files made again from the raw (Claude, CI dev-87)
 - What and why: a hook. `lightcraft_raw::set_add_on` takes a function that rewrites a raw the engine can't read as one it can; everything else (white balance, crop, colour, merges, looks) then works as for any raw. This repository has none and its builds behave as before; CI fails when one gets in ("No raw decoder from outside").
 - With one: photos shown from the camera's picture until now are read again when the app starts (`raws_to_read_again`, `RawAgain.readAgain`; the stamp in `preview_checked` names the add-on), originals for merges and looks are downloaded whole, and Settings says that the copy is for personal use.

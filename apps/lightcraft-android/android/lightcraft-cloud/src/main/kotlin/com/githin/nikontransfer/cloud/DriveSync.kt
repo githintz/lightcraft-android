@@ -865,7 +865,7 @@ class DriveSync private constructor(
             val photo = manifest.get(photoId)?.takeIf { it.kind == EntryKind.FILE && !it.trashed && !inBin(photoId) }
                 ?: throw CloudException.NotFound("that photo is no longer in the library")
             val album = manifest.effectiveParent(photoId)
-            val parent = if (album == null) folderFor(options, file.captured) else if (edited) editedFolder(album) else album
+            val parent = if (album == null) folderFor(options, file.captured) else if (edited && !isEditedFolder(album)) editedFolder(album) else album
             val clean = cleanName(file.name) ?: if (edited) "edited.jpg" else "merged.dng"
             // the same picture saved again is the same file: keep its name so it's found as already there
             val same = manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.content == content && it.replicas.isNotEmpty() }
@@ -892,6 +892,8 @@ class DriveSync private constructor(
 
     /** Read in place: by the library's folder list, or by its copy being a drive file the library didn't write. */
     private fun readInPlace(e: Entry): Boolean = fleet.inPlace(e) || e.replicas.values.any { PlainKey.isPlain(it) && !PlainKey.isChecked(it) }
+
+    private fun isEditedFolder(id: String): Boolean = manifest.get(id)?.name.equals(EDITED, ignoreCase = true)
 
     /** The `Edited` folder in [album] (any letter case, one read in place too), made when missing. */
     private fun editedFolder(album: String): String =
@@ -1243,6 +1245,75 @@ class DriveSync private constructor(
         val gone = manifest.entriesUnder(DEVELOPED_PREFIX).filter { it.id in ids }.toList()
         if (gone.isEmpty()) return 0
         checkWritable()
+        synchronized(edits) {
+            for (e in gone) {
+                e.content?.let { c -> for ((a, k) in e.replicas) purgeLater(e, a, k, c) }
+                fleet.record(OpKind.Delete(e.id))
+            }
+        }
+        changed()
+        return gone.size
+    }
+
+    // ---- FilmCraft's projects (`lcfilm.*`, FilmProjects.kt): one small record per project and
+    // device, and the files that are kept with the project (`lcfilmfile.*`), stored before the record
+
+    /** The film project records that can be read. */
+    fun filmRecords(): List<Entry> =
+        manifest.entriesUnder(FILM_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
+
+    /** Film project record [id], checked against its content id. */
+    fun readFilmRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(FILM_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no film project $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("film project $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [project] as this device's version of it, replacing the one it held (as [writeEditRecord]). What it [FilmProject.keeps] has to be stored first. */
+    fun writeFilmRecord(project: FilmProject) {
+        val there = filmFiles(project.key)
+        require(project.keeps.all { it in there }) { "a file of the project isn't stored yet" }
+        writeRecord(filmRecordId(project.key, fleet.device), FILM_NAME, project.encode())
+    }
+
+    /** Delete this device's record of project [key] (its version was given up for another one). True when there was one. */
+    fun dropFilmRecord(key: String): Boolean = dropHidden(listOfNotNull(manifest.get(filmRecordId(key, fleet.device)))) > 0
+
+    /** The files kept with film project [key] that can be read, by content id (hex). */
+    fun filmFiles(key: String): Map<String, Entry> =
+        manifest.entriesUnder("$FILM_FILE_PREFIX$key.").filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }.associateBy { it.content!!.hex }
+
+    /**
+     * Keep [data] ([content]) with film project [key]: small files on two accounts, large ones on
+     * one (the nightly backup makes their second copy). Nothing is sent when it is there already.
+     */
+    fun storeFilmFile(key: String, data: ByteSource, content: ContentId, onProgress: (Long) -> Unit = {}): Entry {
+        require(FilmProject.isKey(key)) { "not a film project: $key" }
+        filmFiles(key)[content.hex]?.let { return it }
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val id = "$FILM_FILE_PREFIX$key." + content.hex.take(32)
+        val source = VerifyingSource(data, content)
+        try {
+            fleet.storeFile(Entry.file(id, FILM_FILE_NAME, null, content, data.size), if (data.size <= FILM_SMALL) EDIT_COPIES else 1, source, content, onProgress)
+            source.verify()
+        } catch (e: SourceChangedException) {
+            manifest.get(id)?.let { dropHidden(listOf(it)) }
+            throw CloudException.Corrupt("a file of the project changed while it was sent")
+        }
+        changed()
+        return manifest.get(id)!!
+    }
+
+    /** Delete the files kept with film project [key] whose content isn't in [needed] any more. Their stored copies go with the next [save]. Returns how many. */
+    fun dropFilmFiles(key: String, needed: Set<String>): Int =
+        dropHidden(manifest.entriesUnder("$FILM_FILE_PREFIX$key.").filter { it.content?.hex !in needed })
+
+    /** Delete records or files that only our own apps use. */
+    private fun dropHidden(gone: List<Entry>): Int {
+        if (gone.isEmpty()) return 0
+        checkWritable()
+        check(pulled) { "pull() first" }
         synchronized(edits) {
             for (e in gone) {
                 e.content?.let { c -> for ((a, k) in e.replicas) purgeLater(e, a, k, c) }
@@ -2021,6 +2092,19 @@ class DriveSync private constructor(
 
         /** The record device [device] keeps of client album [key]. */
         fun clientRecordId(key: String, device: String): String = CLIENT_PREFIX + key + "." + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** FilmCraft's projects: `lcfilm.<project>.<device>` ([filmRecordId]), and the files kept with them: `lcfilmfile.<project>.<content>`. */
+        const val FILM_PREFIX = "lcfilm."
+        const val FILM_NAME = "filmcraft project"
+        const val FILM_FILE_PREFIX = "lcfilmfile."
+        private const val FILM_FILE_NAME = "filmcraft file"
+        private const val FILM_SMALL = 16L shl 20
+
+        /** The record device [device] keeps of film project [key]. */
+        fun filmRecordId(key: String, device: String): String = FILM_PREFIX + key + "." + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** The project a film record's id names. */
+        fun filmKeyOf(id: String): String? = id.removePrefix(FILM_PREFIX).substringBeforeLast('.', "").takeIf { id.startsWith(FILM_PREFIX) && FilmProject.isKey(it) }
 
         /** Photos the owner's server developed for client albums: `lcdevelop.<album key>.<request>` ([developedId]). */
         const val DEVELOPED_PREFIX = "lcdevelop."
