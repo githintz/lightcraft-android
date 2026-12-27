@@ -12,6 +12,8 @@ pub const BLENDED: usize = 1 << 20;
 /// Longest piece, and how far neighbours lie over each other, in pixels of the photo.
 const PIECE: f64 = 1000.0;
 const OVER: usize = 6;
+/// How far a line's piece reaches into the next line's, in pixels: more than what is drawn takes to fade out.
+const SEAM: f32 = 5.0;
 /// Most pieces of one line.
 const MOST: usize = 24;
 
@@ -101,9 +103,9 @@ fn sky_beside(img: &Rgb32f, hole: &[bool], free: &[bool], reach: f32) -> Vec<boo
     (0..w * h).map(|i| free[i] && !odd[i]).collect()
 }
 
-/// The places of `hole` that have (nearly) only `sky` around them, within `reach` pixels of the
+/// The places of `hole` that have (nearly) nothing `odd` around them, within `reach` pixels of the
 /// `free` ones nearest to them.
-fn in_sky(hole: &[bool], free: &[bool], sky: &[bool], w: usize, h: usize, reach: usize) -> Vec<bool> {
+fn in_sky(hole: &[bool], free: &[bool], odd: &[bool], w: usize, h: usize, reach: usize) -> Vec<bool> {
     // (sums over rectangles from their corners)
     let sums = |on: &dyn Fn(usize) -> bool| {
         let mut s = vec![0u32; (w + 1) * (h + 1)];
@@ -116,7 +118,7 @@ fn in_sky(hole: &[bool], free: &[bool], sky: &[bool], w: usize, h: usize, reach:
         }
         s
     };
-    let (odd, known) = (sums(&|i| free[i] && !sky[i]), sums(&|i| free[i]));
+    let (odd, known) = (sums(&|i| odd[i]), sums(&|i| free[i]));
     let count = |s: &[u32], x: usize, y: usize, r: usize| {
         let (x0, y0, x1, y1) = (x.saturating_sub(r), y.saturating_sub(r), (x + r + 1).min(w), (y + r + 1).min(h));
         (s[y1 * (w + 1) + x1] + s[y0 * (w + 1) + x0] - s[y0 * (w + 1) + x1] - s[y1 * (w + 1) + x0]) as f32
@@ -137,9 +139,62 @@ fn in_sky(hole: &[bool], free: &[bool], sky: &[bool], w: usize, h: usize, reach:
         .collect()
 }
 
+/// The connected parts of `on`, each with how far it goes at its longest; those at the edge of the
+/// picture go on outside of it.
+fn parts(on: &[bool], w: usize, h: usize) -> Vec<(Vec<usize>, usize)> {
+    let mut left = on.to_vec();
+    let mut out = Vec::new();
+    for from in 0..w * h {
+        if !std::mem::take(&mut left[from]) {
+            continue;
+        }
+        let (mut part, mut at) = (vec![from], 0);
+        let mut b = [w, h, 0, 0];
+        while let Some(&i) = part.get(at) {
+            at += 1;
+            let (x, y) = (i % w, i / w);
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+            for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                    if std::mem::take(&mut left[ny * w + nx]) {
+                        part.push(ny * w + nx);
+                    }
+                }
+            }
+        }
+        let edge = b[0] == 0 || b[1] == 0 || b[2] + 1 == w || b[3] + 1 == h;
+        out.push((part, if edge { usize::MAX } else { (b[2] - b[0]).max(b[3] - b[1]) + 1 }));
+    }
+    out
+}
+
+/// Crumbs around the lines aren't something in front of the sky: the soft edge of what goes, where
+/// lines cross, and specks of sky shut in between them. They are left out of `odd` (what isn't sky),
+/// and go too where they lie beside `own`.
+fn crumbs(own: &mut [bool], odd: &mut [bool], free: &[bool], w: usize, h: usize, small: usize) {
+    let near = wider(own, w, h, 3.0);
+    let mut gone = vec![false; w * h];
+    for (part, _) in parts(odd, w, h).into_iter().filter(|p| p.1 <= small) {
+        let go = part.iter().any(|i| near[*i]);
+        for i in part {
+            odd[i] = false;
+            gone[i] = go;
+        }
+    }
+    for (part, _) in parts(free, w, h).into_iter().filter(|p| p.1 <= small) {
+        if part.iter().any(|i| near[*i]) && !part.iter().any(|i| odd[*i]) {
+            part.into_iter().for_each(|i| gone[i] = true);
+        }
+    }
+    if gone.contains(&true) {
+        // (what is drawn fades into the photo over its outermost pixels)
+        own.iter_mut().zip(wider(&gone, w, h, 4.0)).for_each(|(o, g)| *o |= g);
+    }
+}
+
 impl Cutter<'_> {
-    /// Thing `t`, a line in front of the sky, taken out: along it, piece by piece. `others`: what else goes.
-    pub(super) fn blended(&self, t: &Selection, g: &Reach, others: &[&Selection]) -> Vec<Patch> {
+    /// Thing `t`, a line in front of the sky, taken out: along it, piece by piece. `others`: what else goes, and whether that is a line in front of the sky as well.
+    pub(super) fn blended(&self, t: &Selection, g: &Reach, others: &[(&Selection, bool)]) -> Vec<Patch> {
         let flat = g.b[2] - g.b[0] >= g.b[3] - g.b[1];
         let (lo, hi) = if flat { (g.b[0], g.b[2]) } else { (g.b[1], g.b[3]) };
         let n = (((hi - lo) / PIECE).ceil() as usize).clamp(1, MOST);
@@ -168,10 +223,15 @@ impl Cutter<'_> {
             let mut c = Canvas::over(area, piece(self.src, [x0, y0, x1, y1], 1.0), 1.0, sw.max(sh));
             c.draw(&self.before);
             let (w, h) = c.size();
-            let own = wider(&self.on_canvas(&c, t), w, h, 1.0);
+            let mut own = wider(&self.on_canvas(&c, t), w, h, 1.0);
             let mut taken = own.clone();
-            for o in others {
-                taken.iter_mut().zip(self.on_canvas(&c, o)).for_each(|(a, b)| *a |= b);
+            let beside = wider(&own, w, h, SEAM);
+            for (o, sky) in others {
+                for (i, on) in self.on_canvas(&c, o).into_iter().enumerate().filter(|(_, on)| *on) {
+                    taken[i] |= on;
+                    // (where two lines meet each fades out: without this the photo would show through between them)
+                    own[i] |= *sky && beside[i];
+                }
             }
             let taken = wider(&taken, w, h, 1.0);
             let free: Vec<bool> = taken.iter().map(|t| !t).collect();
@@ -181,7 +241,9 @@ impl Cutter<'_> {
             let thick = g.thick as f32;
             let sky = sky_beside(&c.img, &own, &free, (thick * 1.5).clamp(12.0, 60.0));
             // what is in front of the sky there (a mast, a roof's edge) keeps its piece of the line
-            let own = in_sky(&own, &free, &sky, w, h, (thick / 2.0) as usize);
+            let mut odd: Vec<bool> = free.iter().zip(&sky).map(|(f, s)| *f && !s).collect();
+            crumbs(&mut own, &mut odd, &free, w, h, (thick * 2.0) as usize + 8);
+            let own = in_sky(&own, &free, &odd, w, h, (thick / 2.0) as usize);
             let even = smooth(&c.img, &sky);
             carry(&mut c.img, &even, &own, &sky, thick);
             c.hole = own;

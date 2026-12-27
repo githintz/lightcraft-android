@@ -167,6 +167,81 @@ fn clouds_masts_branches_and_roof_edges_are_no_wires() {
     assert!(lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &[-3.0; SIDE * SIDE], &[], SIDE).is_empty());
 }
 
+/// How far (`x`, `y`) is from the line between two places.
+fn to_line(x: f32, y: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (x - ax - dx * t).hypot(y - ay - dy * t)
+}
+
+#[test]
+fn what_hangs_on_a_wire_goes_with_it_and_a_mast_stays() {
+    // two wires, a rod between them with a clamp, a mast from the ground through the lower one, a dark cloud
+    let rgba = picture(1200, 800, |x, y| {
+        let mut v = 170.0 + noise(x, y) - 14.0 * (-((x - 900.0) / 70.0).powi(2) - ((y - 330.0) / 40.0).powi(2)).exp();
+        for (a, b, thick) in [
+            ((0.0, 200.0), (1200.0, 240.0), 2.0),
+            ((0.0, 300.0), (1200.0, 380.0), 2.0),
+            ((400.0, 215.0), (460.0, 330.0), 4.0),
+            ((430.0, 262.0), (446.0, 262.0), 9.0),
+            ((700.0, 320.0), (700.0, 800.0), 5.0),
+        ] {
+            let c = cover(to_line(x, y, a, b), thick);
+            v = v * (1.0 - c) + 30.0 * c;
+        }
+        if y > 640.0 { 60.0 } else { v }
+    });
+    let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &sky(0.8), &[], SIDE);
+    assert_eq!(found.len(), 2, "{:?}", found.iter().map(|l| (l.points[0], l.beside.len())).collect::<Vec<_>>());
+    let out = lines::shown(found, &Frame::new(1200, 800, &DevelopSettings::default(), false), 1200, 800);
+    let has = |x: usize, y: usize| out.iter().any(|f| f.area.has(x, y));
+    assert!(out.iter().all(|f| f.fill == Fill::Sky && f.stays.is_none()));
+    for (x, y) in [(415, 244), (430, 262), (446, 265), (440, 292), (300, 210), (300, 320)] {
+        assert!(has(x, y), "({x}, {y}) goes too");
+    }
+    for (x, y) in [(700, 326), (700, 365), (700, 500), (900, 330), (380, 262), (500, 262)] {
+        assert!(!has(x, y), "({x}, {y}) stays");
+    }
+}
+
+#[test]
+fn the_arm_of_a_lamp_is_only_offered() {
+    let mut answer = sky(0.8);
+    // (a wall on the left; the lamp isn't sky either)
+    for (i, v) in answer.iter_mut().enumerate() {
+        let (x, y) = ((i % SIDE) as f32 / SIDE as f32 * 1200.0, (i / SIDE) as f32 / SIDE as f32 * 800.0);
+        if x < 200.0 || ((x - 420.0) / 36.0).powi(2) + ((y - 262.0) / 20.0).powi(2) < 1.0 {
+            *v = -5.0;
+        }
+    }
+    let rgba = picture(1200, 800, |x, y| {
+        let c = cover(to_line(x, y, (200.0, 310.0), (400.0, 265.0)), 4.0);
+        let v = (170.0 + noise(x, y)) * (1.0 - c) + 30.0 * c;
+        if x < 200.0 || y > 640.0 || ((x - 420.0) / 36.0).powi(2) + ((y - 262.0) / 20.0).powi(2) < 1.0 { 60.0 } else { v }
+    });
+    let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &answer, &[], SIDE);
+    assert!(found.len() == 1 && found[0].doubtful && found[0].beside.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_thin_wire_is_found_again_behind_a_spire() {
+    let spire = |x: f32| (500.0..560.0).contains(&x);
+    let mut answer = sky(0.8);
+    answer.iter_mut().enumerate().filter(|(i, _)| spire((i % SIDE) as f32 / SIDE as f32 * 1200.0)).for_each(|(_, v)| *v = -5.0);
+    // left of the spire there is only a small piece of sky, up to a tower
+    answer.iter_mut().enumerate().filter(|(i, _)| ((i % SIDE) as f32) < SIDE as f32 * 0.36).for_each(|(_, v)| *v = -5.0);
+    let rgba = picture(1200, 800, |x, y| {
+        if spire(x) || x < 432.0 || y > 640.0 {
+            return 70.0 + noise(x, y) * 4.0;
+        }
+        let c = cover((y - 200.0 - x * 0.1) * 0.995, 1.2) * 0.6;
+        (170.0 + noise(x, y)) * (1.0 - c) + 30.0 * c
+    });
+    let found = lines::lines(&Picture::new(1200, 800, &rgba).unwrap(), &answer, &[], SIDE);
+    let at = |x: f64| found.iter().filter(|l| l.points.iter().map(|p| p.x).fold(1.0, f64::min) < x && l.points.iter().map(|p| p.x).fold(0.0, f64::max) > x).map(|l| (l.covering, l.doubtful)).collect::<Vec<_>>();
+    assert_eq!((at(0.7), at(0.44), at(0.39)), (vec![(false, false)], vec![(true, false)], vec![(false, false)]), "{found:?}");
+}
+
 #[test]
 fn where_a_wire_runs_on_over_a_roof_is_a_piece_of_its_own() {
     let rgba = picture(1200, 800, |x, y| {
@@ -301,6 +376,35 @@ fn a_mast_in_front_of_the_sky_stays_whole() {
             assert!((grey(x, 400) - 60.0).abs() < 4.0, "the mast at {x}: {}", grey(x, 400));
         } else if far > 60.0 {
             assert!(grey(x, 400) > 185.0, "the sky at {x}: {}", grey(x, 400));
+        }
+    }
+}
+
+#[test]
+fn where_wires_cross_and_carry_something_nothing_stays_behind() {
+    // two wires and a rod from one to the other with a clamp, whose rim wasn't found as part of it
+    let (w, h) = (1500, 1000);
+    let ways = [((0.0, 380.0), (1500.0, 460.0)), ((0.0, 560.0), (1500.0, 420.0)), ((700.0, 418.0), (760.0, 488.0))];
+    let far = |x: f32, y: f32, i: usize| to_line(x, y, ways[i].0, ways[i].1);
+    let clamp = |x: f32, y: f32| (x - 730.0).hypot(y - 453.0);
+    let even = |y: f32| 190.0 + 20.0 * y / h as f32;
+    let src = light(w, h, |x, y| {
+        let c = (0..3).map(|i| cover(far(x, y, i), 7.0)).fold(cover(clamp(x, y), 34.0), f32::max);
+        (even(y) + noise(x, y)) * (1.0 - c) + 30.0 * c
+    });
+    let s = DevelopSettings::default();
+    let part = |i: usize, x: f32, y: f32| far(x, y, i) < 9.0 || i == 2 && clamp(x, y) < 14.0;
+    let found: Vec<Found> = (0..3)
+        .map(|i| Found { area: Area::of((w, h), [0, 0, w, h], |x, y| part(i, x as f32, y as f32)).unwrap(), stays: None, fill: Fill::Sky })
+        .collect();
+    // (each place is one line's only, so they meet in seams)
+    let things = apart(&found, &chosen(w, h, |u, v| (0..3).any(|i| part(i, (u * w as f64) as f32, (v * h as f64) as f32))));
+    assert_eq!(things.len(), 3);
+    let out = shown(&src, &Removal::each(&src, &s, &frame(&src, &s), things, 0).unwrap().made());
+    for y in 300..650 {
+        for x in 100..1400 {
+            let now = out.get(x, y)[1].max(0.0).powf(1.0 / 2.2) * 255.0;
+            assert!((now - even(y as f32)).abs() < 14.0, "({x}, {y}): {now}");
         }
     }
 }

@@ -544,7 +544,8 @@ impl Removal {
         }
         let mut made = Vec::new();
         for (i, (t, r)) in sky.iter().enumerate() {
-            let others: Vec<&Selection> = sky.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| o).chain(&found).map(|(t, _)| t).collect();
+            let lines = sky.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, (t, _))| (t, true));
+            let others: Vec<(&Selection, bool)> = lines.chain(found.iter().map(|(t, _)| (t, false))).collect();
             let patches = c.blended(t, r, &others);
             if !patches.is_empty() {
                 made.push(Made { patches, spot: spot_over(t) });
@@ -993,6 +994,7 @@ fn median(v: &mut [f32]) -> Option<f32> {
 }
 
 pub mod found;
+mod hanging;
 pub mod lines;
 pub mod people;
 mod session;

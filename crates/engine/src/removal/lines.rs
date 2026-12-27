@@ -2,13 +2,14 @@
 //! A model outside the engine says what is where. The sky is searched first, for faint lines too; then
 //! mountains, trees and fields, where a wire is told from a furrow or a mown edge by how thin and hard it
 //! is; last the houses, whose own lines look like wires: those are only offered. A line that runs on in front
-//! of something else is followed there, as a piece of its own.
+//! of something else is followed there, as a piece of its own. What hangs on a wire in the sky goes with it.
 
 use lightcraft_geom::Point;
 use lightcraft_pipeline::geometry::Frame;
 use rayon::prelude::*;
 
 use super::found::{Area, Fill, Picture};
+use super::hanging::hanging;
 use super::people::{Found, Stays};
 use super::{median, wider};
 
@@ -22,6 +23,8 @@ pub struct Line {
     pub covering: bool,
     /// It may be something else, so it is only offered.
     pub doubtful: bool,
+    /// Places of what hangs on it and goes with it ([`super::hanging`]).
+    pub beside: Vec<Point>,
 }
 
 /// What a place of the photo shows, for telling a wire from other lines.
@@ -417,6 +420,7 @@ pub fn lines(p: &Picture, sky: &[f32], ground: &[Ground], side: usize) -> Vec<Li
     if enough(&is) {
         let all = closed(&is);
         f.search(Part::Sky, &all, &inner(&all), &[]);
+        f.leave_lamps(&all);
     }
     if ground.len() == side * side {
         let around: Vec<Ground> = (0..w * h)
@@ -443,12 +447,56 @@ pub fn lines(p: &Picture, sky: &[f32], ground: &[Ground], side: usize) -> Vec<Li
     }
     f.out.sort_by(|a, b| a.1.doubtful.cmp(&b.1.doubtful).then(b.0.total_cmp(&a.0)));
     f.out.truncate(MOST);
-    f.out.into_iter().map(|(_, l)| l).collect()
+    let mut out: Vec<Line> = f.out.into_iter().map(|(_, l)| l).collect();
+    if out.iter().any(|l| !l.covering && !l.doubtful) {
+        let sky = closed(&is);
+        let own: Vec<usize> = (0..out.len()).filter(|i| !out[*i].covering && !out[*i].doubtful).collect();
+        let ways: Vec<(Vec<Place>, f32)> = own
+            .iter()
+            .map(|i| (out[*i].points.iter().map(|p| ((p.x * w as f64) as f32, (p.y * h as f64) as f32)).collect(), out[*i].thick as f32 * w.max(h) as f32))
+            .collect();
+        for (i, places) in own.into_iter().zip(hanging(&grey, &sky, w, h, u, &ways)) {
+            out[i].beside = places.into_iter().map(|p| Point::new(((p % w) as f64 + 0.5) / w as f64, ((p / w) as f64 + 0.5) / h as f64)).collect();
+        }
+    }
+    out
 }
 
 impl Hunt<'_> {
     fn on(&self, v: &[bool], (x, y): Place) -> bool {
         self.s.holds((x, y)) && v[y as usize * self.s.w + x as usize]
+    }
+
+    /// A short line that ends at something small that is alone in the `sky` is the arm of a lamp or a sign: only offered.
+    fn leave_lamps(&mut self, sky: &[bool]) {
+        let (w, h, u) = (self.s.w, self.s.h, self.s.u);
+        let most = w * h / 250;
+        let mut small = |start: usize| {
+            let (mut seen, mut todo) = (std::collections::HashSet::from([start]), vec![start]);
+            while let Some(i) = todo.pop() {
+                let (x, y) = (i % w, i / w);
+                // (it goes on beyond the photo, or is large)
+                if x == 0 || y == 0 || x + 1 == w || y + 1 == h || seen.len() > most {
+                    return false;
+                }
+                todo.extend([i - 1, i + 1, i - w, i + w].into_iter().filter(|j| !sky[*j] && seen.insert(*j)));
+            }
+            true
+        };
+        for (long, l) in &mut self.out {
+            if *long > 0.25 * w.max(h) as f32 {
+                continue;
+            }
+            let place = |p: &Point| (p.x * w as f64, p.y * h as f64);
+            let ends = [(&l.points[l.points.len().min(6) - 1], &l.points[0]), (&l.points[l.points.len().saturating_sub(6)], &l.points[l.points.len() - 1])];
+            l.doubtful |= ends.into_iter().any(|(from, to)| {
+                let ((ax, ay), (bx, by)) = (place(from), place(to));
+                let d = (bx - ax).hypot(by - ay).max(1e-6);
+                let next = (0..=(10.0 * u) as usize).map(|t| (bx + (bx - ax) / d * t as f64, by + (by - ay) / d * t as f64));
+                let hit = next.filter(|p| p.0 >= 0.0 && p.1 >= 0.0 && p.0 < w as f64 && p.1 < h as f64).map(|p| p.1 as usize * w + p.0 as usize).find(|i| !sky[*i]);
+                hit.is_some_and(&mut small)
+            });
+        }
     }
 
     /// Of the lines from `from` on, found on houses, leave those out that lie side by side with others
@@ -510,6 +558,61 @@ impl Hunt<'_> {
         }
     }
 
+    /// A wire that leaves the sky (`closed`) at `p` in the direction `turn`, found again where the sky goes on
+    /// behind a spire, a mast or an arch; its first place is the one nearest to `p`.
+    fn leap(&self, p: Place, turn: f32, sign: f32, closed: &[bool]) -> Option<Vec<Place>> {
+        let (s, u) = (&self.s, self.s.u);
+        let long_edge = s.w.max(s.h) as f32;
+        let sky = |q: Place| self.on(closed, q);
+        let (sin, cos) = turn.sin_cos();
+        let mut d = 8.0 * u;
+        while d < 0.1 * long_edge {
+            let q = (p.0 + cos * d, p.1 + sin * d);
+            d += 4.0 * u;
+            // (all of the stretch it is judged on is sky)
+            if ![-12.0, -6.0, 0.0, 6.0, 12.0].iter().all(|t| sky((q.0 + cos * t * u, q.1 + sin * t * u))) {
+                continue;
+            }
+            let far = 3.0 * u + 0.05 * d;
+            let mut best = (0.0f32, q, turn);
+            for i in -10..=10 {
+                let off = far * i as f32 / 10.0;
+                let at = (q.0 - sin * off, q.1 + cos * off);
+                for k in -3..=3 {
+                    let angle = turn + 0.03 * k as f32;
+                    let (v, agree) = s.stretch(at, angle, 12.0);
+                    if v * sign > best.0 && agree > 0.9 {
+                        best = (v * sign, at, angle);
+                    }
+                }
+            }
+            if best.0 < 3.0 {
+                continue;
+            }
+            let (_, at, angle) = best;
+            let (ahead, _, _) = s.follow(at, angle, sign, 14.0, 2.0, &sky);
+            let (back, _, _) = s.follow(at, angle + std::f32::consts::PI, sign, 14.0, 2.0, &sky);
+            let mut way: Vec<Place> = back.into_iter().rev().chain([at]).chain(ahead).collect();
+            if long(&way) < 0.02 * long_edge || wobble(&way) > 1.6 * u {
+                return None;
+            }
+            s.centre(&mut way);
+            // up to where that sky ends
+            for (end, (dx, dy)) in [(0, (-cos, -sin)), (way.len() - 1, (cos, sin))] {
+                let more: Vec<Place> = (1..30).map(|t| (way[end].0 + dx * t as f32 * u, way[end].1 + dy * t as f32 * u)).take_while(|q| sky(*q)).collect();
+                if more.len() < 29 {
+                    if end == 0 {
+                        way.splice(0..0, more.into_iter().rev());
+                    } else {
+                        way.extend(more);
+                    }
+                }
+            }
+            return Some(way);
+        }
+        None
+    }
+
     /// The lines in the part `inner` of the photo; `closed`: the same up to its edge.
     fn search(&mut self, part: Part, closed: &[bool], inner: &[bool], around: &[Ground]) {
         let (w, h, u) = (self.s.w, self.s.h, self.s.u);
@@ -564,6 +667,7 @@ impl Hunt<'_> {
             }
             // on to where the sky (the land) ends, or the photo, and further in front of what is there
             let mut covering = Vec::new();
+            let mut again = Vec::new();
             let mut loose = 0;
             for (end, turn) in [(false, a), (true, b)] {
                 let (sin, cos) = turn.sin_cos();
@@ -599,6 +703,10 @@ impl Hunt<'_> {
                         let near: Vec<Place> = before.chain(after).take_while(|q| (q.0 - p.0).hypot(q.1 - p.1) < 22.0 * u).collect();
                         on_it.splice(0..0, near.into_iter().rev());
                         covering.push(on_it);
+                    } else if part == Part::Sky && let Some(there) = self.leap(p, turn, v.signum(), closed) {
+                        // (and what it passes in front of on the way there)
+                        covering.push(vec![p, there[0]]);
+                        again.push(there);
                     }
                 }
                 if end {
@@ -618,12 +726,16 @@ impl Hunt<'_> {
                 }
             }
             let share = f64::from(thick.max(1.0) / long_edge);
-            self.out.push((long(&way), Line { points: norm(&way), thick: share, covering: part != Part::Sky, doubtful }));
-            let sure = |c: &[Place]| !doubtful && self.s.contrast(c) * u / thick.max(u) > 3.0 && self.s.even(c) > 0.7;
-            let more: Vec<(f32, Line)> = covering.iter().map(|c| (long(c), Line { points: norm(c), thick: share, covering: true, doubtful: !sure(c) })).collect();
+            self.out.push((long(&way), Line { points: norm(&way), thick: share, covering: part != Part::Sky, doubtful, beside: Vec::new() }));
+            let there = again.iter().map(|c| (long(c), Line { points: norm(c), thick: share, covering: false, doubtful, beside: Vec::new() }));
+            let leapt: Vec<Place> = again.iter().map(|c| c[0]).collect();
+            self.out.extend(there);
+            let sure = |c: &[Place]| !doubtful && leapt.contains(&c[c.len() - 1]) || !doubtful && self.s.contrast(c) * u / thick.max(u) > 3.0 && self.s.even(c) > 0.7;
+            let more: Vec<(f32, Line)> = covering.iter().map(|c| (long(c), Line { points: norm(c), thick: share, covering: true, doubtful: !sure(c), beside: Vec::new() })).collect();
             self.out.extend(more);
             self.ways.push(way);
             self.ways.append(&mut covering);
+            self.ways.append(&mut again);
             if self.out.len() >= 3 * MOST {
                 break;
             }
@@ -659,6 +771,17 @@ pub fn shown(lines: Vec<Line>, frame: &Frame, width: usize, height: usize) -> Ve
                         let t = ((px * dx + py * dy) / l2).clamp(0.0, 1.0);
                         if (px - dx * t).hypot(py - dy * t) <= half {
                             on.insert(y * width + x);
+                            b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+                        }
+                    }
+                }
+            }
+            // (each place of the picture searched is one or more here)
+            let r = (long / f64::from(EDGE) * 0.75).max(0.75);
+            for p in l.beside.iter().map(|p| frame.mask_to_norm(*p)).map(|p| (p.x * w, p.y * h)) {
+                for y in ((p.1 - r).max(0.0) as usize)..((p.1 + r).ceil().clamp(0.0, h) as usize) {
+                    for x in ((p.0 - r).max(0.0) as usize)..((p.0 + r).ceil().clamp(0.0, w) as usize) {
+                        if on.insert(y * width + x) {
                             b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
                         }
                     }
