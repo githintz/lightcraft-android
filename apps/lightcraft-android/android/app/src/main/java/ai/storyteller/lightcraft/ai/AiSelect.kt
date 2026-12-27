@@ -93,8 +93,11 @@ class AiSelect(private val context: Context) {
      * Select Sky: PP-MobileSeg's ADE20K classes at 512 × 512, the sky's (class 2) logit against all
      * the others. Its answer (150 classes, 157 MB) goes into memory outside the Java heap.
      */
-    fun sky(img: SegInput): String {
-        val size = 512
+    fun sky(img: SegInput): String = SegMaskCodec.encode(SKY_SIDE, skyLogits(img))
+
+    /** How sure it is that there is sky, on [SKY_SIDE] × [SKY_SIDE] places over the photo: above 0, it is. */
+    fun skyLogits(img: SegInput): FloatArray {
+        val size = SKY_SIDE
         val n = size * size
         val input = planes(img, size, maxDivide = false)
         val bytes = CLASSES.toLong() * n * 4
@@ -126,7 +129,7 @@ class AiSelect(private val context: Context) {
                 for (i in 0 until n) sums[i] += exp(outBuf.get(base + i) - others[i])
             }
             for (i in 0 until n) logits[i] = outBuf.get(SKY * n + i) - (others[i] + ln(sums[i]))
-            return SegMaskCodec.encode(size, logits)
+            return logits
         } finally {
             mem.close()
         }
@@ -232,12 +235,13 @@ class AiSelect(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val INPUT_EDGE = 512u
-        val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
-        const val CLASSES = 150
-        const val SKY = 2
-        const val OBJECT_SIDE = 512
+    companion object {
+        const val SKY_SIDE = 512
+        private const val INPUT_EDGE = 512u
+        private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+        private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+        private const val CLASSES = 150
+        private const val SKY = 2
+        private const val OBJECT_SIDE = 512
     }
 }

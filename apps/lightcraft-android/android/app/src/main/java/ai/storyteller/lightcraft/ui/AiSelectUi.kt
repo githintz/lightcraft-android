@@ -70,6 +70,7 @@ fun AiModelDialog(vm: AppViewModel) {
         AiFeature.SKY -> "Select Sky finds the sky in a photo."
         AiFeature.OBJECT -> "Select Object finds the thing you tap."
         AiFeature.REMOVE -> "Remove takes a thing out of a photo."
+        AiFeature.PEOPLE -> "Remove can find the people in a photo."
     }
     AlertDialog(
         onDismissRequest = { if (p.done < 0) vm.aiCancel() },

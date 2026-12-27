@@ -2,7 +2,9 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.ai.AiFeature
 import ai.storyteller.lightcraft.ai.AiModels
+import ai.storyteller.lightcraft.ai.AiPeople
 import ai.storyteller.lightcraft.ai.AiRemove
+import ai.storyteller.lightcraft.ai.AiSelect
 import ai.storyteller.lightcraft.ai.SegInput
 import ai.storyteller.lightcraft.core.SpotInfo
 import ai.storyteller.lightcraft.engine.Engine
@@ -15,6 +17,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -22,6 +26,9 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -33,7 +40,8 @@ enum class PickTool(val label: String) { PICK("Pick"), PAINT("Paint"), RUB("Rub 
 class AreaShape(val outlines: List<DoubleArray>, val things: Int, val big: Boolean) {
     companion object {
         /** More of the photo than this looks right as a whole, but soft up close. */
-        private const val BIG = 0.08
+        /** More of the photo than this in one piece is drawn soft. */
+        const val BIG = 0.08
 
         fun of(a: ObjectArea) = AreaShape(a.outlines(), a.things(), a.share > BIG)
     }
@@ -57,6 +65,21 @@ class ObjectState {
     /** The model is at work: how far (0–1). */
     var working by mutableStateOf<Float?>(null)
 
+    /** What is being looked for, what was found and which of it goes, that nothing was found, and what a go removed. */
+    var looking by mutableStateOf<FindKind?>(null)
+    var plan by mutableStateOf<RemovePlan?>(null)
+    var nothing by mutableStateOf<FindKind?>(null)
+    var done by mutableStateOf<FoundDone?>(null)
+
+    /** The brush is out over what was found. */
+    var brushing by mutableStateOf(false)
+
+    /** Which of the things being removed it is at, of how many. */
+    var at by mutableStateOf<Pair<Int, Int>?>(null)
+
+    /** Stop was tapped: what is done already is kept. */
+    internal var stopping = false
+
     /** The spot whose ring is chosen. */
     var ring by mutableStateOf<Int?>(null)
 
@@ -70,8 +93,17 @@ class ObjectState {
 /** The part of the photo the finding model reads, kept while taps fall into it. */
 internal class LookFrame(val at: LookAt, val image: SegInput, val width: Int, val height: Int, val left: Int, val top: Int)
 
-/** Getting what Remove › Objects needs. */
-class RemoveDownload(val total: Long) {
+/** What has to be on the phone for a part of Remove. */
+enum class RemoveNeed(val title: String, val text: String, internal val features: List<AiFeature>) {
+    OBJECTS("Remove whole objects", "LightCraft can take a thing out of a photo and draw what was behind it.", listOf(AiFeature.REMOVE)),
+
+    // (nobody can be removed without what draws the place behind them)
+    PEOPLE("Find people", "LightCraft can look for the people in a photo, so that you only choose who goes.", listOf(AiFeature.PEOPLE, AiFeature.REMOVE)),
+    LINES("Find power lines", "LightCraft can look for power lines in the sky, so that you only choose which go.", listOf(AiFeature.SKY)),
+}
+
+/** Getting what a part of Remove needs. */
+class RemoveDownload(val need: RemoveNeed, val total: Long) {
     var done by mutableStateOf(0L)
     var error by mutableStateOf<String?>(null)
     internal var job: Job? = null
@@ -87,14 +119,14 @@ class ObjectRemover(private val vm: AppViewModel) {
     var objects by mutableStateOf(prefs.getBoolean("removeObjects", true))
         private set
 
-    /** The first time: asking to download what it needs. */
-    var asking by mutableStateOf(false)
+    /** The first time: asking to download what something needs. */
+    var asking by mutableStateOf<RemoveNeed?>(null)
         private set
     var download by mutableStateOf<RemoveDownload?>(null)
         private set
 
     /** How much there is to download. */
-    val missing: Long get() = AiModels.missing(app, AiFeature.REMOVE)
+    fun missing(need: RemoveNeed): Long = need.features.sumOf { AiModels.missing(app, it) }
 
     fun choose(objects: Boolean) {
         val ed = vm.editor
@@ -110,28 +142,40 @@ class ObjectRemover(private val vm: AppViewModel) {
     // ------------------------------------------------------------------ the download
 
     /** Whether removing can start; else asks for the download. */
-    private fun ready(): Boolean {
-        if (AiModels.ready(app, AiFeature.REMOVE)) return true
-        if (download == null) asking = true
+    private fun ready(need: RemoveNeed = RemoveNeed.OBJECTS): Boolean {
+        if (need.features.all { AiModels.ready(app, it) }) return true
+        if (download == null) asking = need
         return false
     }
 
     fun notNow() {
-        asking = false
-        choose(false)
+        val need = asking
+        asking = null
+        if (need == RemoveNeed.OBJECTS && vm.editor?.objects?.plan == null) choose(false)
     }
 
-    fun get() {
-        asking = false
-        val total = missing
-        val d = RemoveDownload(total)
+    fun get(need: RemoveNeed) {
+        asking = null
+        val d = RemoveDownload(need, missing(need))
         download = d
         d.job = vm.viewModelScope.launch {
-            val there = AiFeature.REMOVE.bytes - total
-            runCatching { AiModels.download(app, AiFeature.REMOVE) { done, _ -> d.done = done - there } }
+            runCatching {
+                var before = 0L
+                for (f in need.features) {
+                    val there = f.bytes - AiModels.missing(app, f)
+                    AiModels.download(app, f) { done, _ -> d.done = before + (done - there).coerceAtLeast(0) }
+                    before += f.bytes - there
+                }
+            }
                 .onSuccess {
                     download = null
-                    if (objects && vm.editor?.tool == MainTool.REMOVE) vm.say("Ready. Tap something to remove it.")
+                    val ed = vm.editor
+                    if (!objects || ed?.tool != MainTool.REMOVE) return@onSuccess
+                    when (need) {
+                        RemoveNeed.OBJECTS -> vm.say(if (ed.objects.plan == null) "Ready. Tap something to remove it." else "Ready.")
+                        RemoveNeed.PEOPLE -> find(FindKind.PEOPLE)
+                        RemoveNeed.LINES -> find(FindKind.LINES)
+                    }
                 }
                 .onFailure {
                     if (it is CancellationException) return@onFailure
@@ -147,9 +191,9 @@ class ObjectRemover(private val vm: AppViewModel) {
         vm.viewModelScope.launch {
             d.job?.cancel()
             d.job?.join()
-            withContext(Dispatchers.IO) { AiModels.forgetBegun(app, AiFeature.REMOVE) }
+            withContext(Dispatchers.IO) { d.need.features.forEach { AiModels.forgetBegun(app, it) } }
         }
-        choose(false)
+        if (d.need == RemoveNeed.OBJECTS && vm.editor?.objects?.plan == null) choose(false)
     }
 
     // ------------------------------------------------------------------ choosing
@@ -164,6 +208,8 @@ class ObjectRemover(private val vm: AppViewModel) {
         if (path.isEmpty() || o.working != null || o.job?.isActive == true || !ready()) return
         if (path.size == 1 && (path[0].first !in 0.0..1.0 || path[0].second !in 0.0..1.0)) return
         o.ring = null
+        o.nothing = null
+        o.done = null
         run(ed, "Finding it…") { e ->
             val none = o.area ?: none(ed)
             val found = find(e, ed, path, view, none)
@@ -237,6 +283,7 @@ class ObjectRemover(private val vm: AppViewModel) {
     fun paint(path: List<Pair<Double, Double>>) {
         val ed = vm.editor ?: return
         val o = ed.objects
+        if (o.plan != null) return brush(ed, path)
         val area = o.area ?: return
         if (o.working != null || path.isEmpty()) return
         val rub = o.tool == PickTool.RUB
@@ -263,7 +310,173 @@ class ObjectRemover(private val vm: AppViewModel) {
         o.shape = null
         o.ring = null
         o.working = null
+        o.looking = null
+        o.plan = null
+        o.nothing = null
+        o.done = null
+        o.brushing = false
         o.tool = PickTool.PICK
+    }
+
+    // ------------------------------------------------------------------ finding people and power lines
+
+    /** Look for all of [kind] in the photo; nothing changes yet. */
+    fun find(kind: FindKind) {
+        val ed = vm.editor ?: return
+        val o = ed.objects
+        if (o.working != null || o.job?.isActive == true || !ready(if (kind == FindKind.PEOPLE) RemoveNeed.PEOPLE else RemoveNeed.LINES)) return
+        clear()
+        o.looking = kind
+        run(ed, null) { e ->
+            try {
+                val began = System.nanoTime()
+                if (memoryTight()) e.trimMemory()
+                val none = none(ed)
+                val img = withContext(e.viewRenders) { e.session.renderSegmentInput(ed.photoId, AiPeople.EDGE) }
+                val picture = SegInput(img.width.toInt(), img.height.toInt(), img.rgba)
+                val me = currentCoroutineContext()
+                val found = if (kind == FindKind.PEOPLE) {
+                    val seen = vm.finding { AiPeople.look(app, picture) { me.ensureActive() } }
+                    withContext(Dispatchers.Default) { e.session.findPeople(ed.photoId, picture.rgba, img.width, img.height, seen, none.width.toUInt(), none.height.toUInt()) }
+                } else {
+                    val sky = vm.finding { it.skyLogits(picture) }
+                    val bytes = ByteBuffer.allocate(sky.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(sky) }.array()
+                    withContext(Dispatchers.Default) {
+                        e.session.findLines(ed.photoId, picture.rgba, img.width, img.height, bytes, AiSelect.SKY_SIDE.toUInt(), none.width.toUInt(), none.height.toUInt())
+                    }
+                }
+                Log.i(TAG, "${kind.name.lowercase()}: ${found.size} found in ${(System.nanoTime() - began) / 1_000_000} ms")
+                if (vm.editor !== ed) return@run
+                if (found.isEmpty()) {
+                    o.nothing = kind
+                } else {
+                    show(o, withContext(Dispatchers.Default) { RemovePlan(kind, none.width, none.height, found) })
+                }
+            } finally {
+                o.looking = null
+            }
+        }
+    }
+
+    private suspend fun show(o: ObjectState, plan: RemovePlan) {
+        val area = withContext(Dispatchers.Default) { plan.area() }
+        val shape = withContext(Dispatchers.Default) { AreaShape.of(area) }
+        o.plan = plan
+        o.area = area
+        o.shape = shape
+    }
+
+    /** The plan changed by [step], one after the other. */
+    private fun change(ed: EditorState, step: (RemovePlan) -> RemovePlan) {
+        val o = ed.objects
+        if (o.plan == null || o.working != null) return
+        val before = o.job
+        o.job = vm.viewModelScope.launch {
+            before?.join()
+            val now = o.plan ?: return@launch
+            val next = withContext(Dispatchers.Default) { step(now) }
+            if (vm.editor === ed && o.plan === now) show(o, next)
+        }
+    }
+
+    /** The tick of the [i]th thing found: it goes, or it stays. */
+    fun tick(i: Int) = vm.editor?.let { ed -> change(ed) { it.toggled(i) } } ?: Unit
+
+    fun allOrNone() = vm.editor?.let { ed -> change(ed) { it.allOrNone() } } ?: Unit
+
+    private fun brush(ed: EditorState, path: List<Pair<Double, Double>>) {
+        val o = ed.objects
+        if (path.isEmpty() || !o.brushing) return
+        val (radius, rub) = o.brush.toDouble() to (o.tool == PickTool.RUB)
+        change(ed) { it.painted(path, radius, rub) }
+    }
+
+    /** The brush out over what was found, or away again. */
+    fun brushing(on: Boolean) {
+        val o = vm.editor?.objects ?: return
+        o.brushing = on
+        o.tool = if (on) PickTool.PAINT else PickTool.PICK
+    }
+
+    /** What is ticked goes, each by itself, as one step of the photo's edit. */
+    fun removeFound() {
+        val ed = vm.editor ?: return
+        val o = ed.objects
+        val plan = o.plan ?: return
+        val area = o.area?.takeIf { !it.isEmpty } ?: return
+        if (o.working != null || o.job?.isActive == true) return
+        // (a line in the sky needs nothing drawn)
+        val drawn = plan.kind == FindKind.PEOPLE || plan.onlyPainted || plan.chosen().any { !it.sky }
+        if (drawn && !ready()) return
+        o.stopping = false
+        o.at = null
+        o.job = work(ed) { e ->
+            val began = System.nanoTime()
+            val job = withContext(Dispatchers.Default) { e.session.removalBeginFound(ed.photoId, plan.chosen(), area.on, area.width.toUInt(), area.height.toUInt()) }
+            fun tell(p: Float) {
+                val (done, all) = job.count().map { it.toInt() }
+                o.at = min(done + 1, all) to all
+                o.working = p
+            }
+            tell(0f)
+            try {
+                AiRemove.run(app, job, ::tell)
+            } catch (t: CancellationException) {
+                if (o.stopping && job.count().first() > 0u) withContext(NonCancellable) { keep(e, ed, plan.kind, job) }
+                throw t
+            }
+            keep(e, ed, plan.kind, job)
+            Log.i(TAG, "${plan.kind.name.lowercase()}: ${job.count().last()} removed in ${(System.nanoTime() - began) / 1_000_000} ms")
+        }
+    }
+
+    /** What [job] has removed so far goes into the edit. */
+    private suspend fun keep(e: Engine, ed: EditorState, kind: FindKind, job: ai.storyteller.lightcraft.core.RemovalJob) {
+        val o = ed.objects
+        val at = e.command { removalKeep(ed.photoId, job, null) }
+        val made = e.command {
+            val now = spots(ed.photoId)
+            at.mapNotNull { i -> now[i.toInt()].patch?.let { p -> removalResult(ed.photoId, i)?.let { r -> RemovedResult(p, removalAttempt(ed.photoId, i)?.toInt() ?: 0, r) } } }
+        }
+        made.forEach { o.results[it.patch] = listOf(it) }
+        o.plan = null
+        o.area = null
+        o.shape = null
+        o.brushing = false
+        o.tool = PickTool.PICK
+        o.ring = null
+        o.done = FoundDone(kind, made.map { it.patch }.toSet())
+        kept(ed)
+    }
+
+    /** Everything the last go removed is back, as one step. */
+    fun putAllBack() {
+        val ed = vm.editor ?: return
+        val o = ed.objects
+        val done = o.done ?: return
+        if (o.working != null || o.job?.isActive == true) return
+        run(ed, null) { e ->
+            e.command {
+                beginAdjustment("Put Back")
+                try {
+                    spots(ed.photoId).indices.filter { spots(ed.photoId)[it].patch in done.patches }.reversed()
+                        .forEach { execute("spot.delete", JSONObject().put("index", it).toString()) }
+                } finally {
+                    endAdjustment()
+                }
+            }
+            o.done = null
+            o.ring = null
+            vm.spotsChanged(ed)
+            vm.say("They are back.")
+        }
+    }
+
+    fun doneSeen() {
+        vm.editor?.objects?.let {
+            it.done = null
+            it.ring = null
+        }
     }
 
     // ------------------------------------------------------------------ removing
@@ -377,9 +590,10 @@ class ObjectRemover(private val vm: AppViewModel) {
         o.ring = if (o.ring == i) null else i
     }
 
-    /** Stop: nothing is removed, and what was chosen is still. */
+    /** Stop: nothing is removed, and what was chosen is still; of several people or lines, those done already are gone. */
     fun stop() {
         val o = vm.editor?.objects ?: return
+        o.stopping = true
         o.job?.cancel()
         o.working = null
     }
@@ -406,6 +620,7 @@ class ObjectRemover(private val vm: AppViewModel) {
                     val spot = e.command { spots(ed.photoId).indexOfFirst { it.patch == new }.takeIf { it >= 0 }?.let { removalResult(ed.photoId, it.toUInt()) } }
                     val now = all.map { if (it.patch == old) RemovedResult(new, it.attempt, spot ?: it.spot) else it }
                     now.forEach { o.results[it.patch] = now }
+                    o.done?.takeIf { old in it.patches }?.let { o.done = FoundDone(it.kind, it.patches - old + new) }
                 }
             }
         }.onFailure { if (it is CancellationException) throw it else Log.w(TAG, "removed objects weren't drawn again", it) }.getOrDefault(false)

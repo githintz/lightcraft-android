@@ -79,13 +79,30 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
 
     /** Remove › Objects: finding what is tapped, and drawing what was behind it. */
     REMOVE("Remove whole objects", "remove", objectFiles + removeFile),
+
+    /**
+     * Remove › People: finding everybody in a photo, with what they carry (RTMDet-Ins tiny, Apache-2.0,
+     * OpenMMLab, trained on COCO). [REMOVE] draws what was behind them.
+     */
+    PEOPLE(
+        "Find people",
+        "people",
+        listOf(
+            AiModelFile(
+                "rtmdet-ins-tiny.onnx",
+                "https://huggingface.co/tori29umai/rtmdet-ins-onnx-person-masks/resolve/main/rtmdet-ins_tiny_640x640.onnx",
+                24_032_356L,
+                "99ee670820c4493aa13e20578b6a8e39781c319846dc41796a77765734beac5c",
+            ),
+        ),
+    ),
     ;
 
     val bytes: Long get() = files.sumOf { it.bytes }
 
     companion object {
         /** What finds a preset's selection [kind] (`PresetInfo.selects`). */
-        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && it != OBJECT && it != REMOVE }
+        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && (it == SUBJECT || it == SKY) }
     }
 }
 

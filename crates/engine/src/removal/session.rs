@@ -9,7 +9,10 @@ use lightcraft_develop::DevelopSettings;
 use lightcraft_pipeline::geometry::Frame;
 use lightcraft_pipeline::removal as kept;
 
-use super::{Made, Removal, Selection, area_of, dir, needed, refined, selected};
+use super::found::apart;
+use super::people::Found;
+use super::sky::BLENDED;
+use super::{Fill, Made, Removal, Selection, Thing, area_of, dir, needed, refined, selected, things};
 use crate::media::{SourceLevel, SourceRef};
 use crate::{EngineError, Result, Session};
 
@@ -30,30 +33,32 @@ pub struct RemovalStart {
     source: SourceRef,
     settings: DevelopSettings,
     frame: Frame,
-    chosen: Selection,
+    things: Vec<Thing>,
     attempt: usize,
-    again: bool,
 }
 
 impl RemovalStart {
     pub fn start(self) -> std::result::Result<Removal, String> {
         let src = self.source.load_source()?.image;
-        let start = if self.again { Removal::again } else { Removal::new };
-        start(&src, &self.settings, &self.frame, &self.chosen, self.attempt)
+        Removal::each(&src, &self.settings, &self.frame, self.things, self.attempt)
     }
 }
 
 /// Removed objects made on a photo's preview, to be drawn again with the original's detail ([`Self::run`]).
 pub struct RefineStart {
     source: SourceRef,
-    patches: Vec<(String, Arc<kept::Patch>)>,
+    patches: Vec<(String, kept::Pieces)>,
 }
 
 impl RefineStart {
     /// The sharper pixels, each with the id of those they replace.
-    pub fn run(self) -> std::result::Result<Vec<(String, kept::Patch)>, String> {
+    pub fn run(self) -> std::result::Result<Vec<(String, Vec<kept::Patch>)>, String> {
         let src = self.source.load_source()?.image;
-        Ok(self.patches.into_iter().filter_map(|(id, p)| Some((id, refined(&p, &src)?))).collect())
+        let better = |pieces: kept::Pieces| {
+            let new: Vec<Option<kept::Patch>> = pieces.iter().map(|p| refined(p, &src)).collect();
+            new.iter().any(Option::is_some).then(|| new.into_iter().zip(pieces.iter()).map(|(n, p)| n.unwrap_or_else(|| (**p).clone())).collect())
+        };
+        Ok(self.patches.into_iter().filter_map(|(id, p)| Some((id, better(p)?))).collect())
     }
 }
 
@@ -64,7 +69,16 @@ impl Session {
     }
 
     /// Remove what `chosen` holds from photo `id`; `replaces`: another answer for that spot of its edit.
-    pub fn start_removal(&mut self, id: PhotoId, chosen: Selection, attempt: usize, replaces: Option<usize>) -> Result<RemovalStart> {
+    pub fn start_removal(&mut self, id: PhotoId, chosen: &Selection, attempt: usize, replaces: Option<usize>) -> Result<RemovalStart> {
+        self.start_removals(id, things(chosen).into_iter().map(|chosen| Thing { chosen, fill: Fill::Model }).collect(), attempt, replaces)
+    }
+
+    /// Remove what is `chosen` of what was `found` on photo `id`, and what else is chosen, each by itself.
+    pub fn start_removing_found(&mut self, id: PhotoId, found: &[Found], chosen: &Selection) -> Result<RemovalStart> {
+        self.start_removals(id, apart(found, chosen), 0, None)
+    }
+
+    fn start_removals(&mut self, id: PhotoId, things: Vec<Thing>, attempt: usize, replaces: Option<usize>) -> Result<RemovalStart> {
         let photo = self.catalog.photo(id).ok_or_else(|| said("no such photo"))?.clone();
         let d = self.develop_of(id).unwrap_or_default();
         let frame = self.mask_frame(id, &d).ok_or_else(|| said("no such photo"))?;
@@ -72,12 +86,12 @@ impl Session {
         if let Some(i) = replaces.filter(|i| *i < settings.spots.len()) {
             settings.spots.remove(i);
         }
-        Ok(RemovalStart { source: self.media.source_ref(&photo, SourceLevel::Full), settings, frame, chosen, attempt, again: false })
+        Ok(RemovalStart { source: self.media.source_ref(&photo, SourceLevel::Full), settings, frame, things, attempt })
     }
 
-    /// Which attempt spot `index` of photo `id` shows ([`Self::start_removal`]); none when it holds no kept pixels.
+    /// Which attempt spot `index` of photo `id` shows ([`Self::start_removal`]; [`BLENDED`]: no model's); none when it holds no kept pixels.
     pub fn removal_attempt(&self, id: PhotoId, index: usize) -> Option<usize> {
-        Some(kept::get(self.develop_of(id)?.spots.get(index)?.patch.as_deref()?)?.attempt)
+        Some(kept::get(self.develop_of(id)?.spots.get(index)?.patch.as_deref()?)?.first()?.attempt)
     }
 
     /// Which spots of photo `id` hold something removed on a preview that its original, which is here now, would do better.
@@ -85,19 +99,21 @@ impl Session {
         let (Some(photo), Some(d)) = (self.catalog.photo(id), self.develop_of(id)) else { return Vec::new() };
         let there = matches!(&photo.source, Source::File { path } if std::path::Path::new(path).is_file());
         let long = photo.width.max(photo.height) as usize;
-        let coarse = |s: &lightcraft_develop::Spot| s.patch.as_deref().and_then(kept::get).is_some_and(|p| is_coarse(&p, long));
+        let coarse = |s: &lightcraft_develop::Spot| s.patch.as_deref().and_then(kept::get).is_some_and(|p| p.iter().any(|p| is_coarse(p, long)));
         d.spots.iter().enumerate().filter(|(_, s)| there && coarse(s)).map(|(i, _)| i).collect()
     }
 
     /// Remove what spot `index` of photo `id` removed again, the same way, on the source there is now.
     pub fn start_removal_again(&mut self, id: PhotoId, index: usize) -> Result<RemovalStart> {
         let d = self.develop_of(id).ok_or_else(|| said("no such photo"))?;
-        let patch = d.spots.get(index).and_then(|s| kept::get(s.patch.as_deref()?)).ok_or_else(|| said("nothing was removed there"))?;
+        let patches = d.spots.get(index).and_then(|s| kept::get(s.patch.as_deref()?)).ok_or_else(|| said("nothing was removed there"))?;
         let frame = self.mask_frame(id, &d).ok_or_else(|| said("no such photo"))?;
         let (w, h) = (frame.ow, frame.oh);
         let k = AREA_EDGE / w.max(h).max(1.0);
-        let area = area_of(&frame, &patch, ((w * k).round() as usize).max(1), ((h * k).round() as usize).max(1));
-        Ok(RemovalStart { again: true, ..self.start_removal(id, area, patch.attempt, Some(index))? })
+        let chosen = area_of(&frame, &patches, ((w * k).round() as usize).max(1), ((h * k).round() as usize).max(1));
+        let attempt = patches.first().map_or(0, |p| p.attempt);
+        let fill = if attempt == BLENDED { Fill::Sky } else { Fill::Model };
+        self.start_removals(id, vec![Thing { chosen, fill }], attempt, Some(index))
     }
 
     /// Put what was removed into photo `id`'s edit, as one step; which spots they are.
@@ -111,7 +127,7 @@ impl Session {
         let mut at = Vec::new();
         for m in made {
             let mut spot = m.spot;
-            spot.patch = Some(kept::store(&dir, &m.patch).map_err(|e| said(format!("couldn't keep the result: {e}")))?);
+            spot.patch = Some(kept::store(&dir, &m.patches).map_err(|e| said(format!("couldn't keep the result: {e}")))?);
             match replaces.filter(|i| at.is_empty() && *i < d.spots.len()) {
                 Some(i) => {
                     d.spots[i] = spot;
@@ -152,8 +168,20 @@ impl Session {
     /// Where spot `index` of photo `id` removed something, as the editor shows the photo.
     pub fn removed_area(&self, id: PhotoId, index: usize, width: usize, height: usize) -> Option<Selection> {
         let d = self.develop_of(id)?;
-        let patch = kept::get(d.spots.get(index)?.patch.as_deref()?)?;
-        Some(area_of(&self.mask_frame(id, &d)?, &patch, width, height))
+        let patches = kept::get(d.spots.get(index)?.patch.as_deref()?)?;
+        Some(area_of(&self.mask_frame(id, &d)?, &patches, width, height))
+    }
+
+    /// The shape of photo `id` as the editor shows it without its crop, for what is found on it
+    /// ([`people::shown`](super::people::shown), [`lines::shown`](super::lines::shown)).
+    pub fn removal_frame(&self, id: PhotoId) -> Option<Frame> {
+        let d = self.develop_of(id)?;
+        Some(self.mask_frame(id, &d)?.for_mask(true).into_owned())
+    }
+
+    /// Whether spot `index` of photo `id` holds what a model drew (and not the sky carried across).
+    pub fn removed_by_model(&self, id: PhotoId, index: usize) -> bool {
+        self.removal_attempt(id, index).is_some_and(|a| a != BLENDED)
     }
 
     /// The removed objects of photo `id` that its original would make sharper; none when the
@@ -169,20 +197,20 @@ impl Session {
         let patches: Vec<_> = needed(&d)
             .into_iter()
             .filter_map(|id| kept::get(&id).map(|p| (id, p)))
-            .filter(|(_, p)| is_coarse(p, long))
+            .filter(|(_, p)| p.iter().any(|p| is_coarse(p, long)))
             .collect();
         (!patches.is_empty()).then(|| RefineStart { source: self.media.source_ref(&photo, SourceLevel::Full), patches })
     }
 
     /// Put sharper pixels ([`RefineStart::run`]) in the place of those they were made from: housekeeping,
     /// not a step of the user's. Whether anything changed.
-    pub fn keep_refined(&mut self, id: PhotoId, better: Vec<(String, kept::Patch)>) -> Result<bool> {
+    pub fn keep_refined(&mut self, id: PhotoId, better: Vec<(String, Vec<kept::Patch>)>) -> Result<bool> {
         let Some(dir) = self.removals_dir() else { return Ok(false) };
         let photo = self.catalog.photo(id).ok_or_else(|| said("no such photo"))?;
         let (mut d, edited) = ((*photo.develop).clone(), photo.edited.clone());
         let mut changed = false;
-        for (old, patch) in better {
-            let new = kept::store(&dir, &patch).map_err(|e| said(e.to_string()))?;
+        for (old, patches) in better {
+            let new = kept::store(&dir, &patches).map_err(|e| said(e.to_string()))?;
             for s in d.spots.iter_mut().filter(|s| s.patch.as_ref() == Some(&old)) {
                 s.patch = Some(new.clone());
                 changed = true;

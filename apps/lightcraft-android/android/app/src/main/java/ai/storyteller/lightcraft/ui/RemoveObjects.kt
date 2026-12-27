@@ -46,15 +46,19 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -66,6 +70,7 @@ private val soft = Color(0xFFB4B4B4)
 private val seat = Color(0xFF101010)
 private val seatOn = Color(0xFF3B3B3B)
 private val caution = Color(0xFFF5B04C)
+private val tickRed = Color(0xFFE5383B)
 
 /** What of the photo is on the screen, as its corners on it (0–1). */
 private fun ViewMap.corners(r: Rect) = listOf(photo(r.topLeft), photo(r.topRight), photo(r.bottomRight), photo(r.bottomLeft))
@@ -86,9 +91,17 @@ fun ObjectOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
     } else {
         null
     }
+    val plan = o.plan
+    val shownPlan by rememberUpdatedState(plan)
+    val sweep = if (o.looking != null) {
+        val t = rememberInfiniteTransition(label = "looking")
+        t.animateFloat(-0.35f, 1.35f, infiniteRepeatable(tween(1600)), label = "looking")
+    } else {
+        null
+    }
     val shape = o.shape
     Canvas(
-        modifier.semantics { contentDescription = "The photo. Tap something or circle it to choose it" }.pointerInput(geometry, imageSize) {
+        modifier.semantics { contentDescription = if (plan != null) "The photo. Tap a tick to keep something, a ring to remove it" else "The photo. Tap something or circle it to choose it" }.pointerInput(geometry, imageSize) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 val map = ViewMap(geometry, fittedRect(size, imageSize))
@@ -97,6 +110,7 @@ fun ObjectOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                 val path = mutableListOf(down.position)
                 var moved = false
                 val painting = o.area != null && o.tool != PickTool.PICK
+                val found = shownPlan != null
                 while (true) {
                     val ev = awaitPointerEvent()
                     val c = ev.changes.firstOrNull() ?: break
@@ -110,16 +124,24 @@ fun ObjectOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
                     if (moved) {
                         if ((c.position - path.last()).getDistance() > 3f / z) {
                             path += c.position
-                            if (o.working == null) trail = path.toList()
+                            if (o.working == null && o.looking == null && (painting || !found)) trail = path.toList()
                         }
                         c.consume()
                     }
                 }
                 trail = emptyList()
-                if (o.working != null) return@awaitEachGesture
+                if (o.working != null || o.looking != null) return@awaitEachGesture
                 val on = path.map { map.photo(it) }
                 if (painting) {
                     vm.remover.paint(on)
+                    return@awaitEachGesture
+                }
+                val list = shownPlan
+                if (list != null) {
+                    // a tick, or the thing itself
+                    val near = list.things.indices.minByOrNull { i -> (list.things[i].at.let { (x, y) -> map.screen(x, y) } - down.position).getDistance() }
+                    val hit = near?.takeIf { i -> (list.things[i].at.let { (x, y) -> map.screen(x, y) } - down.position).getDistance() <= 22.dp.toPx() / z }
+                    if (!moved) (hit ?: list.thingAt(on[0]))?.let { vm.remover.tick(it) }
                     return@awaitEachGesture
                 }
                 val ring = if (moved) null else shownRings.minByOrNull { (_, p) -> (map.screen(p.first, p.second) - down.position).getDistance() }
@@ -141,6 +163,31 @@ fun ObjectOverlay(vm: AppViewModel, ed: EditorState, geometry: ViewGeometry, ima
             val k = pulse?.value ?: 1f
             drawPath(path, areaRed.copy(alpha = areaRed.alpha * k))
             drawPath(path, Color.White.copy(alpha = k), style = Stroke(1.5.dp.toPx() / z, join = StrokeJoin.Round))
+        }
+        if (plan != null && o.working == null && !o.brushing) {
+            plan.things.forEachIndexed { i, t ->
+                val at = map.screen(t.at.first, t.at.second)
+                val r = 14.dp.toPx() / z
+                val ticked = i in plan.on
+                drawCircle(Color.Black.copy(alpha = 0.35f), r + 1.5.dp.toPx() / z, at)
+                drawCircle(if (ticked) tickRed else Color.Black.copy(alpha = 0.4f), r, at)
+                drawCircle(Color.White, r - 1.dp.toPx() / z, at, style = Stroke(2.dp.toPx() / z))
+                if (ticked) {
+                    val s = 1.dp.toPx() / z
+                    val mark = Path().apply { moveTo(at.x - 5.5f * s, at.y + 0.3f * s); lineTo(at.x - 1.7f * s, at.y + 4.1f * s); lineTo(at.x + 5.8f * s, at.y - 3.8f * s) }
+                    drawPath(mark, Color.White, style = Stroke(2.2f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+        }
+        sweep?.value?.let { k ->
+            val photo = fittedRect(IntSize(size.width.toInt(), size.height.toInt()), imageSize)
+            val (x, w) = photo.left + photo.width * k to photo.width * 0.3f
+            clipRect(photo.left, photo.top, photo.right, photo.bottom) {
+                drawRect(
+                    Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent), x - w / 2, x + w / 2),
+                    photo.topLeft, photo.size,
+                )
+            }
         }
         for ((i, p) in rings) {
             val at = map.screen(p.first, p.second)
@@ -179,9 +226,19 @@ fun RemoveSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
         ) {
             val shape = o.shape
             val download = r.download
-            if (r.objects && o.working != null) {
-                Working(r)
+            val plan = o.plan
+            if (r.objects && (o.working != null || o.looking != null)) {
+                o.looking?.let { Looking(r, it) } ?: if (plan != null) WorkingFound(r, o) else Working(r)
                 if (sideways) Aside("Everything happens on this device.")
+                return@Column
+            }
+            if (r.objects && plan != null && download != null) {
+                Getting(r, download)
+                return@Column
+            }
+            if (r.objects && plan != null) {
+                Found(r, o, plan)
+                if (sideways) Aside(if (plan.kind == FindKind.PEOPLE) "Tap a tick to keep someone. Paint adds what was missed, Rub out takes away." else "Tap a tick to keep a line. Paint adds what was missed, Rub out takes away.")
                 return@Column
             }
             if (r.objects && shape != null) {
@@ -190,6 +247,7 @@ fun RemoveSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
                 return@Column
             }
             Seats(listOf("Objects", "Spots"), if (r.objects) 0 else 1, Modifier.fillMaxWidth()) { r.choose(it == 0) }
+            val gone = o.done?.let { d -> ed.spots.count { it.patch in d.patches } } ?: 0
             when {
                 !r.objects -> SpotsPanel(vm, ed)
                 download != null -> Getting(r, download)
@@ -197,13 +255,22 @@ fun RemoveSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
                     Result(r, o, ed.spots[o.ring!!].patch!!)
                     if (sideways) Aside("Tap or circle the next thing you want gone. Hold the eye to compare.")
                 }
-                else -> Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("Tap something to remove it", color = Lc.panelText, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(
-                        "Or draw a circle around it. " +
-                            if (ed.spots.any { it.patch != null }) "Tap a white ring to change or put back what you removed." else "For small things, zoom in with two fingers first.",
-                        color = soft, fontFamily = Inter, fontSize = 14.sp, lineHeight = 20.sp,
-                    )
+                gone > 0 -> {
+                    Lines("${o.done!!.kind.count(gone)} removed", if (gone == 1) "Tap the white ring to change it." else "Tap a white ring to change just one.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Wide(if (gone == 1) "Put it back" else "Put all back", Modifier.weight(1f)) { r.putAllBack() }
+                        Wide("Done", Modifier.weight(1f), filled = true) { r.doneSeen() }
+                    }
+                    if (sideways) Aside("Hold the eye to compare with the photo as it was.")
+                }
+                else -> {
+                    val nothing = o.nothing
+                    if (nothing != null) Lines(nothing.none, nothing.noneHint) else Lines("Tap or circle something to remove it", "Or let LightCraft find them for you:")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Wide(FindKind.PEOPLE.button, Modifier.weight(1f), icon = LcIcon.People) { r.find(FindKind.PEOPLE) }
+                        Wide(FindKind.LINES.button, Modifier.weight(1f), icon = LcIcon.PowerLines) { r.find(FindKind.LINES) }
+                    }
+                    if (sideways) Aside(if (ed.spots.any { it.patch != null }) "Tap a white ring to change or put back what you removed." else "For small things, zoom in with two fingers first.")
                 }
             }
         }
@@ -249,6 +316,75 @@ private fun Working(r: ObjectRemover) {
     Wide("Stop", Modifier.fillMaxWidth()) { r.stop() }
 }
 
+@Composable
+private fun Lines(first: String, second: String) = Column(Modifier.padding(top = 6.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Text(first, color = Lc.panelText, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+    Text(second, color = soft, fontFamily = Inter, fontSize = 14.sp, lineHeight = 20.sp)
+}
+
+/** Looking for people or power lines. */
+@Composable
+private fun Looking(r: ObjectRemover, kind: FindKind) {
+    Column(Modifier.fillMaxWidth().height(96.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f), strokeWidth = 2.5.dp)
+            Text(kind.looking, color = Lc.panelText, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+    }
+    Wide("Stop", Modifier.fillMaxWidth()) { r.stop() }
+}
+
+/** Removing what was found, one after the other. */
+@Composable
+private fun WorkingFound(r: ObjectRemover, o: ObjectState) {
+    val at = o.at
+    Column(Modifier.fillMaxWidth().height(96.dp), verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, trackColor = Color.White.copy(alpha = 0.25f), strokeWidth = 2.5.dp)
+            Text(if (at == null) "Removing…" else "Removing ${at.first} of ${at.second}", color = Lc.panelText, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        }
+        val part = at?.let { (it.first - 1f) / it.second } ?: 0f
+        LinearProgressIndicator(progress = { maxOf(part, o.working ?: 0f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp), color = Lc.toolChosen, trackColor = Color(0xFF3A3A3A), gapSize = 0.dp, drawStopIndicator = {})
+    }
+    Wide("Stop", Modifier.fillMaxWidth()) { r.stop() }
+}
+
+/** What was found: how much of it, why some isn't ticked, the brush, and Remove. */
+@Composable
+private fun Found(r: ObjectRemover, o: ObjectState, plan: RemovePlan) {
+    val big = plan.big
+    if (o.brushing) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Seats(listOf(PickTool.PAINT.label, PickTool.RUB.label), if (o.tool == PickTool.RUB) 1 else 0, Modifier.weight(1f), size = 14) { o.tool = if (it == 1) PickTool.RUB else PickTool.PAINT }
+            Quiet("Back") { r.brushing(false) }
+        }
+        DevelopSlider(
+            brushControl("brush.objects", "Size", 2.0, 100.0, 25.0, o.brush * 1000.0),
+            onChange = { o.brush = (it / 1000).toFloat() }, onFinished = {}, onReset = { o.brush = 0.025f },
+        )
+    } else {
+        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${plan.kind.count(plan.things.size)} found", color = Lc.panelText, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            Box(Modifier.height(44.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { r.allOrNone() }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                Text(if (plan.all) "Choose none" else "Choose all", color = Color(0xFF6CB0FF), fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { r.clear() }.semantics { contentDescription = "Close without removing" }, contentAlignment = Alignment.Center) {
+                MdIcon(MdIcon.Close, null, tint = Lc.panelText)
+            }
+        }
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (big) CautionSign()
+            Text(if (big) "A big area. It looks right in the whole photo, but can look soft when you zoom in." else plan.hint, color = Lc.panelText, fontFamily = Inter, fontSize = 14.sp, lineHeight = 19.sp)
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!o.brushing) Wide("Paint", icon = MdIcon.Brush) { r.brushing(true) }
+        val n = plan.on.size
+        val text = if (n > 0) "Remove ${plan.kind.count(n)}" else if (plan.onlyPainted) "Remove what is red" else plan.kind.nobody
+        Wide(text, Modifier.weight(1f), filled = true, enabled = o.area?.isEmpty == false) { r.removeFound() }
+    }
+}
+
 /** The chosen ring's object: its results, another try, and the way back. */
 @Composable
 private fun Result(r: ObjectRemover, o: ObjectState, patch: String) {
@@ -287,7 +423,7 @@ private fun Getting(r: ObjectRemover, d: RemoveDownload) {
         LinearProgressIndicator(progress = { (d.done.toFloat() / d.total.coerceAtLeast(1)).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp), color = Lc.toolChosen, trackColor = Color(0xFF3A3A3A), gapSize = 0.dp, drawStopIndicator = {})
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(error ?: "You can go on editing. Spots work already.", color = soft, fontFamily = Inter, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
-            if (error != null) Quiet("Go on") { r.get() }
+            if (error != null) Quiet("Go on") { r.get(d.need) }
             Quiet("Cancel") { r.cancelGet() }
         }
     }
@@ -304,19 +440,19 @@ internal fun wholeMegabytes(bytes: Long) = "${(bytes + 500_000) / 1_000_000} MB"
 @Composable
 fun RemoveDownloadDialog(vm: AppViewModel) {
     val r = vm.remover
-    if (!r.asking) return
-    val size = remember { wholeMegabytes(r.missing) }
+    val need = r.asking ?: return
+    val size = remember(need) { wholeMegabytes(r.missing(need)) }
     AlertDialog(
         onDismissRequest = r::notNow,
         containerColor = Lc.dialog,
-        title = { Text("Remove whole objects", fontFamily = Inter, fontWeight = FontWeight.SemiBold, color = Lc.panelText, fontSize = 19.sp) },
+        title = { Text(need.title, fontFamily = Inter, fontWeight = FontWeight.SemiBold, color = Lc.panelText, fontSize = 19.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("LightCraft can take a thing out of a photo and draw what was behind it.", color = Lc.panelText, fontFamily = Inter, fontSize = 15.sp, lineHeight = 21.sp)
+                Text(need.text, color = Lc.panelText, fontFamily = Inter, fontSize = 15.sp, lineHeight = 21.sp)
                 Text("It needs one download of $size, kept on this device. Your photos stay on it too.", color = Lc.panelText, fontFamily = Inter, fontSize = 15.sp, lineHeight = 21.sp)
             }
         },
-        confirmButton = { Wide("Download", filled = true) { r.get() } },
+        confirmButton = { Wide("Download", filled = true) { r.get(need) } },
         dismissButton = { Quiet("Not now") { r.notNow() } },
     )
 }
@@ -336,7 +472,7 @@ private fun RowScope.Seat(label: String, on: Boolean, size: Int, onClick: () -> 
 ) { Text(label, color = if (on) Color.White else Color(0xFFC2C2C2), fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = size.sp, maxLines = 1) }
 
 @Composable
-private fun Wide(text: String, modifier: Modifier = Modifier, filled: Boolean = false, enabled: Boolean = true, icon: MdIcon? = null, size: Int = 15, onClick: () -> Unit) {
+private fun Wide(text: String, modifier: Modifier = Modifier, filled: Boolean = false, enabled: Boolean = true, icon: Glyph? = null, size: Int = 15, onClick: () -> Unit) {
     val shape = RoundedCornerShape(8.dp)
     Row(
         modifier.height(44.dp).alpha(if (enabled) 1f else 0.4f).clip(shape)

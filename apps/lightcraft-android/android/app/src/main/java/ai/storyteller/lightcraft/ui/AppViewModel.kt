@@ -3008,7 +3008,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             e.problem?.let { appendLine("Library problem: $it") }
             appendLine()
             append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0. ")
-            append("Downloaded when first used: LaMa (removing objects), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
+            append("Downloaded when first used: LaMa (removing objects), RTMDet-Ins (finding people), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
         }.trim()
     }
 

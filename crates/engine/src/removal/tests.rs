@@ -63,7 +63,7 @@ fn brightest(img: &Rgb32f) -> f32 {
 fn shown(src: &Rgb32f, made: &[Made]) -> Rgb32f {
     let f = Frame::new(src.width, src.height, &DevelopSettings::default(), true);
     let mut img = src.clone();
-    let placed: Vec<Placed> = made.iter().map(|m| Placed::on(m.patch.stored(), src)).collect();
+    let placed: Vec<Placed> = made.iter().flat_map(|m| &m.patches).map(|p| Placed::on(p.stored(), src)).collect();
     removal::apply(&mut img, None, &placed, &f, f.px_per_long(src.width));
     img
 }
@@ -135,7 +135,7 @@ fn a_very_large_area_is_kept_smaller_than_the_photo() {
     let mut r = Removal::new(&src, &s, &frame(&src, &s), &chosen(750, 600, |u, v| (0.19..0.81).contains(&u) && (0.19..0.81).contains(&v)), 0).unwrap();
     run(&mut r);
     let made = r.made();
-    let p = &made[0].patch;
+    let p = &made[0].patches[0];
     assert!(p.pixels.data.len() < 2_000_000 && p.made_on < 3000, "{} {}", p.pixels.data.len(), p.made_on);
     assert!(brightest(&shown(&src, &made)) < 0.7);
     // a sharper source wouldn't make it better
@@ -152,12 +152,12 @@ fn what_was_drawn_on_a_preview_gets_its_detail_from_the_original() {
     let mut r = Removal::new(&preview, &s, &frame(&preview, &s), &chosen(800, 533, WIDE), 0).unwrap();
     run(&mut r);
     let made = r.made();
-    let on_preview = made[0].patch.stored();
+    let on_preview = made[0].patches[0].stored();
     assert!(refined(&on_preview, &preview).is_none());
     let better = refined(&on_preview, &src).expect("a sharper source");
     assert_eq!(better.made_on, 2400);
     assert!(better.pixels.width > on_preview.pixels.width * 2);
-    let out = shown(&src, &[Made { patch: better, ..made[0].clone() }]);
+    let out = shown(&src, &[Made { patches: vec![better], ..made[0].clone() }]);
     assert!(brightest(&out) < 0.6);
     // the tones of the original around it
     let mean = |x0: usize| (0..100).flat_map(|y| (0..100).map(move |x| (x0 + x, 720 + y))).map(|(x, y)| out.get(x, y)[1]).sum::<f32>() / 1e4;
@@ -183,7 +183,7 @@ fn a_turned_and_corrected_photo_gets_it_in_the_right_place() {
         let made = r.made();
         assert!(brightest(&shown(&src, &made)) < 0.6, "{o:?}");
         // and back: the area on the view is what was chosen
-        let area = area_of(&f, &made[0].patch, w, h);
+        let area = area_of(&f, &[Arc::new(made[0].patches[0].clone())], w, h);
         let (both, either) = area.data.iter().zip(&on_view.data).fold((0, 0), |(b, e), (x, y)| (b + usize::from(*x > 0 && *y > 0), e + usize::from(*x > 0 || *y > 0)));
         assert!(both * 100 > either * 90, "{o:?}: {both} of {either}");
     }
@@ -198,7 +198,7 @@ fn the_edit_shows_it_and_a_later_removal_builds_on_it() {
     let mut r = Removal::new(&src, &s, &frame(&src, &s), &chosen(900, 600, WIDE), 0).unwrap();
     run(&mut r);
     for m in r.made() {
-        let id = removal::store(&d, &m.patch).unwrap();
+        let id = removal::store(&d, &m.patches).unwrap();
         s.spots.push(Spot { patch: Some(id), ..m.spot });
     }
     assert_eq!(needed(&s).len(), 1);
@@ -261,14 +261,14 @@ fn in_a_library_it_is_one_step_can_be_done_again_and_its_files_are_cleaned() {
     let (mut s, id, d) = library("steps", &src);
     let sel = chosen(1600, 1000, WIDE);
     let steps = s.undo.len();
-    let mut r = s.start_removal(id, sel.clone(), 0, None).unwrap().start().unwrap();
+    let mut r = s.start_removal(id, &sel, 0, None).unwrap().start().unwrap();
     run(&mut r);
     assert_eq!(s.keep_removed(id, r.made(), None).unwrap(), [0]);
     assert_eq!(s.undo.len(), steps + 1);
     let first = s.develop_of(id).unwrap().spots[0].clone();
     // another answer takes its place, and the first can be chosen again
     let area = s.removed_area(id, 0, 1600, 1000).unwrap();
-    let mut r = s.start_removal(id, area, 1, Some(0)).unwrap().start().unwrap();
+    let mut r = s.start_removal(id, &area, 1, Some(0)).unwrap().start().unwrap();
     run(&mut r);
     assert_eq!(s.keep_removed(id, r.made(), Some(0)).unwrap(), [0]);
     let second = s.develop_of(id).unwrap().spots.clone();
@@ -292,7 +292,7 @@ fn when_the_original_arrives_it_is_done_again_as_no_step() {
     let src = meadow(2400, 1600, BOX);
     let small = resize(&src, 800, 533, Filter::Mitchell);
     let (mut s, id, d) = library("again", &small);
-    let mut r = s.start_removal(id, chosen(800, 533, WIDE), 1, None).unwrap().start().unwrap();
+    let mut r = s.start_removal(id, &chosen(800, 533, WIDE), 1, None).unwrap().start().unwrap();
     run(&mut r);
     s.keep_removed(id, r.made(), None).unwrap();
     let was = s.develop_of(id).unwrap().spots[0].patch.clone().unwrap();
@@ -304,10 +304,12 @@ fn when_the_original_arrives_it_is_done_again_as_no_step() {
     let mut r = s.start_removal_again(id, 0).unwrap().start().unwrap();
     run(&mut r);
     let made = r.made();
-    assert_eq!((made.len(), made[0].patch.attempt, made[0].patch.made_on), (1, 1, 2400));
-    assert!(s.keep_refined(id, vec![(was.clone(), made[0].patch.clone())]).unwrap());
+    assert_eq!((made.len(), made[0].patches[0].attempt, made[0].patches[0].made_on), (1, 1, 2400));
+    assert!(s.keep_refined(id, vec![(was.clone(), made[0].patches.clone())]).unwrap());
     let spots = &s.develop_of(id).unwrap().spots;
     assert!(spots.len() == 1 && spots[0].patch.as_ref() != Some(&was));
     assert!(s.coarse_removals(id).is_empty() && s.undo.len() == steps);
     let _ = std::fs::remove_dir_all(d);
 }
+
+mod finding;

@@ -152,6 +152,7 @@ rebuilds only what changed. Gradle finds `cargo` in `~/.cargo/bin` (or `$CARGO`)
 - AndroidX, Jetpack Compose and kotlinx.coroutines (Apache-2.0).
 - Models, not in the app but downloaded when first used, with fixed checksums (`ai/AiModels.kt`):
   [LaMa](https://github.com/advimman/lama) (Apache-2.0, Carve's ONNX file) for removing objects,
+  [RTMDet-Ins](https://github.com/open-mmlab/mmdetection) (Apache-2.0, OpenMMLab; tori29umai's ONNX file) for finding people,
   [MobileSAM](https://github.com/ChaoningZhang/MobileSAM), U²-Netp and PP-MobileSeg (Apache-2.0) for
   selections. They run with [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
 - [Material Icons](https://github.com/google/material-design-icons) by Google (Apache-2.0): the

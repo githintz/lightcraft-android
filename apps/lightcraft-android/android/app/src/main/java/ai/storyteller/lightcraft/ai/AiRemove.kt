@@ -46,10 +46,11 @@ object AiRemove {
         try {
             withContext(Dispatchers.Default) {
                 val env = OrtEnvironment.getEnvironment()
-                val s = session ?: open(context, env).also { session = it }
                 while (true) {
                     ensureActive()
+                    // (a line in the sky needs no model: it isn't opened for one)
                     val step = job.next() ?: break
+                    val s = session ?: open(context, env).also { session = it }
                     job.answer(draw(env, s, step))
                     progress(job.progress().toFloat())
                 }
@@ -131,8 +132,9 @@ object AiRemove {
         val spots = engine.command { removalCoarse(photo) }
         if (spots.isEmpty()) return false
         var changed = false
-        if (AiModels.ready(context, AiFeature.REMOVE)) {
-            for (i in spots) {
+        val model = AiModels.ready(context, AiFeature.REMOVE)
+        for (i in spots) {
+            if (model || !engine.command { removalByModel(photo, i) }) {
                 try {
                     val old = engine.command { spots(photo).getOrNull(i.toInt())?.patch } ?: continue
                     val job = withContext(Dispatchers.Default) { engine.session.removalAgain(photo, i) }

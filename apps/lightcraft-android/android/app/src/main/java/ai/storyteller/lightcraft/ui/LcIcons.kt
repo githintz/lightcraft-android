@@ -78,6 +78,9 @@ enum class LcIcon : Glyph {
 
     // Edit's Effects: a frame darkened towards its middle's edge (a vignette)
     SectionEffects,
+
+    // Remove's own finding: people, and a mast with its lines
+    People, PowerLines,
 }
 
 /** An icon; [weight] scales its strokes (thinner for the large ones, as an illustration). */
@@ -290,6 +293,19 @@ private class Pen(private val scope: DrawScope, private val color: Color, weight
                 line(3f to 6f, 3f to 16f, 14f to 16f)
             }
             LcIcon.Filter -> closed(3f to 4f, 17f to 4f, 11.5f to 10.5f, 11.5f to 16f, 8.5f to 14.5f, 8.5f to 10.5f)
+            LcIcon.People -> {
+                circle(7.5f, 6.7f, 2.7f)
+                line(2.9f to 15.8f, 3.6f to 13.4f, 5.2f to 11.9f, 7.5f to 11.5f, 9.8f to 11.9f, 11.4f to 13.4f, 12.1f to 15.8f)
+                line(12.9f to 4.3f, 14.4f to 4.9f, 15.2f to 6.7f, 14.4f to 8.4f, 12.9f to 9.1f)
+                line(14.3f to 11.9f, 16.2f to 13.3f, 17.1f to 15.8f)
+            }
+            LcIcon.PowerLines -> {
+                line(10f to 2.5f, 10f to 17.5f)
+                line(5.8f to 5.8f, 14.2f to 5.8f)
+                line(7.1f to 9.2f, 12.9f to 9.2f)
+                line(1.7f to 7.9f, 3.4f to 8.6f, 4.8f to 7.9f, 5.8f to 5.8f)
+                line(18.3f to 7.9f, 16.6f to 8.6f, 15.2f to 7.9f, 14.2f to 5.8f)
+            }
             LcIcon.Sort -> {
                 // shorter lines down, and the order's arrow beside them
                 line(2.75f to 5.25f, 11f to 5.25f)

@@ -531,6 +531,51 @@ fn an_object_is_removed_tried_again_and_put_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A thing found, on 96 × 64 places.
+fn thing(b: [u32; 4], sky: bool) -> crate::removal::FoundThing {
+    let (width, height) = (b[2] - b[0], b[3] - b[1]);
+    crate::removal::FoundThing { x: b[0], y: b[1], width, height, on: vec![255; (width * height) as usize], stays: None, sky }
+}
+
+#[test]
+fn what_was_found_is_removed_each_by_itself_and_as_one_step() {
+    let dir = temp_dir("found");
+    let s = MobileSession::open(dir.join("library").to_string_lossy().into_owned(), true).unwrap();
+    let id = first_photo(&s);
+    let (w, h) = (96u32, 64u32);
+    let two = [thing([10, 30, 18, 44], false), thing([0, 6, 96, 9], true)];
+    let mut chosen = vec![0u8; (w * h) as usize];
+    for t in &two {
+        (t.y..t.y + t.height).for_each(|y| (t.x..t.x + t.width).for_each(|x| chosen[(y * w + x) as usize] = 255));
+    }
+    let before = s.history_depth();
+    // what isn't on the photo is left out
+    let found = two.iter().cloned().chain([thing([90, 60, 99, 70], false)]).collect();
+    let job = s.removal_begin_found(id, found, chosen.clone(), w, h).unwrap();
+    let count = job.count();
+    assert_eq!(count[1], 2);
+    assert!(drawn(&job) >= 1);
+    assert_eq!((job.count(), s.removal_keep(id, &job, None).unwrap()), (vec![2, 2], vec![0, 1]));
+    assert_eq!((s.history_depth(), s.spots(id).len()), (before + 1, 2));
+    assert_eq!((0..2).filter(|i| s.removal_by_model(id, *i)).count(), 1, "the sky's one needed no model");
+    // each has its file, also the one in pieces
+    for f in removal_files(s.edit_of(id).unwrap().develop) {
+        let bytes = std::fs::read(std::path::Path::new(&s.removals_dir().unwrap()).join(format!("{f}.lcpatch"))).unwrap();
+        assert!(removal_file_ok(f, bytes));
+    }
+    // only the line: no model is asked for
+    let job = s.removal_begin_found(id, vec![two[1].clone()], (0..w * h).map(|i| if (6..9).contains(&(i / w)) { 255 } else { 0 }).collect(), w, h).unwrap();
+    assert_eq!(drawn(&job), 0);
+    // looking at nothing finds nothing, and a picture of another size is refused
+    let rgba = vec![120u8; 96 * 64 * 4];
+    assert!(s.find_people(id, rgba.clone(), 96, 64, Vec::new(), w, h).unwrap().is_empty());
+    let sky: Vec<u8> = std::iter::repeat_n(4.0f32.to_le_bytes(), 32 * 32).flatten().collect();
+    assert!(s.find_lines(id, rgba.clone(), 96, 64, sky.clone(), 32, w, h).unwrap().is_empty());
+    assert!(s.find_lines(id, rgba.clone(), 95, 64, sky, 32, w, h).is_err());
+    assert!(s.find_people(u64::MAX, rgba, 96, 64, Vec::new(), w, h).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn masks_list_their_shape_and_adjustments() {
     let s = MobileSession::demo();

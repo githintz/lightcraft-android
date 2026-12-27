@@ -78,10 +78,28 @@ fn a_damaged_file_is_no_patch() {
 }
 
 #[test]
+fn a_file_can_hold_several_pieces_of_one_thing() {
+    let src = photo(200, 150);
+    let (one, mut other) = (made(&src), made(&src));
+    other.attempt += 3;
+    let bytes = encode(&[one.clone(), other.clone()]);
+    let back = decode(&bytes).unwrap();
+    assert_eq!((back.len(), back[0].attempt, back[1].attempt), (2, one.attempt, other.attempt));
+    // a single one is written as it always was
+    assert_eq!(decode(&one.encode()).unwrap().len(), 1);
+    for cut in [0, 8, 11, 14, bytes.len() / 2, bytes.len() - 1] {
+        assert!(decode(&bytes[..cut]).is_none(), "cut at {cut}");
+    }
+    let mut more = bytes;
+    more.push(0);
+    assert!(decode(&more).is_none(), "nothing may follow");
+}
+
+#[test]
 fn a_changed_file_isnt_used() {
     let d = folder("changed");
     let src = photo(200, 150);
-    let id = store(&d, &made(&src)).unwrap();
+    let id = store(&d, &[made(&src)]).unwrap();
     let mut other = made(&src);
     other.pixels.data[10] = [9.0; 3];
     std::fs::write(file_in(&d, &id), other.encode()).unwrap();
@@ -104,7 +122,7 @@ fn it_stays_in_place_however_the_photo_is_turned() {
     }
     let d = folder("turned");
     let src = photo(400, 300);
-    let id = store(&d, &made(&src)).unwrap();
+    let id = store(&d, &[made(&src)]).unwrap();
     for o in (1..=8).map(Orientation::from_exif) {
         let s = DevelopSettings { orientation: o, ..with(&id) };
         let frame = Frame::new(400, 300, &s, true);
@@ -149,7 +167,7 @@ fn on_its_own_photo_it_goes_back_as_it_was_and_on_a_preview_it_takes_its_tones()
 fn edits_work_on_the_kept_pixels_and_without_the_file_it_is_a_fill() {
     let d = folder("render");
     let src = photo(400, 300);
-    let id = store(&d, &made(&src)).unwrap();
+    let id = store(&d, &[made(&src)]).unwrap();
     let (info, req) = (SourceInfo::default(), RenderRequest::fit(400, 300));
     let at = |s: &DevelopSettings| render(&src, &info, s, &req).image.get(200, 120);
     let plain = at(&with(&id));

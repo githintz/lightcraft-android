@@ -10,8 +10,9 @@
 //! ([`Patch::reference`]), and is matched to those of the source at hand ([`fit`]): on the source it
 //! was made on it goes back exactly as it was.
 //!
-//! A patch is a file named after its content ([`store`]) in one of the folders given with
-//! [`add_dir`]. A spot whose file isn't there is drawn as the Fill it also is.
+//! What was removed is a file named after its content ([`store`]) in one of the folders given with
+//! [`add_dir`]. A spot whose file isn't there is drawn as the Fill it also is. Something long and
+//! narrow (a wire across the whole photo) is kept in several patches along it, all in one file.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -31,6 +32,10 @@ pub const EXTENSION: &str = "lcpatch";
 /// Most pixels a patch file may claim (a damaged one must not take the memory).
 const MAX_PIXELS: usize = 16 << 20;
 const MAGIC: &[u8; 8] = b"LCPATCH1";
+/// Several patches in one file: this, how many, then each with its length before it.
+const MAGIC_MANY: &[u8; 8] = b"LCPATCHN";
+/// Most patches a file may claim.
+const MAX_PIECES: usize = 256;
 const HEADER: usize = 8 + 5 * 4 + 8 * 8;
 /// Bytes of decoded patches kept in memory.
 const KEPT_BYTES: usize = 64 << 20;
@@ -287,7 +292,9 @@ pub fn fit(patch: &Patch, src: &Rgb32f) -> Option<Fit> {
 // ---- the files
 
 static DIRS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
-static KEPT: Mutex<Vec<(String, Arc<Patch>)>> = Mutex::new(Vec::new());
+/// The patches of one file.
+pub type Pieces = Arc<Vec<Arc<Patch>>>;
+static KEPT: Mutex<Vec<(String, Pieces)>> = Mutex::new(Vec::new());
 type FitEntry = (u64, String, Option<Arc<Fit>>);
 static FITS: Mutex<Vec<FitEntry>> = Mutex::new(Vec::new());
 
@@ -315,9 +322,9 @@ pub fn id_of(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Keep `patch` in `dir`: its name.
-pub fn store(dir: &Path, patch: &Patch) -> std::io::Result<String> {
-    let bytes = patch.encode();
+/// Keep `patches`, one removed thing, in `dir`: their name.
+pub fn store(dir: &Path, patches: &[Patch]) -> std::io::Result<String> {
+    let bytes = encode(patches);
     let id = id_of(&bytes);
     let path = file_in(dir, &id);
     if !path.is_file() {
@@ -329,8 +336,47 @@ pub fn store(dir: &Path, patch: &Patch) -> std::io::Result<String> {
     Ok(id)
 }
 
-/// Patch `id`, from memory or its file; `None` when it isn't here, or damaged.
-pub fn get(id: &str) -> Option<Arc<Patch>> {
+/// A file's bytes for these patches.
+pub fn encode(patches: &[Patch]) -> Vec<u8> {
+    if let [one] = patches {
+        return one.encode();
+    }
+    let mut out = MAGIC_MANY.to_vec();
+    out.extend((patches.len() as u32).to_le_bytes());
+    for p in patches {
+        let bytes = p.encode();
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+    }
+    out
+}
+
+/// The patches in a file's bytes; `None` when they are none, or damaged.
+pub fn decode(bytes: &[u8]) -> Option<Vec<Patch>> {
+    let Some(mut rest) = bytes.strip_prefix(MAGIC_MANY) else { return Some(vec![Patch::decode(bytes)?]) };
+    let int = |rest: &mut &[u8]| {
+        let (v, after) = rest.split_first_chunk::<4>()?;
+        *rest = after;
+        Some(u32::from_le_bytes(*v) as usize)
+    };
+    let n = int(&mut rest).filter(|n| (1..=MAX_PIECES).contains(n))?;
+    let (mut out, mut pixels) = (Vec::with_capacity(n), 0);
+    for _ in 0..n {
+        let long = int(&mut rest)?;
+        let (one, after) = rest.split_at_checked(long)?;
+        rest = after;
+        let p = Patch::decode(one)?;
+        pixels += p.pixels.data.len();
+        if pixels > 2 * MAX_PIXELS {
+            return None;
+        }
+        out.push(p);
+    }
+    rest.is_empty().then_some(out)
+}
+
+/// What file `id` holds, from memory or the file; `None` when it isn't here, or damaged.
+pub fn get(id: &str) -> Option<Pieces> {
     if !is_id(id) {
         return None;
     }
@@ -344,10 +390,10 @@ pub fn get(id: &str) -> Option<Arc<Patch>> {
     }
     let dirs = DIRS.read().unwrap_or_else(PoisonError::into_inner).clone();
     let bytes = dirs.iter().find_map(|d| std::fs::read(file_in(d, id)).ok())?;
-    let patch = Arc::new(Patch::decode(&bytes).filter(|_| id_of(&bytes) == id)?);
+    let patch: Pieces = Arc::new(decode(&bytes).filter(|_| id_of(&bytes) == id)?.into_iter().map(Arc::new).collect());
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     kept.push((id.to_string(), patch.clone()));
-    while kept.len() > 1 && kept.iter().map(|k| k.1.bytes()).sum::<usize>() > KEPT_BYTES {
+    while kept.len() > 1 && kept.iter().flat_map(|k| k.1.iter()).map(|p| p.bytes()).sum::<usize>() > KEPT_BYTES {
         kept.remove(0);
     }
     Some(patch)
@@ -400,11 +446,15 @@ impl Placed {
 pub fn placed(src: &Rgb32f, s: &DevelopSettings) -> Vec<Placed> {
     s.spots
         .iter()
-        .filter_map(|spot| {
-            let id = spot.patch.as_deref()?;
-            let patch = get(id)?;
+        .flat_map(|spot| {
             let opacity = if spot.opacity.is_finite() { (spot.opacity / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            Some(Placed { id: id.to_string(), opacity, fit: fit_for(id, &patch, src), patch })
+            let id = spot.patch.as_deref().unwrap_or_default();
+            let pieces = get(id).unwrap_or_default();
+            let one = |(i, patch): (usize, &Arc<Patch>)| {
+                let id = if i == 0 { id.to_string() } else { format!("{id}/{i}") };
+                Placed { fit: fit_for(&id, patch, src), id, opacity, patch: patch.clone() }
+            };
+            pieces.iter().enumerate().map(one).collect::<Vec<_>>()
         })
         .collect()
 }
