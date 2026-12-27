@@ -7,8 +7,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -90,7 +93,7 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
         listOf(
             AiModelFile(
                 "rtmdet-ins-tiny.onnx",
-                "https://huggingface.co/tori29umai/rtmdet-ins-onnx-person-masks/resolve/main/rtmdet-ins_tiny_640x640.onnx",
+                "https://huggingface.co/tori29umai/rtmdet-ins-onnx-person-masks/resolve/main/models/tiny/rtmdet-ins_tiny_640x640.onnx",
                 24_032_356L,
                 "99ee670820c4493aa13e20578b6a8e39781c319846dc41796a77765734beac5c",
             ),
@@ -106,7 +109,20 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
     }
 }
 
+/** The download's server answered [code] instead of sending the file. */
+class DownloadRefused(val code: Int) : IOException("The download answered $code")
+
 object AiModels {
+    /** Why a download stopped, in words for the screen. */
+    fun whyStopped(e: Throwable): String = when {
+        e is DownloadRefused && e.code in listOf(401, 403, 404, 410) ->
+            "The file isn't where this version of LightCraft looks for it. Trying again won't help; a newer version will."
+        e is DownloadRefused -> "The download's server is busy. Try again in a few minutes."
+        generateSequence(e) { it.cause }.take(8).any { "ENOSPC" in (it.message ?: "") } -> "There isn't enough room on this device."
+        e is UnknownHostException || e is ConnectException || e is NoRouteToHostException -> "No connection. Check that LightCraft may use mobile data, then go on."
+        else -> "The download stopped. What is here already is kept."
+    }
+
     fun dir(context: Context): File = File(context.noBackupFilesDir, "ai-models")
 
     fun file(context: Context, f: AiModelFile): File = File(dir(context), f.name)
@@ -174,7 +190,7 @@ object AiModels {
                     digest.reset()
                 } else if (code != 200 && code != 206) {
                     if (code == 416) part.delete()
-                    throw IOException("The download answered $code")
+                    throw DownloadRefused(code)
                 }
                 break
             }

@@ -1826,7 +1826,8 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
             // the edited part's tools against the left edge, their foot level with the column's (the reference's)
             if (ed.placing == null) MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp).then(hiddenBefore))
         }
-        ed.state?.previewOnly?.let { why ->
+        // (upright, Remove's panel would lie over half of it)
+        ed.state?.previewOnly?.takeIf { sideways || ed.tool != MainTool.REMOVE }?.let { why ->
             Text(
                 "Shown from the camera's preview: $why",
                 color = Lc.caution,

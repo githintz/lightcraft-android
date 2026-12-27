@@ -224,6 +224,15 @@ updated together when the level rises. Full spec: storage-distributor `android/d
 Newest first. **Every agent appends an entry here for each change, in the same commit.**
 
 ```
+### 2026-12-27 — The people download works (Claude, CI dev-84)
+- What and why: in dev-83 the download for "Find people" stopped at 0 bytes for everybody: its address missed the folder `models/tiny/` (404). The file itself was the right one; the drawing tests had it linked in, so nobody had asked the address. Corrected.
+- `ModelAddressTest` now asks every model's real address (search's too) for its first byte and size; no network or a busy server is no failure. **A new model file goes into `AiFeature` or `SearchFiles.ALL`, so that it is asked for.**
+- A stopped download says why (`AiModels.whyStopped`: not there, busy, no room, no connection), in Remove and for masks; "Go on" shows that it tried. Upright, the note about the camera's preview no longer lies half under Remove's panel.
+- Files: `ai/AiModels.kt`, `ui/ObjectRemover.kt`, `AppViewModel.kt`, `EditorScreen.kt`, `ModelAddressTest` (new, 2).
+- Tests run / results: app unit tests (183) pass, all 9 model files answered in their right size; the app's own code downloaded the 24 MB file whole and from a cut-off one (drawing rig, not committed). The changed panel wasn't drawn.
+- Shared library synced: no change.
+- Not yet checked (needs phone): the download on the owner's phone.
+
 ### 2026-12-27 — Finding people and power lines to remove (Claude, CI dev-83)
 - What and why: the owner's go-ahead for the mockup. Remove › Objects has two buttons, People and Power lines. What is found lies in red with a tick each; Choose all, Paint, Rub out; "Remove 5 people" takes them out one by one, with Stop (what is done stays done). Afterwards each has its ring, "Put all back" takes the
   whole go back, and it is one Undo. People: RTMDet-Ins tiny (Apache-2.0, 24 MB, downloaded on first use). Lines: a finder of our own in the sky that Select Sky's model marks. Nothing runs by itself, and presets and copied edits don't carry it.

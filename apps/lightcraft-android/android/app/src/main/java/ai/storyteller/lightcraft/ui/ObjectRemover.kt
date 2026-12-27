@@ -9,6 +9,7 @@ import ai.storyteller.lightcraft.ai.SegInput
 import ai.storyteller.lightcraft.core.SpotInfo
 import ai.storyteller.lightcraft.engine.Engine
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -28,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,6 +104,9 @@ enum class RemoveNeed(val title: String, val text: String, internal val features
     LINES("Find power lines", "LightCraft can look for power lines in the sky, so that you only choose which go.", listOf(AiFeature.SKY)),
 }
 
+/** How long a new try of a download shows at least (ms). */
+private const val AGAIN_SHOWS_MS = 800L
+
 /** Getting what a part of Remove needs. */
 class RemoveDownload(val need: RemoveNeed, val total: Long) {
     var done by mutableStateOf(0L)
@@ -156,9 +161,11 @@ class ObjectRemover(private val vm: AppViewModel) {
 
     fun get(need: RemoveNeed) {
         asking = null
+        val again = download?.error != null
         val d = RemoveDownload(need, missing(need))
         download = d
         d.job = vm.viewModelScope.launch {
+            val began = SystemClock.elapsedRealtime()
             runCatching {
                 var before = 0L
                 for (f in need.features) {
@@ -180,7 +187,9 @@ class ObjectRemover(private val vm: AppViewModel) {
                 .onFailure {
                     if (it is CancellationException) return@onFailure
                     Log.w(TAG, "the download stopped", it)
-                    d.error = "The download stopped. What is here already is kept."
+                    // a new try that fails at once has to be seen to have been one
+                    if (again) delay((AGAIN_SHOWS_MS - (SystemClock.elapsedRealtime() - began)).coerceAtLeast(0))
+                    d.error = AiModels.whyStopped(it)
                 }
         }
     }

@@ -3679,7 +3679,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 .onFailure {
                     if (it is CancellationException) return@onFailure
-                    p.error = (it.message ?: "The download failed") + ". Check the connection and try again."
+                    p.error = AiModels.whyStopped(it)
                     p.done = -1
                 }
         }
