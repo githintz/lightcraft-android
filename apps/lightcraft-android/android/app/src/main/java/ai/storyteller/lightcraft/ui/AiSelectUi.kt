@@ -2,6 +2,7 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.PresetInfo
 import ai.storyteller.lightcraft.ai.AiFeature
+import ai.storyteller.lightcraft.ai.AiModels
 import ai.storyteller.lightcraft.core.RenderedImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +22,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,14 +67,24 @@ private fun mb(bytes: Long): String = String.format(Locale.ROOT, "%.1f MB", byte
 fun AiModelDialog(vm: AppViewModel) {
     val p = vm.aiPrompt ?: return
     val what = if (p.preset != null) {
-        "“${p.preset.name}” changes only a part of each photo, and first has to find ${if (p.feature == AiFeature.SKY) "the sky" else "the subject"}."
+        val find = when (p.feature) {
+            AiFeature.SKY -> "the sky"
+            AiFeature.PARTS -> "the person in it"
+            else -> "the subject"
+        }
+        "“${p.preset.name}” changes only a part of each photo, and first has to find $find."
     } else when (p.feature) {
         AiFeature.SUBJECT -> "Select Subject finds the main subject of a photo."
         AiFeature.SKY -> "Select Sky finds the sky in a photo."
         AiFeature.OBJECT -> "Select Object finds the thing you tap."
         AiFeature.REMOVE -> "Remove takes a thing out of a photo."
         AiFeature.PEOPLE -> "Remove can find the people in a photo."
+        AiFeature.PARTS -> "LightCraft can find the parts of a person: face, eyes, hair, clothes and more."
     }
+    // (some of it may be here already, from something else that uses it)
+    val context = LocalContext.current
+    val need = remember(p) { AiModels.missing(context, p.feature) }
+    val done = (p.done - (p.feature.bytes - need)).coerceIn(0, need.coerceAtLeast(1))
     AlertDialog(
         onDismissRequest = { if (p.done < 0) vm.aiCancel() },
         containerColor = Lc.dialog,
@@ -79,18 +92,18 @@ fun AiModelDialog(vm: AppViewModel) {
         text = {
             Column {
                 Text(
-                    "$what It needs a small model (${mb(p.feature.bytes)}), downloaded once and kept on this phone. " +
+                    "$what It needs a small model (${mb(need)}), downloaded once and kept on this phone. " +
                         "Your photos stay on the phone.",
                     fontFamily = Inter, color = Lc.text, fontSize = 14.sp,
                 )
                 if (p.done >= 0) {
                     Spacer(Modifier.height(14.dp))
                     LinearProgressIndicator(
-                        progress = { (p.done.toFloat() / p.feature.bytes).coerceIn(0f, 1f) },
+                        progress = { done.toFloat() / need.coerceAtLeast(1) },
                         modifier = Modifier.fillMaxWidth(), color = Lc.selected, trackColor = Lc.bar,
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("${mb(p.done)} of ${mb(p.feature.bytes)}", fontFamily = Inter, color = Lc.text, fontSize = 12.sp)
+                    Text("${mb(done)} of ${mb(need)}", fontFamily = Inter, color = Lc.text, fontSize = 12.sp)
                 }
                 p.error?.let {
                     Spacer(Modifier.height(10.dp))

@@ -399,7 +399,12 @@ fn background_sky_and_groups_of_masks() {
     assert_eq!(shape(&image("0", "22", "")), (MaskShape::Background, false, false));
     assert_eq!(shape(&image("0", "50006", "")).0, MaskShape::Sky);
     assert_eq!(shape(&image("1", "0", r#"crs:MaskInverted="true""#)), (MaskShape::Subject, true, false));
-    for (sub, cat, what) in [("0", "50003", "landscape"), ("3", "2", "people"), ("0", "0", "object"), ("9", "1", "9")] {
+    // parts of a person: found on each photo
+    for (cat, text) in [("2", "face skin"), ("4", "body skin"), ("8", "eye whites"), ("11", "clothes"), ("13", "whole person")] {
+        let MaskShape::Prompt { text: got, seg, .. } = shape(&image("3", cat, "")).0 else { panic!("{cat}") };
+        assert_eq!((got.as_str(), seg), (text, None));
+    }
+    for (sub, cat, what) in [("0", "50003", "landscape"), ("3", "10", "people"), ("0", "0", "object"), ("9", "1", "9")] {
         let (m, un) = correction(&image(sub, cat, ""));
         assert!(m.is_empty());
         assert_eq!(un, [format!("Mask: AI mask ({what})")]);

@@ -95,6 +95,18 @@ fn picture(width: u32, height: u32, rgba: &[u8]) -> Result<Picture<'_>, MobileEr
     Picture::new(width as usize, height as usize, rgba).ok_or_else(|| MobileError::Command("the picture has another size".into()))
 }
 
+/// What a model saw, as the engine takes it; what makes no sense is left out.
+pub(crate) fn views(views: Vec<SeenView>) -> Vec<View> {
+    let rect = |r: &[f64]| <[f64; 4]>::try_from(r).ok().filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+    views
+        .into_iter()
+        .filter_map(|v| {
+            let one = |o: SeenOutline| Some(Outline { label: o.label, score: o.score, rect: rect(&o.rect)?, width: o.width as usize, height: o.height as usize, data: o.data });
+            Some(View { rect: rect(&v.rect)?, outlines: v.outlines.into_iter().filter_map(one).collect() })
+        })
+        .collect()
+}
+
 fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
@@ -177,14 +189,7 @@ impl MobileSession {
     #[allow(clippy::too_many_arguments)]
     pub fn find_people(&self, id: u64, rgba: Vec<u8>, picture_width: u32, picture_height: u32, views: Vec<SeenView>, width: u32, height: u32) -> Result<Vec<FoundThing>, MobileError> {
         let p = picture(picture_width, picture_height, &rgba)?;
-        let rect = |r: &[f64]| <[f64; 4]>::try_from(r).ok().filter(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
-        let views: Vec<View> = views
-            .into_iter()
-            .filter_map(|v| {
-                let one = |o: SeenOutline| Some(Outline { label: o.label, score: o.score, rect: rect(&o.rect)?, width: o.width as usize, height: o.height as usize, data: o.data });
-                Some(View { rect: rect(&v.rect)?, outlines: v.outlines.into_iter().filter_map(one).collect() })
-            })
-            .collect();
+        let views = self::views(views);
         let frame = self.lock().removal_frame(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
         let found = people::shown(people::people(&p, &views), &frame, width.max(1) as usize, height.max(1) as usize);
         Ok(found.into_iter().map(FoundThing::of).collect())

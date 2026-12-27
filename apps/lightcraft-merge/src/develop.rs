@@ -12,13 +12,15 @@
 //! Auto Settings (for a merged HDR photo), and `removeLocation` leaves out where it was taken. `jpeg`
 //! is where the result goes, whichever it is. When the look has masks for the photo's subject, its background or the
 //! sky, `models` says where the model is that finds it ([`crate::select`]); without it the job is
-//! refused, rather than developed with a guess. `{"command": "develop.selects", "look": …}` answers
+//! refused, rather than developed with a guess. Parts of a person ("face skin") need five: `people`, `pose`,
+//! `face`, `points` and `regions` ([`crate::parts`]); a mask of something that isn't on the photo is left out. `{"command": "develop.selects", "look": …}` answers
 //! which are needed: `{"selects": ["subject"]}`.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::parts::{self, Models};
 use crate::select::{self, INPUT_EDGE, Picture};
 use crate::{import, session, text};
 
@@ -55,7 +57,14 @@ pub fn develop(job: &Value) -> Result<Value, String> {
     if !kinds.is_empty() {
         let r = session.render_segment_input(id, INPUT_EDGE).map_err(|e| e.to_string())?;
         let picture = Picture { width: r.width as usize, height: r.height as usize, rgba: &r.rgba };
-        for kind in &kinds {
+        let (people, kinds): (Vec<&String>, Vec<&String>) = kinds.iter().partition(|k| lightcraft_android::parts_has((*k).clone()));
+        if !people.is_empty() {
+            let models = Models::of(&job["models"]).ok_or("the look needs the models for parts of a person")?;
+            let r = session.render_segment_input(id, lightcraft_android::parts_edge()).map_err(|e| e.to_string())?;
+            let finder = parts::find(&models, &Picture { width: r.width as usize, height: r.height as usize, rgba: &r.rgba })?;
+            session.set_parts(id, &finder, people.into_iter().cloned().collect());
+        }
+        for kind in kinds {
             let model = job["models"][kind].as_str().ok_or_else(|| format!("the look needs the model for `{kind}`"))?;
             let seg = select::find(kind, Path::new(model), &picture)?;
             let seg = serde_json::to_string(&seg).map_err(|e| e.to_string())?;
@@ -145,6 +154,26 @@ mod tests {
         let job = json!({"command": "develop", "file": d.path("a.bmp"), "look": look, "work": d.path("work"), "jpeg": d.path("a.jpg")});
         assert!(develop(&job).unwrap_err().contains("model for `subject`"));
         assert!(!d.0.join("a.jpg").exists());
+    }
+
+    #[test]
+    fn a_look_for_a_face_needs_its_models() {
+        let d = Dir::new("parts");
+        photo(&d.path("a.bmp"));
+        let look = json!({"light": {"exposure": 1.0}, "masks": [{"id": 1, "name": "Face", "components": [{"shape": {"kind": "prompt", "text": "face skin"}}], "adjust": {"exposure": 1.0}}]});
+        let mut job = json!({"command": "develop", "file": d.path("a.bmp"), "look": look, "work": d.path("work"), "jpeg": d.path("a.jpg")});
+        assert_eq!(selects(&job).unwrap(), json!({"selects": ["face skin"]}));
+        assert!(develop(&job).unwrap_err().contains("parts of a person"));
+        // with them (`LIGHTCRAFT_MODELS`): there is nobody on it, so only the rest of the look is there
+        let Some(dir) = std::env::var_os("LIGHTCRAFT_MODELS").map(std::path::PathBuf::from).filter(|d| d.join("rtmpose-s.onnx").exists()) else { return };
+        for (name, file) in [("people", "rtmdet-ins-tiny.onnx"), ("pose", "rtmpose-s.onnx"), ("face", "face-find.onnx"), ("points", "face-points.onnx"), ("regions", "selfie-multiclass.onnx")] {
+            job["models"][name] = json!(dir.join(file));
+        }
+        develop(&job).unwrap();
+        let with = std::fs::read(d.path("a.jpg")).unwrap();
+        job["look"] = json!({"light": {"exposure": 1.0}});
+        develop(&job).unwrap();
+        assert_eq!(with, std::fs::read(d.path("a.jpg")).unwrap());
     }
 
     #[test]

@@ -179,6 +179,13 @@ impl Session {
         Some(self.mask_frame(id, &d)?.for_mask(true).into_owned())
     }
 
+    /// The shape of photo `id` as the editor shows it, cropped.
+    pub fn view_frame(&self, id: PhotoId) -> Option<Frame> {
+        let (d, p) = (self.develop_of(id)?, self.catalog.photo(id)?);
+        let f = Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, &d.effective(), true, p.embedded_lens.as_deref());
+        Some(f.for_mask(true).into_owned())
+    }
+
     /// Whether spot `index` of photo `id` holds what a model drew (and not the sky carried across).
     pub fn removed_by_model(&self, id: PhotoId, index: usize) -> bool {
         self.removal_attempt(id, index).is_some_and(|a| a != BLENDED)

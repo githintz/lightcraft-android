@@ -1,5 +1,7 @@
 package ai.storyteller.lightcraft.ai
 
+import ai.storyteller.lightcraft.core.PartsModel
+import ai.storyteller.lightcraft.core.partsHas
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -44,6 +46,42 @@ private val removeFile = AiModelFile(
     "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
 )
 
+/** What finds everybody in a photo, with what they carry (RTMDet-Ins tiny, Apache-2.0, OpenMMLab, trained on COCO). */
+private val peopleFile = AiModelFile(
+    "rtmdet-ins-tiny.onnx",
+    "https://huggingface.co/tori29umai/rtmdet-ins-onnx-person-masks/resolve/main/models/tiny/rtmdet-ins_tiny_640x640.onnx",
+    24_032_356L,
+    "99ee670820c4493aa13e20578b6a8e39781c319846dc41796a77765734beac5c",
+)
+
+/** What looks at a person ([PartsModel]). All Apache-2.0: RTMPose (OpenMMLab), the rest MediaPipe's (Google) as ONNX files. */
+private val partsFiles = mapOf(
+    PartsModel.POSE to AiModelFile(
+        "rtmpose-s.onnx",
+        "https://huggingface.co/bukuroo/RTMPose-ONNX/resolve/main/rtmpose-s.onnx",
+        21_897_332L,
+        "8069eb32a037dd57abc1cfc078521dde49797c955232d40dae54b677182c2f7f",
+    ),
+    PartsModel.FACE to AiModelFile(
+        "face-find.onnx",
+        "https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/download/weights/face_detection_short_range.onnx",
+        470_549L,
+        "2f2689b040becf555706d2cb978d2f0e3296ea82413734fba9a856c66c5f2b17",
+    ),
+    PartsModel.POINTS to AiModelFile(
+        "face-points.onnx",
+        "https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/download/weights/face_landmarker_Nx3x256x256.onnx",
+        4_864_717L,
+        "111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac",
+    ),
+    PartsModel.REGIONS to AiModelFile(
+        "selfie-multiclass.onnx",
+        "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/resolve/main/onnx/model.onnx",
+        16_454_560L,
+        "35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0",
+    ),
+)
+
 /**
  * The phone's AI selections and the small models each needs, downloaded the first time it is used
  * and kept on the phone (outside Android's backups). Licences: U²-Netp Apache-2.0 (rembg's export),
@@ -84,28 +122,24 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
     REMOVE("Remove whole objects", "remove", objectFiles + removeFile),
 
     /**
-     * Remove › People: finding everybody in a photo, with what they carry (RTMDet-Ins tiny, Apache-2.0,
-     * OpenMMLab, trained on COCO). [REMOVE] draws what was behind them.
+     * Remove › People: finding everybody in a photo, with what they carry. [REMOVE] draws what was behind them.
      */
-    PEOPLE(
-        "Find people",
-        "people",
-        listOf(
-            AiModelFile(
-                "rtmdet-ins-tiny.onnx",
-                "https://huggingface.co/tori29umai/rtmdet-ins-onnx-person-masks/resolve/main/models/tiny/rtmdet-ins_tiny_640x640.onnx",
-                24_032_356L,
-                "99ee670820c4493aa13e20578b6a8e39781c319846dc41796a77765734beac5c",
-            ),
-        ),
-    ),
+    PEOPLE("Find people", "people", listOf(peopleFile)),
+
+    /** Masks for parts of a person: face skin, eyes, hair, clothes ([AiParts]). */
+    PARTS("Find parts of a person", "parts", listOf(peopleFile) + partsFiles.values),
     ;
 
     val bytes: Long get() = files.sumOf { it.bytes }
 
     companion object {
         /** What finds a preset's selection [kind] (`PresetInfo.selects`). */
-        fun of(kind: String): AiFeature? = entries.firstOrNull { it.kind == kind && (it == SUBJECT || it == SKY) }
+        fun of(kind: String): AiFeature? = when {
+            kind == SUBJECT.kind -> SUBJECT
+            kind == SKY.kind -> SKY
+            partsHas(kind) -> PARTS
+            else -> null
+        }
     }
 }
 
@@ -132,6 +166,8 @@ object AiModels {
 
     /** How much of [feature] still has to be downloaded. */
     fun missing(context: Context, feature: AiFeature): Long = feature.files.filter { file(context, it).length() != it.bytes }.sumOf { it.bytes }
+
+    internal fun partsFile(model: PartsModel): AiModelFile = partsFiles.getValue(model)
 
     /** The file that draws what was behind a removed object. */
     internal val drawing: AiModelFile get() = removeFile

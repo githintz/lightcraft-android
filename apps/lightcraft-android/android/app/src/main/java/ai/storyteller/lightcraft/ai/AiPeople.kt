@@ -35,14 +35,19 @@ object AiPeople {
     private val STD = floatArrayOf(57.375f, 57.12f, 58.395f)
 
     /** What it sees of [img]; [on]: asked before each part, to stop. */
-    fun look(context: Context, img: SegInput, on: () -> Unit): List<SeenView> {
+    fun look(context: Context, img: SegInput, on: () -> Unit): List<SeenView> = look(context, img, parts(img.width, img.height), on)
+
+    /** Only what shows on the whole photo: enough where people are large (their parts, [AiParts]). */
+    fun whole(context: Context, img: SegInput, on: () -> Unit): List<SeenView> = look(context, img, parts(img.width, img.height).take(1), on)
+
+    private fun look(context: Context, img: SegInput, parts: List<IntArray>, on: () -> Unit): List<SeenView> {
         val env = OrtEnvironment.getEnvironment()
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(min(4, Runtime.getRuntime().availableProcessors()).coerceAtLeast(1))
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         }
         return env.createSession(AiModels.file(context, AiFeature.PEOPLE.files[0]).path, opts).use { s ->
-            parts(img.width, img.height).map { p ->
+            parts.map { p ->
                 on()
                 SeenView(listOf(p[0].toDouble() / img.width, p[1].toDouble() / img.height, p[2].toDouble() / img.width, p[3].toDouble() / img.height), part(env, s, img, p))
             }

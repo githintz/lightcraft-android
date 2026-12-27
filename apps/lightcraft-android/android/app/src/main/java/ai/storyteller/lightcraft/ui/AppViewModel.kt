@@ -85,6 +85,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import ai.storyteller.lightcraft.ai.AiFeature
 import ai.storyteller.lightcraft.ai.AiModels
+import ai.storyteller.lightcraft.ai.PartWords
 import ai.storyteller.lightcraft.ai.AiSelect
 import ai.storyteller.lightcraft.ai.SegInput
 import org.json.JSONObject
@@ -244,6 +245,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
 
     /** The colour or luminance range picker, while it's open (its sheet takes the rows' place). */
     var rangePicker by mutableStateOf<RangePicker?>(null)
+
+    /** Choosing parts of the people on the photo, while that page is open. */
+    var partsPage by mutableStateOf<PartsPage?>(null)
 
     /** Select Object taking taps on the photo (null: not). */
     var objectTap by mutableStateOf<ObjectTap?>(null)
@@ -2718,38 +2722,82 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var batchBusy by mutableStateOf<String?>(null)
         private set
 
-    /** [preset] on every chosen photo; when its masks are for the subject or sky, each photo's own is found first. */
+    /** A preset with masks going onto the chosen photos, or what came of the last one until it is closed. */
+    var batchRun by mutableStateOf<BatchRun?>(null)
+        private set
+
+    fun closeBatch() {
+        if (batchRun?.end != null) batchRun = null
+    }
+
+    /** [preset] on every chosen photo; when its masks are for the subject, sky or parts of a person, each photo's own are found first. */
     fun presetOnSelected(preset: PresetInfo) {
         val e = engine ?: return
         val ids = selected.toList()
-        if (ids.isEmpty() || batchBusy != null) return
-        preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) }?.let {
-            aiPrompt = AiPrompt(it, null, preset) { presetOnSelected(preset) }
-            return
-        }
-        batchBusy = "Applying ${preset.name}…"
+        if (ids.isEmpty() || batchBusy != null || batchRun?.end == null && batchRun != null) return
+        if (askForModels(preset) { presetOnSelected(preset) }) return
+        if (preset.selects.isEmpty()) return onSelected("preset.apply", JSONObject().put("id", preset.id)) { depth -> sayUndoable("${preset.name} on ${chosen(ids.size)}", depth) }
+        val run = BatchRun(preset, ids.size)
+        batchRun = run
+        batchBusy = "${PartWords.finding(preset.selects)}…"
+        // (the RAW and the JPEG of a photo go together)
+        val together = ids.map { withPartners(listOf(it)) }
+        endSelecting()
         viewModelScope.launch {
             val app = getApplication<Application>()
-            var missed = 0
-            if (preset.selects.isNotEmpty()) {
-                val what = if ("subject" in preset.selects) "Finding the subject" else "Finding the sky"
-                ids.forEachIndexed { i, id ->
-                    batchBusy = "$what: ${i + 1} of ${ids.size}"
-                    runCatching {
+            val ready = LinkedHashSet<ULong>()
+            var (changed, without, failed) = Triple(0, 0, 0)
+            for (photos in together) {
+                if (run.stopped) break
+                val found = runCatching {
+                    photos.filter { id ->
                         // (a photo whose original isn't here is looked at on its preview)
                         photoInfo(id)?.let { withContext(Dispatchers.IO) { prepareOpening(app, e, it) } }
                         withContext(aiRuns) { aiSelect.fill(e.session, id, preset.selects) }
-                    }.onFailure {
-                        Log.w(TAG, "a preset's masks", it)
-                        missed++
+                        !e.command { partsNothing(id, preset.id) }
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    Log.w(TAG, "a preset's masks", it)
+                }.getOrNull()
+                when {
+                    found == null && preset.masksOnly -> failed++
+                    // (the rest of the preset is still wanted)
+                    found == null -> { failed++; changed++; ready += photos }
+                    found.isEmpty() -> without++
+                    else -> { changed++; ready += found }
+                }
+                run.done++
+            }
+            val list = JSONArray(ready.map { it.toLong() })
+            val depth = if (ready.isEmpty()) null else runCatching {
+                e.command {
+                    execute("library.select", JSONObject().put("ids", list).toString())
+                    execute("preset.apply", JSONObject().put("id", preset.id).put("ids", list).toString())
+                    historyDepth()
+                }
+            }.onFailure { say(it.message) }.getOrNull()
+            if (depth != null) shareEdits(ready.toList())
+            batchBusy = null
+            val reached = run.done
+            run.end = BatchEnd(if (depth == null) 0 else changed, without, failed, ids.size - reached, depth?.let { d ->
+                {
+                    viewModelScope.launch {
+                        val undone = runCatching { e.command { undoAt(d) } }.getOrDefault(false)
+                        if (undone) shareEdits(ready.toList()) else say("Can't undo that now: other changes came after it")
+                        refreshPhotos()
                     }
                 }
-            }
-            batchBusy = null
-            onSelected("preset.apply", JSONObject().put("id", preset.id)) { depth ->
-                sayUndoable("${preset.name} on ${chosen(ids.size)}" + if (missed > 0) ". The mask couldn't be fitted to $missed" else "", depth)
-            }
+            })
+            refreshPhotos()
         }
+    }
+
+    /** Whether something [preset] needs to find its masks still has to be downloaded: it is asked for then, and [then] goes on. */
+    private fun askForModels(preset: PresetInfo, then: (() -> Unit)?): Boolean {
+        val f = preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) } ?: return false
+        aiPrompt = AiPrompt(f, null, preset, then)
+        return true
     }
 
     /**
@@ -3008,7 +3056,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             e.problem?.let { appendLine("Library problem: $it") }
             appendLine()
             append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0. ")
-            append("Downloaded when first used: LaMa (removing objects), RTMDet-Ins (finding people), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
+            append("Downloaded when first used: LaMa (removing objects), RTMDet-Ins (finding people), RTMPose and MediaPipe's face and selfie models (parts of a person), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
         }.trim()
     }
 
@@ -3147,6 +3195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ed.immersive -> ed.immersive = false
             ed.tool == MainTool.CROP -> cancelCrop()
             ed.rangePicker != null -> cancelRangePicker()
+            ed.partsPage != null -> parts.close()
             ed.maskingMode -> cancelMasking()
             ed.section == EditSection.PROFILES && ed.tool == MainTool.EDIT -> cancelProfiles()
             ed.targeting != null -> ed.targeting = null
@@ -3159,6 +3208,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeEditor() {
         val ed = editor ?: return
         editor = null
+        parts.forget()
         val e = engine ?: return
         leaveCloud(e, ed)
         viewModelScope.launch {
@@ -3417,6 +3467,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ed.tool = if (ed.tool == tool) null else tool
             ed.maskPicker = null
             ed.rangePicker = null
+            ed.partsPage = null
             if (ed.tool == tool) {
                 ed.maskSection = null
                 ed.maskingMark = null
@@ -3705,6 +3756,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ed.objectTap = ObjectTap(op)
             return
         }
+        if (feature == AiFeature.PARTS) return parts.open(op)
         aiBusy = if (feature == AiFeature.SUBJECT) "Finding the subject…" else "Finding the sky…"
         viewModelScope.launch {
             val r = runCatching {
@@ -3725,6 +3777,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** Masks made on the phone (`mask.addMade` with [params]), as one step, and edited next. */
+    internal fun maskMade(ed: EditorState, params: JSONObject, lastPart: Boolean) = edit(after = {
+        refreshMasks(lastPart)
+        showNewMask(ed)
+    }) { it.execute("mask.addMade", params.toString()) }
 
     /** A tap for Select Object at [u], [v] of the view (0–1). */
     fun objectTap(u: Float, v: Float) {
@@ -4078,6 +4136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (ed.tool != MainTool.MASKING) return
         ed.maskingEdited = false
         ed.rangePicker = null
+        ed.partsPage = null
         ed.maskPicker = null
         ed.maskSection = null
         ed.maskingMark = null
@@ -4452,6 +4511,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Remove's Objects. */
     val remover by lazy { ObjectRemover(this) }
+
+    /** Masks for parts of a person. */
+    val parts by lazy { PartsDesk(this) }
 
     /** Run the model that finds a tapped thing (one selection at a time). */
     internal suspend fun <T> finding(block: (AiSelect) -> T): T = withContext(aiRuns) { block(aiSelect) }
@@ -5111,24 +5173,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (preset.selects.isEmpty()) return putPreset(ed, preset)
         // its masks are for this photo's own subject or sky: found first, by the phone's models
         val e = engine ?: return
-        if (aiBusy != null) return
-        preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) }?.let {
-            aiPrompt = AiPrompt(it, null, preset)
-            return
-        }
-        aiBusy = if ("subject" in preset.selects) "Finding the subject…" else "Finding the sky…"
+        if (aiBusy != null || askForModels(preset, null)) return
+        aiBusy = "${PartWords.finding(preset.selects)}…"
         viewModelScope.launch {
-            val r = runCatching { withContext(aiRuns) { aiSelect.fill(e.session, ed.photoId, preset.selects) } }
+            val r = runCatching {
+                withContext(aiRuns) {
+                    // (the page of parts may have looked at this photo already)
+                    parts.hand(e, ed.photoId, preset.selects)
+                    aiSelect.fill(e.session, ed.photoId, preset.selects)
+                }
+                e.command { partsMissing(ed.photoId, preset.id) to partsNothing(ed.photoId, preset.id) }
+            }
             aiBusy = null
             if (editor !== ed) return@launch
-            r.onFailure { say(aiProblem(it)) }.onSuccess { putPreset(ed, preset) }
+            r.onFailure { say(aiProblem(it)) }.onSuccess { (missing, nothing) ->
+                if (nothing) say("${PartWords.none(missing)} Nothing was changed.") else putPreset(ed, preset, missing)
+            }
         }
     }
 
-    private fun putPreset(ed: EditorState, preset: PresetInfo) {
+    private fun putPreset(ed: EditorState, preset: PresetInfo, missing: List<String> = emptyList()) {
         ed.lastPreset = preset
         ed.presetAmount = 100f
-        edit(after = { say("Preset: ${preset.name}") }) { it.applyPreset(preset.id, 100.0) }
+        val saved = preset.masksOnly
+        edit(after = {
+            if (ed.tool == MainTool.MASKING) refreshMasks()
+            val gone = if (missing.isEmpty()) "" else " " + PartWords.none(missing)
+            say((if (saved) "“${preset.name}” is on. Change it as any mask." else if (gone.isEmpty()) "Preset: ${preset.name}" else "Preset: ${preset.name}.") + gone)
+        }) { s ->
+            s.applyPreset(preset.id, 100.0)
+            // (a saved mask is the one edited next)
+            if (saved) {
+                s.masks(ed.photoId).lastOrNull()?.let { s.execute("mask.select", JSONObject().put("id", it.id.toLong()).toString()) }
+                ed.maskPart = -1
+            }
+        }
+    }
+
+    /** Mask [m] and its edits kept as [name] in My masks; [main]: only the main person's parts, or everyone's (null: no parts of people). */
+    fun saveMask(m: MaskInfo, name: String, main: Boolean?) {
+        val e = engine ?: return
+        val old = presets.filter { it.masksOnly && !it.builtin && it.name == name }
+        val params = JSONObject().put("name", name).put("group", MY_MASKS).put("masks", JSONArray(listOf(m.id.toLong())))
+        if (main != null) params.put("people", if (main) "main" else "everyone")
+        edit(render = false, after = {
+            viewModelScope.launch { runCatching { e.command { presets() } }.onSuccess { presets = it } }
+            say("Saved. Next time, tap + and then “$name”.")
+        }) { s ->
+            s.execute("preset.create", params.toString())
+            old.forEach { s.execute("preset.delete", JSONObject().put("id", it.id).toString()) }
+        }
     }
 
     /** The last applied preset at [amount] percent: taken back and applied again, as the desktop does. */

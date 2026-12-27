@@ -673,13 +673,13 @@ class ObjectRemover(private val vm: AppViewModel) {
         }
     }
 
-    private fun memoryTight(): Boolean {
+    internal fun memoryTight(): Boolean {
         val info = android.app.ActivityManager.MemoryInfo()
         app.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(info)
         return info.lowMemory || info.availMem < ROOM
     }
 
-    private fun problem(t: Throwable): String = when {
+    internal fun problem(t: Throwable): String = when {
         t is OutOfMemoryError || t.message.orEmpty().contains("alloc", ignoreCase = true) -> "Not enough memory for this right now. Close other apps and try again."
         else -> "Couldn't do that: ${t.message ?: t.javaClass.simpleName}"
     }

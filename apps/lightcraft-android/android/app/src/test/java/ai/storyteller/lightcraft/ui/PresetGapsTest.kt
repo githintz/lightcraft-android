@@ -8,7 +8,7 @@ class PresetGapsTest {
     fun `what an import left out reads as plain words`() {
         val said = listOf(
             "Glow" to "Glow",
-            "Mask: AI mask (people)" to "a mask of parts of people, such as skin or hair",
+            "Mask: AI mask (people)" to "a mask of something on a person, such as glasses or jewellery",
             "Mask: AI mask (9)" to "a mask LightCraft doesn't know",
             "Mask: LocalGrain" to "Grain in a mask",
             "Mask: depth range" to "a mask (depth range)",

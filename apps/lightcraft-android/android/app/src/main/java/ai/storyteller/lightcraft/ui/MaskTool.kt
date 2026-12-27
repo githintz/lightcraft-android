@@ -169,6 +169,8 @@ fun maskIcon(kind: String): LcIcon = maskKinds.firstOrNull { it.first == kind }?
 @Composable
 fun MaskKindIcon(kind: String, modifier: Modifier, mono: Boolean = false) {
     when (kind) {
+        // (found by a model: subject, sky, an object, parts of a person)
+        "prompt", "subject", "sky" -> Box(modifier, contentAlignment = Alignment.Center) { MdIcon(MdIcon.AutoFixHigh, null, tint = Lc.panelText, size = 20.dp) }
         "linear" -> Canvas(modifier) {
             val s = size.minDimension * 0.78f
             val tl = Offset((size.width - s) / 2, (size.height - s) / 2)
@@ -226,6 +228,16 @@ private fun localControl(spec: LocalSpec, value: Double) =
     DevelopControl("mask.${spec.key}", spec.label, "", "", spec.min, spec.max, 0.0, spec.step, spec.decimals.toUByte(), value, spec.track)
 
 private fun adjustOf(m: MaskInfo): JSONObject = runCatching { JSONObject(m.adjust) }.getOrDefault(JSONObject())
+
+/** A mask's edits in words: "Exposure +0.40, Clarity −10". */
+fun adjustWords(m: MaskInfo): String {
+    val a = adjustOf(m)
+    val known = localSpecs.values.mapNotNull { s ->
+        val v = a.optDouble(s.key, 0.0)
+        if (v == 0.0 || v.isNaN()) null else "${s.label} ${if (v > 0) "+" else "−"}${"%.${s.decimals}f".format(java.util.Locale.ROOT, kotlin.math.abs(v))}"
+    }
+    return (known + listOfNotNull(if (a.optDouble("color_sat", 0.0) > 0) "Color" else null)).joinToString(", ")
+}
 
 fun shapeOf(m: MaskInfo): JSONObject = runCatching { JSONObject(m.shape) }.getOrDefault(JSONObject())
 
@@ -338,6 +350,8 @@ fun MaskColumn(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
 /** What can be done with the chosen mask [m], beside its picture. */
 @Composable
 private fun MaskMenu(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boolean, onRename: () -> Unit, onDismiss: () -> Unit) {
+    var saving by remember { mutableStateOf(false) }
+    if (saving) SaveMaskDialog(vm, m) { saving = false }
     CalloutMenu(expanded = open, onDismiss = onDismiss) {
         @Composable
         fun item(text: String, icon: DrawScope.(Color) -> Unit, onClick: () -> Unit) = CalloutMenuItem(text, onClick = {
@@ -345,6 +359,7 @@ private fun MaskMenu(vm: AppViewModel, ed: EditorState, m: MaskInfo, open: Boole
             onClick()
         }, icon = icon)
         Text(m.name, color = Lc.menuText.copy(alpha = 0.7f), fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 5.dp).widthIn(max = 220.dp))
+        item("Save to My masks", { drawKeepIcon(it) }) { saving = true }
         item("Add to it", { drawMaskOpIcon(false, it) }) { ed.maskPicker = "add" }
         item("Take away from it", { drawMaskOpIcon(true, it) }) { ed.maskPicker = "subtract" }
         CalloutDivider()
@@ -978,9 +993,11 @@ fun NewMaskSheet(vm: AppViewModel, op: String?, onDismiss: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.sectionChosen))
         Spacer(Modifier.height(16.dp))
+        if (op == null) vm.editor?.let { MyMaskRows(vm, it) }
         // the reference's first group: AI selections, worked out on the phone
         listOf(
             Triple(AiFeature.SUBJECT, "Select Subject", MdIcon.AccountCircle),
+            Triple(AiFeature.PARTS, "People", MdIcon.Face),
             Triple(AiFeature.SKY, "Select Sky", MdIcon.LightMode),
             Triple(AiFeature.OBJECT, "Object", MdIcon.AutoFixHigh),
         ).forEachIndexed { i, (feature, label, icon) ->
@@ -999,6 +1016,7 @@ fun NewMaskSheet(vm: AppViewModel, op: String?, onDismiss: () -> Unit) {
                 MdIcon(icon, null, tint = Lc.panelText, size = 24.dp)
                 Spacer(Modifier.width(20.dp))
                 Text(label, color = Lc.panelText, fontFamily = Inter, fontSize = 16.sp)
+                if (feature == AiFeature.PARTS) Text("Face, hair, clothes", color = Color(0xFFB4B4B4), fontFamily = Inter, fontSize = 13.sp, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f).padding(start = 10.dp))
             }
         }
         Spacer(Modifier.height(7.dp))
@@ -1553,6 +1571,20 @@ fun DrawScope.drawEye(tint: Color, struck: Boolean) {
 }
 
 /** Rename: an A and a text cursor. */
+/** A bookmark: saved under a name. */
+fun DrawScope.drawKeepIcon(tint: Color) {
+    val s = size.minDimension
+    val mark = Path().apply {
+        moveTo(s * 0.24f, s * 0.12f)
+        lineTo(s * 0.76f, s * 0.12f)
+        lineTo(s * 0.76f, s * 0.88f)
+        lineTo(s * 0.5f, s * 0.68f)
+        lineTo(s * 0.24f, s * 0.88f)
+        close()
+    }
+    drawPath(mark, tint, style = Stroke(1.6.dp.toPx(), join = StrokeJoin.Round))
+}
+
 fun DrawScope.drawRenameIcon(tint: Color) {
     val s = size.minDimension
     val w = 1.6.dp.toPx()

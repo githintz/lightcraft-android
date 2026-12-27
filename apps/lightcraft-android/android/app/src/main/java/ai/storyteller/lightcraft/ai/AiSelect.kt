@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.ai
 
 import ai.storyteller.lightcraft.core.MobileSession
+import ai.storyteller.lightcraft.core.partsEdge
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -61,13 +62,20 @@ class AiSelect(private val context: Context) {
 
     /**
      * What photo [photo] needs of [kinds] ([AiFeature.kind]: a preset's `selects`) for a preset's masks,
-     * worked out unless [session] has it already. The models must be on the phone.
+     * worked out unless [session] has it already. The models must be on the phone. [on]: asked in between, to stop.
      */
-    fun fill(session: MobileSession, photo: ULong, kinds: List<String>) {
-        val missing = kinds.mapNotNull(AiFeature::of).filter { !session.hasSelection(photo, it.kind) }
-        if (missing.isEmpty()) return
-        val img = session.renderSegmentInput(photo, INPUT_EDGE).let { SegInput(it.width.toInt(), it.height.toInt(), it.rgba) }
-        for (f in missing) session.setSelection(photo, f.kind, if (f == AiFeature.SKY) sky(img) else subject(img))
+    fun fill(session: MobileSession, photo: ULong, kinds: List<String>, on: () -> Unit = {}) {
+        val missing = kinds.filter { !session.hasSelection(photo, it) }.groupBy(AiFeature::of)
+        fun input(edge: UInt) = session.renderSegmentInput(photo, edge).let { SegInput(it.width.toInt(), it.height.toInt(), it.rgba) }
+        if (AiFeature.SUBJECT in missing || AiFeature.SKY in missing) {
+            val img = input(INPUT_EDGE)
+            for (f in listOf(AiFeature.SUBJECT, AiFeature.SKY)) if (f in missing) {
+                on()
+                session.setSelection(photo, f.kind, if (f == AiFeature.SKY) sky(img) else subject(img))
+            }
+        }
+        // (all parts of a person at once: looking is what takes the time)
+        missing[AiFeature.PARTS]?.let { parts -> AiParts.find(context, input(partsEdge()), on).use { session.setParts(photo, it, parts) } }
     }
 
     /** Select Subject: U²-Netp's salient object, 320 × 320. */

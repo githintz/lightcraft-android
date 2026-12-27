@@ -25,8 +25,10 @@ use serde_json::{Value, json};
 
 uniffi::setup_scaffolding!();
 
+mod parts;
 mod removal;
-pub use removal::{RemovalJob, RemovalStep};
+pub use parts::{PartsFinder, PartsModel, PartsPerson, PartsStep, parts_begin, parts_edge, parts_has};
+pub use removal::{RemovalJob, RemovalStep, SeenOutline, SeenView};
 
 /// What went wrong, as a message the user can act on.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -412,6 +414,8 @@ pub struct PresetInfo {
     /// What it selects by itself on each photo ("subject", "sky"): to be worked out for a photo
     /// ([`MobileSession::set_selection`]) before it is applied there.
     pub selects: Vec<String>,
+    /// Masks saved under a name, and nothing else.
+    pub masks_only: bool,
 }
 
 /// A colour profile (`profiles.list`).
@@ -874,6 +878,7 @@ impl MobileSession {
                 favorite: p.favorite,
                 builtin: p.builtin,
                 selects: wanted(&p.settings),
+                masks_only: lightcraft_engine::ai_selections::only_masks(&p.settings),
             })
             .collect()
     }

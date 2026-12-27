@@ -94,7 +94,7 @@ private fun RowScope.Tool(icon: LkIcon, label: String, enabled: Boolean, onClick
 /** What can be done with the chosen photos, along the bottom. */
 @Composable
 fun SelectTools(vm: AppViewModel, a: SelectActions) {
-    val any = vm.selected.isNotEmpty() && vm.batchBusy == null
+    val any = vm.selected.isNotEmpty() && vm.batchBusy == null && vm.batchRun == null
     Row(Modifier.fillMaxWidth().background(Lk.bar).height(66.dp)) {
         when {
             vm.onDevice -> {
@@ -132,7 +132,25 @@ fun RateChoices(vm: AppViewModel) {
 
 /** The presets, three side by side under their groups, each as it would look on [photo]. */
 private fun LazyListScope.presets(vm: AppViewModel, photo: PhotoInfo?, enabled: Boolean, onPick: (PresetInfo) -> Unit) {
-    val groups = (listOf("Favourites" to vm.presets.filter { it.favorite }) + vm.presets.groupBy { it.group }.toList()).filter { it.second.isNotEmpty() && it.first !in vm.hiddenPresetGroups }
+    val mine = vm.presets.filter { it.masksOnly && !it.builtin }
+    if (mine.isNotEmpty()) {
+        item(key = "masks", contentType = "group") {
+            LkLabel(MY_MASKS, Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp))
+            LkText("Each photo gets its own mask. Your other edits stay.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), size = 13, color = Lk.dim)
+        }
+        items(mine, key = { "m:${it.id}" }, contentType = { "mask" }) { p ->
+            Row(
+                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).background(Lk.raised).clickable(enabled = enabled, role = Role.Button) { onPick(p) }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                LkText(p.name, Modifier.weight(1f), lines = 1, weight = FontWeight.Medium)
+                LkText(finds(p), size = 13, color = Lk.dim, lines = 1)
+            }
+        }
+    }
+    val tiles = vm.presets.filter { !it.masksOnly || it.builtin }
+    val groups = (listOf("Favourites" to tiles.filter { it.favorite }) + tiles.groupBy { it.group }.toList()).filter { it.second.isNotEmpty() && it.first !in vm.hiddenPresetGroups }
     groups.forEach { (group, list) ->
         item(key = "g:$group", contentType = "group") { LkLabel(group, Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp)) }
         items(list.chunked(3), key = { "p:$group:${it.first().id}" }, contentType = { "presets" }) { row ->
@@ -207,7 +225,7 @@ fun MoreForSelected(vm: AppViewModel, onDismiss: () -> Unit, a: SelectActions) =
 @Composable
 fun SelectPanel(vm: AppViewModel, a: SelectActions, modifier: Modifier) {
     val sample = rememberSample(vm)
-    val any = vm.selected.isNotEmpty() && vm.batchBusy == null
+    val any = vm.selected.isNotEmpty() && vm.batchBusy == null && vm.batchRun == null
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             LkText(if (vm.selected.isEmpty()) "Choose some photos" else LibraryPlan.photoCount(vm.selected.size), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp), size = 18, weight = FontWeight.SemiBold)

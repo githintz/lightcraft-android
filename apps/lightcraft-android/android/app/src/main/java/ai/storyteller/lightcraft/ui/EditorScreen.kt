@@ -341,7 +341,8 @@ private fun UprightEditor(vm: AppViewModel, ed: EditorState, createPreset: () ->
             Column(Modifier.fillMaxWidth().alpha(if (before) 0f else 1f)) {
                 // the status bar is shaded, not black, so a zoomed photo shows through it (the reference's)
                 Spacer(Modifier.fillMaxWidth().background(STATUS_SHADE).windowInsetsTopHeight(WindowInsets.statusBars))
-                if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(horizontalInsets))
+                ed.partsPage?.let { PartsBar(vm, it, Modifier.windowInsetsPadding(horizontalInsets)) }
+                if (ed.rangePicker == null && ed.partsPage == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(horizontalInsets))
                 // a mask part's value slider: its name and value 7.8 dp under the bar (the reference's)
                 heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.CenterHorizontally).padding(top = 7.8.dp)) }
             }
@@ -383,7 +384,8 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
         val mode = ed.tool == MainTool.CROP || (ed.section == EditSection.PROFILES && ed.tool == MainTool.EDIT)
         // Curve, Mix and Grading take the columns' room as well, as the reference's
         val aside = ed.tool == MainTool.EDIT && ed.sub != null
-        val columns = with(density) { (if (mode || aside) 0f else sideColumnsWidth(ed)).dp.roundToPx() }
+        val parts = ed.partsPage != null
+        val columns = with(density) { (if (mode || aside || parts) 0f else sideColumnsWidth(ed)).dp.roundToPx() }
         val photoEnd = (width - end - side).coerceAtLeast(0)
         val fit = if (ed.immersive) {
             IntRect(0, 0, width, height)
@@ -397,7 +399,7 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
             // all on the photo's side); elsewhere the panel may lie over a wide photo's right side
             val shrink = when {
                 panel <= 0 -> 0
-                ed.tool == MainTool.CROP -> panel
+                ed.tool == MainTool.CROP || parts -> panel
                 else -> min(panel, max(areaW - fitted, with(density) { 61.dp.roundToPx() }))
             }
             IntRect(0, status, areaW - shrink, height - foot)
@@ -411,7 +413,9 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
             val before = ed.showingBefore && !ed.beforeByEye
             Column(Modifier.width(with(density) { photoEnd.toDp() }).alpha(if (before) 0f else 1f)) {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-                if (ed.rangePicker == null) EditorTopBar(vm, ed, createPreset, onExport, Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)))
+                val start = Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start))
+                ed.partsPage?.let { PartsBar(vm, it, start) }
+                if (ed.rangePicker == null && ed.partsPage == null) EditorTopBar(vm, ed, createPreset, onExport, start)
             }
             if (before) Box(Modifier.width(with(density) { photoEnd.toDp() })) { BeforePill(Modifier.align(Alignment.TopCenter)) }
             if (!before && ed.tool == null) {
@@ -516,6 +520,14 @@ private fun BottomArea(vm: AppViewModel, ed: EditorState, onRows: (Int) -> Unit)
         }
         return
     }
+    ed.partsPage?.let { page ->
+        Column(Modifier.fillMaxWidth().onSizeChanged { onRows(it.height) }) {
+            // (the photo keeps more than half of the screen)
+            PartsPanel(vm, page, (LocalConfiguration.current.screenHeightDp * 0.42f).dp.coerceAtLeast(240.dp), Modifier.fillMaxWidth())
+            NavStrip(Lc.panel.copy(alpha = 1f))
+        }
+        return
+    }
     val cap = sheetCap(ed)
     val sheet = Modifier.fillMaxWidth().heightIn(max = cap).background(panelColor())
     val section = ed.section
@@ -580,6 +592,10 @@ private fun SideArea(vm: AppViewModel, ed: EditorState) {
         val picker = ed.rangePicker
         if (picker != null && ed.tool == MainTool.MASKING) {
             RangePickerSheet(vm, ed, picker, Modifier.width(sidewaysPanelWidth(ed)), sideways = true)
+            return@Row
+        }
+        ed.partsPage?.let {
+            PartsPanel(vm, it, null, Modifier.width(if (LocalConfiguration.current.screenWidthDp >= 900) 376.dp else 320.dp).fillMaxHeight())
             return@Row
         }
         when {
@@ -1360,7 +1376,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     // the crop tool and targeting show the whole photo, unzoomed
     val fixed = ed.tool == MainTool.CROP || targeting
     // one finger is the tool's
-    val cropping = fixed || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && (ed.selectedMask != null || ed.placing != null)) || curving
+    val cropping = fixed || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && ed.partsPage == null && (ed.selectedMask != null || ed.placing != null)) || curving
     // a sideways swipe opens the next photo only where the reference allows it: not in Presets,
     // Profiles, Masking, Remove or Crop (there a slip of the finger shouldn't leave the photo)
     val swipeable = when (ed.tool) {
@@ -1375,7 +1391,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     val twoFingers = freeScroll || (curving && !targeting)
     // a mask's double-tap: a gradient and a selection leave it to the photo, a brush paints with it
     val chosen = ed.masks.firstOrNull { it.id == ed.selectedMask }
-    val doubleTaps = ed.tool == MainTool.MASKING && chosen != null && ed.placing == null && ed.objectTap == null && ed.rangePicker == null && partKind(chosen, ed.maskPart) != "brush"
+    val doubleTaps = ed.tool == MainTool.MASKING && chosen != null && ed.placing == null && ed.objectTap == null && ed.rangePicker == null && ed.partsPage == null && partKind(chosen, ed.maskPart) != "brush"
     LaunchedEffect(fixed, freeScroll) {
         if (fixed) {
             zoomAnim.snapTo(1f)
@@ -1786,7 +1802,10 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         val mask = ed.masks.firstOrNull { it.id == ed.selectedMask }
         val picker = ed.rangePicker
         val objectTap = ed.objectTap
-        if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
+        val parts = ed.partsPage
+        if (parts != null && image != null) {
+            PartsOverlay(vm, parts, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
+        } else if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
             ObjectTapOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && ed.placing != null && geometry != null && image != null && !ed.showingCropView) {
             ed.placing?.let { PlaceShapeOverlay(vm, it, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto)) }
@@ -1821,7 +1840,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         if (ed.tool == MainTool.MASKING && objectTap != null) {
             ObjectTapBar(vm, objectTap, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
         }
-        if (ed.tool == MainTool.MASKING && picker == null && objectTap == null) {
+        if (ed.tool == MainTool.MASKING && picker == null && objectTap == null && parts == null) {
             MaskColumn(vm, ed, Modifier.align(Alignment.BottomEnd).padding(end = coveredEnd, bottom = 36.dp).then(hiddenBefore))
             // the edited part's tools against the left edge, their foot level with the column's (the reference's)
             if (ed.placing == null) MaskPartBar(vm, ed, Modifier.align(Alignment.BottomStart).padding(bottom = 36.dp).then(hiddenBefore))

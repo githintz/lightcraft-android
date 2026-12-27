@@ -930,7 +930,7 @@ text]], z = ZSTR "loc" }"#,
         assert_eq!(it.preset.settings["masks"][0]["adjust"]["saturation"], json!(10.0));
         // (`Look` is resolved to one of our profiles, or named, by `preset.import`)
         assert_eq!(it.unmapped, ["Look"]);
-        let lost = read(LIGHTROOM_DNG.replace("crs:Glow=\"0\"", "crs:Glow=\"20\"").replace("crs:MaskSubCategoryID=\"22\"", "crs:MaskSubCategoryID=\"2\""));
+        let lost = read(LIGHTROOM_DNG.replace("crs:Glow=\"0\"", "crs:Glow=\"20\"").replace("crs:MaskSubCategoryID=\"22\"", "crs:MaskSubCategoryID=\"10\""));
         assert_eq!(lost.unmapped, ["Glow", "Look", "Mask: AI mask (people)"]);
     }
 

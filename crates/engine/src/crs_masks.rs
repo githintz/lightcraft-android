@@ -200,6 +200,25 @@ fn group(m: &XmpValue) -> Option<(&[XmpValue], bool)> {
         .then(|| (m.field("crs:Masks").map(XmpValue::items).unwrap_or_default(), flag(m, "crs:MaskInverted").unwrap_or(false)))
 }
 
+/// The part of a person Lightroom has under category `n` (its preset can't say of whom: of everyone).
+fn person(n: i64) -> Option<crate::parts::Part> {
+    use crate::parts::Part;
+    Some(match n {
+        2 => Part::FaceSkin,
+        3 => Part::Iris,
+        4 => Part::BodySkin,
+        5 => Part::Hair,
+        6 => Part::Lips,
+        7 => Part::Beard,
+        8 => Part::EyeWhites,
+        9 => Part::Eyebrows,
+        11 => Part::Clothes,
+        12 => Part::Teeth,
+        13 => Part::Person,
+        _ => return None,
+    })
+}
+
 /// One mask component of a correction in `container` → our component JSON; `Err(kind)` names an
 /// unsupported one.
 fn component(m: &XmpValue, container: &str, aspect: f64) -> Result<Value, String> {
@@ -264,7 +283,10 @@ fn component(m: &XmpValue, container: &str, aspect: f64) -> Result<Value, String
             (Some("0"), BACKGROUND) => json!({"kind": "background"}),
             (Some("0"), 50001..=50008) => return Err("AI mask (landscape)".into()),
             (Some("0"), 0) => return Err("AI mask (object)".into()),
-            (Some("0" | "3"), _) => return Err("AI mask (people)".into()),
+            (Some("0" | "3"), n) => match person(n) {
+                Some(part) => json!({"kind": "prompt", "text": part.kind(crate::parts::Who::Everyone)}),
+                None => return Err("AI mask (people)".into()),
+            },
             (other, _) => return Err(format!("AI mask ({})", other.unwrap_or("?"))),
         },
         "Mask/RangeMask" => {

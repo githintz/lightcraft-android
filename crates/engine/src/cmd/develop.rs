@@ -2064,7 +2064,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 ok()
             }
         ),
-        cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {
+        cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup], masks?: [maskId] (these masks and nothing else), people?: everyone|main (whose parts they look for)}", has_active, |s, p| {
             let c = "preset.create";
             let id = active(s, c)?;
             let name = str_param(p, "name").ok_or_else(|| bad(c, "missing name"))?;
@@ -2075,7 +2075,14 @@ pub fn specs() -> Vec<CommandSpec> {
             // (#4903): two presets with one id act as one, and the second is lost when the library is opened again
             let base = format!("user.{}.{}", s.presets.len(), name.to_lowercase().replace(' ', "-"));
             let pid = crate::presets::free_id(&base, |id| s.presets.iter().any(|q| q.id == id));
-            s.presets.push(Preset::from_settings(&pid, name, group, &d, &groups));
+            let mut made = Preset::from_settings(&pid, name, group, &d, &groups);
+            if p.get("masks").is_some() {
+                made.settings = super::made_masks::to_save(&d, p, c)?;
+            } else if let std::borrow::Cow::Owned(found_anew) = crate::ai_selections::portable(&made.settings) {
+                // (its AI masks are found on every photo it is applied to: this photo's own aren't kept)
+                made.settings = found_anew;
+            }
+            s.presets.push(made);
             Ok(json!({"id": pid}))
         }),
         cmd!(
@@ -2192,6 +2199,10 @@ pub fn specs() -> Vec<CommandSpec> {
                         Value::Object(keys.into_iter().filter_map(|k| current.get(&k).cloned().map(|v| (k, v))).collect())
                     }
                 };
+                // (as `preset.create`: what AI masks found on this photo isn't kept)
+                if let std::borrow::Cow::Owned(found_anew) = crate::ai_selections::portable(&pr.settings) {
+                    pr.settings = found_anew;
+                }
                 ok()
             }
         ),

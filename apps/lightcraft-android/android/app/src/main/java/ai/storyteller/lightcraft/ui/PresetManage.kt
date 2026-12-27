@@ -168,12 +168,13 @@ fun PresetManageSheet(vm: AppViewModel, preset: PresetInfo, onDismiss: () -> Uni
         if (!moving) {
             SheetHeading(preset.name)
             SheetDivider()
-            SheetRow(LcIcon.Versions, "Replace") {
+            // (a saved mask is made anew from a photo's mask, under the same name)
+            if (!preset.masksOnly) SheetRow(LcIcon.Versions, "Replace") {
                 onDismiss()
                 vm.updatePreset(preset.id)
             }
             SheetRow(LcIcon.Pencil, "Rename") { renaming = true }
-            SheetRow(LcIcon.Folder, "Move to") { moving = true }
+            if (!preset.masksOnly) SheetRow(LcIcon.Folder, "Move to") { moving = true }
             SheetRow(LcIcon.Trash, "Delete") { deleting = true }
         } else {
             SheetHeading("Preset Groups")

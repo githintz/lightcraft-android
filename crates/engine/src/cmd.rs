@@ -36,6 +36,7 @@ pub mod lut_profiles;
 pub mod manage;
 pub mod map;
 pub mod mask_effect_files;
+mod made_masks;
 pub mod mask_effects;
 mod masks;
 mod mask_picks;
@@ -191,6 +192,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crop_aspects::specs());
         v.extend(masks::specs());
         v.extend(mask_picks::specs());
+        v.extend(made_masks::specs());
         v.extend(film_defects::specs());
         v.extend(organize::specs());
         v.extend(keywords::specs());

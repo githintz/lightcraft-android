@@ -22,7 +22,7 @@ data class PresetGap(val preset: String, val missing: List<String>)
 /** What `preset.import` says it couldn't carry over, as something to read. */
 object PresetGaps {
     private val names = mapOf(
-        "AI mask (people)" to "a mask of parts of people, such as skin or hair",
+        "AI mask (people)" to "a mask of something on a person, such as glasses or jewellery",
         "AI mask (landscape)" to "a mask of parts of a landscape, such as water or mountains",
         "AI mask (object)" to "a mask of an object picked by hand",
         "colour range" to "a mask by colour",

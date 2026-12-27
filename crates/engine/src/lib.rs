@@ -74,6 +74,7 @@ pub mod merge;
 mod model_download;
 pub mod open_path;
 pub mod originals;
+pub mod parts;
 mod pdf;
 #[cfg(not(target_arch = "wasm32"))]
 mod person_suggestions;

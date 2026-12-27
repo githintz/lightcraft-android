@@ -6,7 +6,11 @@
 //! ([`lightcraft_develop::MaskShape::Subject`]). An app that has a model of its own asks
 //! [`wanted`] what a preset needs, works it out from [`Session::segment_input_job`], hands it over
 //! with [`Session::set_ai_selection`], and every use of a preset on that photo — applying it, its
-//! previews, an export with its look — has the real selection in it.
+//! previews, an export with its look — has the real selection in it. The parts of a person
+//! ([`crate::parts`]) are asked for in the same way ([`Session::set_ai_found`]); a mask of something that
+//! isn't on the photo (no teeth to be seen) is left out.
+//!
+//! Masks saved under a name are presets that hold nothing but masks ([`only_masks`]).
 
 use std::borrow::Cow;
 
@@ -15,21 +19,27 @@ use lightcraft_develop::{Preset, SegMask};
 use serde_json::{Map, Value, json};
 
 use crate::Session;
+use crate::parts::{Part, Selected, Who};
 
-/// What can be selected. A background is everything but the subject.
+/// What can be selected, besides the parts of a person ([`Part::kind`]). A background is everything but the subject.
 pub const KINDS: [&str; 2] = ["subject", "sky"];
 
-/// How many photos' selections are kept (a selection is tens of kilobytes).
-const KEEP: usize = 24;
+/// How many selections are kept (one is tens of kilobytes; a part of several people up to a few megabytes).
+const KEEP: usize = 48;
 
 /// Selections by photo, the latest last.
 #[derive(Default)]
-pub struct Selections(Vec<(PhotoId, &'static str, SegMask)>);
+pub struct Selections(Vec<(PhotoId, &'static str, Selected)>);
 
 impl Selections {
-    fn get(&self, id: PhotoId, kind: &str) -> Option<&SegMask> {
+    fn get(&self, id: PhotoId, kind: &str) -> Option<&Selected> {
         self.0.iter().find(|(p, k, _)| *p == id && *k == kind).map(|(.., s)| s)
     }
+}
+
+/// `kind` as it is kept here: of [`KINDS`], or a person's part (one of several people is the main one elsewhere).
+fn known(kind: &str) -> Option<&'static str> {
+    KINDS.into_iter().find(|k| kind.trim().eq_ignore_ascii_case(k)).or_else(|| Part::of(kind).map(|(p, who)| p.kind(who)))
 }
 
 /// The selection a mask component's shape stands for, and whether it means everything else.
@@ -39,10 +49,7 @@ fn kind_of(shape: &Value) -> Option<(&'static str, bool)> {
         "subject" => Some(("subject", false)),
         "background" => Some(("subject", true)),
         "sky" => Some(("sky", false)),
-        "prompt" => {
-            let text = shape.get("text")?.as_str()?.trim();
-            KINDS.into_iter().find(|k| text.eq_ignore_ascii_case(k)).map(|k| (k, false))
-        }
+        "prompt" => known(shape.get("text")?.as_str()?).map(|k| (k, false)),
         _ => None,
     }
 }
@@ -52,9 +59,45 @@ fn components(settings: &Value) -> impl Iterator<Item = &Value> {
     masks.iter().flat_map(|m| m.get("components").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default())
 }
 
-/// What the masks in a preset's `settings` select by themselves, of [`KINDS`].
+/// What the masks in a preset's `settings` select by themselves: of [`KINDS`], and parts of a person.
 pub fn wanted(settings: &Value) -> Vec<&'static str> {
-    KINDS.into_iter().filter(|k| components(settings).any(|c| c.get("shape").and_then(kind_of).is_some_and(|(have, _)| have == *k))).collect()
+    let have: Vec<&'static str> = components(settings).filter_map(|c| c.get("shape").and_then(kind_of).map(|k| k.0)).collect();
+    let parts = Part::all().flat_map(|p| [p.kind(Who::Everyone), p.kind(Who::Main)]);
+    KINDS.into_iter().chain(parts).filter(|k| have.contains(k)).collect()
+}
+
+/// Whether a preset's `settings` are masks and nothing else: masks saved under a name.
+pub fn only_masks(settings: &Value) -> bool {
+    settings.as_object().is_some_and(|o| o.len() == 1) && components(settings).next().is_some()
+}
+
+/// Whether every selection in `settings` is found again on another photo (a brush stroke, a gradient or an
+/// object that was tapped stays in its place).
+pub fn finds_itself(settings: &Value) -> bool {
+    let in_place = |c: &Value| match c["shape"]["kind"].as_str() {
+        Some("brush" | "linear" | "radial") => true,
+        Some("prompt" | "object") => kind_of(&c["shape"]).is_none(),
+        _ => false,
+    };
+    !components(settings).any(in_place)
+}
+
+/// Only the masks `ids` of `settings`, to be saved: with `who`, their parts are looked for of everyone or of the main
+/// person. `None` when there are none.
+pub fn masks_to_save(settings: &Value, ids: &[u32], who: Option<Who>) -> Option<Value> {
+    let masks: Vec<Value> = settings.get("masks")?.as_array()?.iter().filter(|m| m["id"].as_u64().is_some_and(|i| ids.iter().any(|id| u64::from(*id) == i))).cloned().collect();
+    if masks.is_empty() {
+        return None;
+    }
+    let mut out = json!({"masks": masks});
+    if let Some(who) = who {
+        each_component(&mut out, |c, _| {
+            if let Some((part, _)) = c["shape"]["text"].as_str().and_then(Part::of) {
+                c["shape"]["text"] = json!(part.kind(who));
+            }
+        });
+    }
+    Some(portable(&out).into_owned())
 }
 
 /// `settings` without the selections of the photo they were made on: to send them somewhere else,
@@ -68,6 +111,9 @@ pub fn portable(settings: &Value) -> Cow<'_, Value> {
         if c["shape"]["kind"] == "prompt" && kind_of(&c["shape"]).is_some() && let Some(shape) = c["shape"].as_object_mut() {
             shape.remove("seg");
             shape.remove("detail");
+            if let Some(kind) = shape.get("text").and_then(Value::as_str).and_then(known) {
+                shape.insert("text".into(), json!(kind));
+            }
         }
     });
     Cow::Owned(out)
@@ -90,19 +136,47 @@ impl Session {
     /// Keep what was selected on photo `id`: `kind` of [`KINDS`], `seg` over the whole photo in its
     /// own coordinates.
     pub fn set_ai_selection(&mut self, id: PhotoId, kind: &str, seg: SegMask) -> bool {
-        let Some(kind) = KINDS.into_iter().find(|k| *k == kind) else { return false };
+        KINDS.contains(&kind) && self.set_ai_found(id, kind, Selected { seg, detail: Vec::new() })
+    }
+
+    /// [`Self::set_ai_selection`] of anything [`wanted`] can ask for, with its close-ups. Nothing found is an answer too.
+    pub fn set_ai_found(&mut self, id: PhotoId, kind: &str, found: Selected) -> bool {
+        let Some(kind) = known(kind) else { return false };
         let kept = &mut self.ai_selections.0;
         kept.retain(|(p, k, _)| !(*p == id && *k == kind));
         if kept.len() >= KEEP {
             kept.remove(0);
         }
-        kept.push((id, kind, seg));
+        kept.push((id, kind, found));
         true
     }
 
     /// Whether [`Self::set_ai_selection`] has had `kind` for photo `id`.
     pub fn has_ai_selection(&self, id: PhotoId, kind: &str) -> bool {
         self.ai_selections.get(id, kind).is_some()
+    }
+
+    /// Which of the parts [`wanted`] by `settings` were looked for on photo `id` and aren't on it.
+    pub fn ai_missing(&self, id: PhotoId, settings: &Value) -> Vec<&'static str> {
+        wanted(settings).into_iter().filter(|k| self.ai_missing_one(id, k)).collect()
+    }
+
+    fn ai_missing_one(&self, id: PhotoId, kind: &str) -> bool {
+        Part::of(kind).is_some() && self.ai_selections.get(id, kind).is_some_and(Selected::is_empty)
+    }
+
+    /// Whether a preset of nothing but masks ([`only_masks`]) would change nothing on photo `id`: none of what
+    /// it selects is there.
+    pub fn ai_nothing(&self, id: PhotoId, settings: &Value) -> bool {
+        only_masks(settings) && settings["masks"].as_array().is_some_and(|m| m.iter().all(|m| self.nothing_of(id, m)))
+    }
+
+    /// Whether `mask` has nothing to stand on: all it is made of was looked for and isn't there.
+    fn nothing_of(&self, id: PhotoId, mask: &Value) -> bool {
+        let adds = |c: &&Value| c.get("op").and_then(Value::as_str).unwrap_or("add") == "add" && c["hidden"] != json!(true);
+        let gone = |c: &Value| c["invert"] != json!(true) && kind_of(&c["shape"]).is_some_and(|(k, _)| self.ai_missing_one(id, k));
+        let mut adds = mask["components"].as_array().map(Vec::as_slice).unwrap_or_default().iter().filter(adds).peekable();
+        mask["invert"] != json!(true) && adds.peek().is_some() && adds.all(gone)
     }
 
     /// A preset's `settings` for photo `id`: its masks with that photo's selections in them.
@@ -112,14 +186,21 @@ impl Session {
             return Cow::Borrowed(settings);
         }
         let mut out = settings.clone();
+        if let Some(masks) = out.get_mut("masks").and_then(Value::as_array_mut) {
+            masks.retain(|m| !self.nothing_of(id, m));
+        }
         each_component(&mut out, |c, on_photo| {
             let Some((kind, others)) = kind_of(&c["shape"]) else { return };
-            let Some(seg) = self.ai_selections.get(id, kind).and_then(|s| serde_json::to_value(s).ok()) else { return };
+            let Some(found) = self.ai_selections.get(id, kind) else { return };
+            let Ok(seg) = serde_json::to_value(&found.seg) else { return };
             let Some(c) = c.as_object_mut() else { return };
             let mut shape = Map::new();
             shape.insert("kind".into(), json!("prompt"));
             shape.insert("text".into(), json!(kind));
             shape.insert("seg".into(), seg);
+            if !found.detail.is_empty() {
+                shape.insert("detail".into(), json!(found.detail));
+            }
             if let Some(edge) = c.get("shape").and_then(|s| s.get("edge")) {
                 shape.insert("edge".into(), edge.clone());
             }
@@ -129,7 +210,10 @@ impl Session {
                 c.insert("invert".into(), json!(!inverted));
             }
             if c.get("name").is_none_or(Value::is_null) {
-                c.insert("name".into(), json!(if others { "Background" } else if kind == "sky" { "Sky" } else { "Subject" }));
+                c.insert("name".into(), match Part::of(kind) {
+                    Some((part, _)) => json!(part.title()),
+                    None => json!(if others { "Background" } else if kind == "sky" { "Sky" } else { "Subject" }),
+                });
             }
             *on_photo = true;
         });
@@ -203,6 +287,79 @@ mod tests {
         assert!(out["masks"][0]["components"][1]["shape"].get("seg").is_some(), "nothing here can find that one again");
         assert_eq!(wanted(&out), ["subject"]);
         assert!(matches!(portable(&preset()), Cow::Borrowed(_)));
+    }
+
+    /// `v` in a close-up, nothing around it.
+    fn found(v: f32) -> Selected {
+        Selected { detail: vec![SegMask { rect: Some([0.2, 0.2, 0.4, 0.4]), ..seg(v) }], ..Selected::none() }
+    }
+
+    fn part(text: &str) -> Value {
+        json!({"shape": {"kind": "prompt", "text": text}})
+    }
+
+    #[test]
+    fn parts_of_a_person_are_found_again_on_each_photo() {
+        let mut s = Session::with_demo();
+        let id = s.active().unwrap();
+        // made on the second of three people: elsewhere it is the main one
+        let mine = component_of(Part::FaceSkin, Who::One(2), &found(9.0));
+        s.execute("mask.addMade", &json!({"masks": [{"name": "Brighten the face", "components": [mine], "adjust": {"exposure": 0.4}}]})).unwrap();
+        let made = s.develop_of(id).unwrap().masks[0].clone();
+        assert!(made.on_photo && made.adjust.exposure == 0.4, "{made:?}");
+        let pid = s.execute("preset.create", &json!({"name": "Brighten the face", "group": "My masks", "masks": [made.id]})).unwrap()["id"].as_str().unwrap().to_string();
+        let p = s.presets.iter().find(|p| p.id == pid).cloned().unwrap();
+        assert!(only_masks(&p.settings) && finds_itself(&p.settings), "{}", p.settings);
+        assert_eq!(wanted(&p.settings), ["face skin, main person"]);
+        assert!(p.settings["masks"][0]["components"][0]["shape"].get("detail").is_none(), "no shape of that photo in it");
+        // somebody else's face
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.set_ai_found(id, "face skin, main person", found(3.0)) && s.ai_missing(id, &p.settings).is_empty());
+        s.execute("preset.apply", &json!({"id": pid})).unwrap();
+        let d = s.develop_of(id).unwrap();
+        let MaskShape::Prompt { detail, text, .. } = &d.masks[0].components[0].shape else { panic!() };
+        assert_eq!((detail, text.as_str(), d.masks[0].name.as_str()), (&found(3.0).detail, "face skin, main person", "Brighten the face"));
+        // nobody there: nothing changes, and it can be said
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.set_ai_found(id, "face skin, main person", Selected::none());
+        assert_eq!(s.ai_missing(id, &p.settings), ["face skin, main person"]);
+        s.execute("preset.apply", &json!({"id": pid})).unwrap();
+        assert!(s.develop_of(id).unwrap_or_default().masks.is_empty());
+    }
+
+    fn component_of(p: Part, who: Who, f: &Selected) -> Value {
+        crate::parts::component(p, who, f)
+    }
+
+    #[test]
+    fn a_mask_with_something_left_stays() {
+        let mut s = Session::with_demo();
+        let id = s.active().unwrap();
+        s.set_ai_found(id, "teeth", Selected::none());
+        s.set_ai_found(id, "iris", found(5.0));
+        let settings = json!({"light": {"exposure": 0.1}, "masks": [
+            {"name": "Teeth", "components": [part("teeth")]},
+            {"name": "Teeth and eyes", "components": [part("teeth"), part("iris")]},
+            {"name": "All but the teeth", "components": [{"invert": true, "shape": part("teeth")["shape"]}]},
+            {"name": "Eyes without teeth", "components": [part("iris"), {"op": "subtract", "shape": part("teeth")["shape"]}]},
+            {"name": "Hair", "components": [part("hair")]},
+        ]});
+        let out = s.with_ai_selections(id, &settings);
+        let names: Vec<&str> = out["masks"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Teeth and eyes", "All but the teeth", "Eyes without teeth", "Hair"], "the hair wasn't looked for");
+        assert_eq!(out["masks"][0]["components"][1]["name"], "Iris");
+        assert_eq!(wanted(&settings), ["iris", "teeth", "hair"]);
+    }
+
+    #[test]
+    fn what_was_drawn_by_hand_stays_in_its_place() {
+        let of = |shape: Value| json!({"masks": [{"components": [{"shape": shape}]}]});
+        assert!(finds_itself(&of(json!({"kind": "prompt", "text": "lips"}))) && finds_itself(&of(json!({"kind": "sky"}))) && finds_itself(&of(json!({"kind": "luminanceRange"}))));
+        assert!(!finds_itself(&of(json!({"kind": "radial"}))) && !finds_itself(&of(json!({"kind": "prompt", "text": "object"}))));
+        assert!(!only_masks(&json!({"masks": []})) && !only_masks(&preset()));
+        let all = json!({"masks": [{"id": 1, "components": [part("hair, person 2")]}, {"id": 2, "components": [part("lips")]}]});
+        assert_eq!(masks_to_save(&all, &[1], Some(Who::Everyone)).unwrap()["masks"][0]["components"][0]["shape"]["text"], "hair");
+        assert!(masks_to_save(&all, &[7], None).is_none());
     }
 
     #[test]

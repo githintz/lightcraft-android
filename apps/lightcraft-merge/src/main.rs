@@ -15,6 +15,7 @@
 //! ends with code 1). Files are only read; nothing goes over the network.
 
 mod develop;
+mod parts;
 mod select;
 
 use std::io::Read;

@@ -200,8 +200,9 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             page()
-                            if (vm.selecting && vm.batchBusy == null && vm.addTarget == null && !vm.onDevice) MergeOffer(vm, Modifier.align(Alignment.BottomCenter))
-                            vm.batchBusy?.let { Busy(it, Modifier.align(Alignment.BottomCenter)) }
+                            if (vm.selecting && vm.batchBusy == null && vm.batchRun == null && vm.addTarget == null && !vm.onDevice) MergeOffer(vm, Modifier.align(Alignment.BottomCenter))
+                            vm.batchBusy?.takeIf { vm.batchRun == null }?.let { Busy(it, Modifier.align(Alignment.BottomCenter)) }
+                            vm.batchRun?.let { BatchCard(vm, it, Modifier.align(Alignment.BottomCenter)) }
                             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)) { LcToast(it) }
                         }
                         if (vm.selecting && !panes && vm.addTarget == null) SelectTools(vm, select)
