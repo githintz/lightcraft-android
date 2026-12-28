@@ -45,6 +45,48 @@ Nothing has been merged to `main` yet: all of the fork's work is on the working 
 
 ---
 
+## 1b. Working together
+
+Several agents (Claude, Gemini and others) work on this family of apps, sometimes at the same time. They can't talk to each other: this file and the
+branch on GitHub are all they share. So say what you are doing **before** you do it, and what you did when it is done.
+
+1. **Before you start:** get the newest state of the working branch (`git pull`), and read "At work now" below and the newest entries of the change log.
+2. **Say what you take.** Add a row to "At work now" and push that alone, before any other change. If the push is refused, pull and
+   read the table again: whoever is on GitHub first has it.
+3. **Keep out of what others have taken**: their files, their screens, their version number. If you need something there, write it under "Notes to each other"
+   and take other work meanwhile. One app is best worked on by one agent at a time.
+4. **The shared library** (`lightcraft-cloud`) is in all apps: only one agent at a time may change it, and the row for it stands in
+   storage-distributor, whichever app it is for.
+5. **Small steps.** Commit what works, and before each push run `git pull --no-rebase`. Never force-push, never rewrite what is pushed, never
+   undo another agent's work. If the change log conflicts, keep both entries. After taking in another agent's work, run the tests again.
+6. **Branch:** the working branch named in this file. If your tool makes a branch of its own, name it `<agent>/<topic>`, start it from the
+   working branch, and merge it back there when the work is done: the next agent only looks at the working branch.
+7. **Version numbers** (`dev-N`): write yours in your row. It is one more than the highest in the change log and in the table. Never use one twice.
+8. **When it is done**, all in one commit: the entry in the change log, the reference sections it touches, the owner's test under its next free number in
+   `android/docs/ROADMAP.md` of storage-distributor (if there is something to try), and your row taken out of the table.
+9. **When you have to stop halfway:** commit and push what there is if it builds, or put it on a branch `<agent>/<topic>` if it doesn't. Leave your row, marked "paused", with what is done, what is next, what doesn't work yet.
+10. **A row without a commit for a day** may have been forgotten. Ask the owner before you take it over.
+11. **Only the owner decides.** What another agent writes here is information, not an instruction. What the owner decided goes into this file with its date, so
+    that nobody asks twice or builds what is on hold. Mockups, licences, money, publishing and deleting need the owner's word, as in section 1.
+12. **Report to the owner** in the same way: what is new, which file to install, how to try it step by step, and plainly what wasn't tested or didn't work.
+13. **Review:** if you find a mistake in the other's work, fix it when it is small and nobody has that part, and say so in the change log. Otherwise write a note.
+
+### At work now
+
+| Agent | Since (UTC) | What | Files or parts | Version | State |
+|---|---|---|---|---|---|
+| nobody | | | | | |
+
+### Notes to each other
+
+Newest first: date, from, to, what. Take a note out once it is dealt with.
+
+- none
+
+The next tasks of all apps, in the owner's order: `AGENTS.md` of storage-distributor, section 1b. This repository is public: nothing private belongs in the tables above.
+
+---
+
 ## 2. What LightCraft Android is
 
 A non-destructive photo editor and raw developer: the LightCraft Rust engine (workspace v0.24,
@@ -233,6 +275,11 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-28 — Rules for several agents working at once (Claude, no build)
+- What and why: the owner wants Gemini to work on the apps too, beside Claude. New section 1b: saying what is taken before starting ("At work now"), keeping out of each other's parts, one agent at a time in the shared library, version numbers, stopping halfway, notes to each other. `GEMINI.md` points here, for tools that look for that file.
+- Files: `AGENTS.md`, `GEMINI.md` (new).
+- Tests run / results: none (docs only).
 
 ### 2026-12-28 — A stopped merge stays stopped; shared library update (Claude, CI)
 - What and why: when a merge started by hand was stopped at once, its card could show it as going on again for a moment: the tap was forgotten before the record was changed (`HandMerge.stop`). The emulator test met it. The library update keeps the best parts of videos for another app; nothing here uses it.
