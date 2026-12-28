@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| nobody | | | | | |
+| Claude | 2026-12-28 | A pasted edit finds its subject, sky or person again on each photo | `crates/engine/src/segment/paste.rs`, `ai_selections.rs`, `AppViewModel.kt` (paste, Apply from previous) | see the change log | at work |
 
 ### Notes to each other
 
