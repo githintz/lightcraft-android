@@ -321,8 +321,9 @@ object HandMerge {
             val done = CloudLibrary.withLibrary(app) { sync ->
                 val was = HandMerges(MergeWorker.book(sync)).stop(key)
                 if (was) sync.save()
-                tapped { stopping -= key }
+                // (only then: until the list is made anew it still has the merge, which would flash up again)
                 changed(app, sync)
+                tapped { stopping -= key }
                 !was
             }
             if (done) news.tryEmit("It was done already. Open it to undo the merge.")

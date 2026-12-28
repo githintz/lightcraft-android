@@ -1309,6 +1309,22 @@ class DriveSync private constructor(
     fun dropFilmFiles(key: String, needed: Set<String>): Int =
         dropHidden(manifest.entriesUnder("$FILM_FILE_PREFIX$key.").filter { it.content?.hex !in needed })
 
+    // ---- best parts of videos (`lcclips.*`, ClipMarks.kt): one small record per device
+
+    /** The records of best parts that can be read. */
+    fun clipRecords(): List<Entry> =
+        manifest.entriesUnder(CLIPS_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
+
+    /** The record of best parts [id], checked against its content id. */
+    fun readClipRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(CLIPS_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [marks] as what was said on this device, in place of what it said before. Nothing is sent when that is the same. */
+    fun writeClipMarks(marks: Map<String, ClipMark>) = writeRecord(clipRecordId(fleet.device), CLIPS_NAME, ClipMarks.encode(marks))
+
     /** Delete records or files that only our own apps use. */
     private fun dropHidden(gone: List<Entry>): Int {
         if (gone.isEmpty()) return 0
@@ -2105,6 +2121,13 @@ class DriveSync private constructor(
 
         /** The project a film record's id names. */
         fun filmKeyOf(id: String): String? = id.removePrefix(FILM_PREFIX).substringBeforeLast('.', "").takeIf { id.startsWith(FILM_PREFIX) && FilmProject.isKey(it) }
+
+        /** Best parts of videos marked in FilmCraft: `lcclips.<device>` ([clipRecordId], ClipMarks.kt). */
+        const val CLIPS_PREFIX = "lcclips."
+        const val CLIPS_NAME = "filmcraft best parts"
+
+        /** The record device [device] keeps of best parts. */
+        fun clipRecordId(device: String): String = CLIPS_PREFIX + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
 
         /** Photos the owner's server developed for client albums: `lcdevelop.<album key>.<request>` ([developedId]). */
         const val DEVELOPED_PREFIX = "lcdevelop."

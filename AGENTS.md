@@ -234,6 +234,12 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2026-12-28 — A stopped merge stays stopped; shared library update (Claude, CI)
+- What and why: when a merge started by hand was stopped at once, its card could show it as going on again for a moment: the tap was forgotten before the record was changed (`HandMerge.stop`). The emulator test met it. The library update keeps the best parts of videos for another app; nothing here uses it.
+- Files: `shutterkeep/HandMerge.kt`, `lightcraft-cloud/` (synced), `AGENTS.md`.
+- Tests run / results: the app's unit tests 195 (1 skipped) pass; lightcraft-cloud 365 pass in the other repositories, with the same files.
+- Not yet checked: the emulator test and lightcraft-cloud's tests here, by this push.
+
 ### 2026-12-27 — Shared library update (Claude, no app change)
 - What and why: the library keeps the projects of the owner's video editor as hidden records; this app passes them over. A file made from one in an `Edited` folder goes into that same folder.
 - Files: `lightcraft-cloud/` (synced), `AGENTS.md`.
