@@ -1243,6 +1243,31 @@ fn a_presets_masks_use_the_photos_own_subject() {
     assert_eq!(s.masks(id).len(), 2);
     s.undo().unwrap();
     assert!(s.masks(id).is_empty());
+
+    // copied to another photo, whose subject is on the right: that is what gets brighter there
+    s.apply_preset(s.presets().into_iter().find(|p| p.name == "Halves").unwrap().id, 100.0).unwrap();
+    s.execute("develop.copy".into(), json!({"groups": ["masks"]}).to_string()).unwrap();
+    assert_eq!((s.copied_selects(), s.copied_from()), (vec!["subject".to_string()], Some(id)));
+    let other_file = dir.join("other.png");
+    std::fs::write(&other_file, plain.bytes).unwrap();
+    let other = s.import(vec![other_file.to_string_lossy().into()], false, true).unwrap().imported[0];
+    s.open_photo(other).unwrap();
+    assert_eq!(s.previous_selects(vec!["masks".into()]).unwrap(), ["subject"]);
+    assert!(s.previous_selects(vec!["light".into()]).unwrap().is_empty() && s.previous_selects(vec!["nonsense".into()]).is_err());
+    // (nobody has looked yet: no mask, rather than the other photo's)
+    let was = s.render_reset_thumbnail(other, "import".into(), None, 300).unwrap();
+    assert_eq!(s.render_previous_thumbnail(other, vec!["masks".into()], 300).unwrap().rgba, was.rgba);
+    let logits: Vec<f32> = logits.iter().map(|v| -v).collect();
+    let seg = serde_json::to_string(&lightcraft_engine::develop::SegMask::from_logits(64, &logits)).unwrap();
+    s.set_selection(other, "subject".into(), seg).unwrap();
+    let out: Value = serde_json::from_str(&s.execute("develop.paste".into(), json!({"ids": [other], "anew": true}).to_string()).unwrap()).unwrap();
+    assert_eq!((&out["changed"], &out["without"]), (&json!(1), &Value::Null), "{out}");
+    assert_eq!(s.masks(other).len(), 2);
+    let photo: Value = serde_json::from_str(&s.execute("photo.inspect".into(), json!({"id": other}).to_string()).unwrap()).unwrap();
+    let seen = s.render_reset_thumbnail(other, "import".into(), Some(photo["develop"].to_string()), 300).unwrap();
+    assert!(half(&seen, true) > half(&was, true) * 1.15, "its own subject is brighter: {} was {}", half(&seen, true), half(&was, true));
+    assert!(half(&seen, false) < half(&was, false) * 0.85, "all the rest is darker: {} was {}", half(&seen, false), half(&was, false));
+    assert!(s.parts_not_there(other, vec!["subject".into(), "hair".into()]).is_empty());
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

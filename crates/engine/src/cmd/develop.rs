@@ -8,7 +8,7 @@ use lightcraft_geom::{CropGeometry, CropHandle, MIN_CROP_FRACTION, Point, Rect, 
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, cmd, f64_or, f64_req, has_active, has_clipboard, has_selection, index_req, ok, opt_crop, str_param};
-use crate::{Result, Session, media::SourceLevel, wb_sample};
+use crate::{Result, Session, media::SourceLevel, segment::CopiedMasks, wb_sample};
 
 /// The optional `size` of the White Balance Selector's sample ([`wb_sample`]).
 fn size_param(p: &Value, c: &str) -> Result<usize> {
@@ -190,11 +190,21 @@ fn groups_param(p: &Value, c: &str) -> Result<Option<Vec<SettingsGroup>>> {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct PasteItems {
     pub(crate) settings: Vec<(PhotoId, DevelopSettings)>,
     /// Photos that kept their own profile in this carry.
     pub(crate) kept_profiles: HashSet<PhotoId>,
     pub(crate) failed: super::negative::NotMeasured,
+}
+
+impl PasteItems {
+    /// `more` photos of the same paste.
+    pub(crate) fn add(&mut self, more: PasteItems) {
+        self.settings.extend(more.settings);
+        self.kept_profiles.extend(more.kept_profiles);
+        self.failed.add(more.failed);
+    }
 }
 
 /// Prepare the settings `partial` gives each of `ids` for a paste or sync.
@@ -1839,6 +1849,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let d = s.develop_of(id).unwrap_or_default();
                 s.clipboard = Some(lightcraft_develop::extract_groups(&d, &s.copy_groups));
+                s.clipboard_from = Some(id);
                 Ok(json!({"groups": s.copy_groups}))
             }
         ),
@@ -1847,7 +1858,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Settings from Previous",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{ids?, groups?: [settingsGroup] (default: the copy groups)} → {changed, from, notMeasured?: [{id, reason}], keptOwnProfile?: photos that kept their own profile and Amount, the carried one being made for another camera} (as develop.paste) — from the photo that was active before this one; copied AI masks are recomputed on each destination (SAM 3 required)",
+            "{ids?, groups?: [settingsGroup] (default: the copy groups), anew?: bool} → {changed, from, notMeasured?: [{id, reason}], keptOwnProfile?: photos that kept their own profile and Amount, the carried one being made for another camera, without?} (as develop.paste) — from the photo that was active before this one; copied AI masks are recomputed on each destination (SAM 3 required)",
             has_active,
             |s, p| {
                 let c = "develop.pastePrevious";
@@ -1858,7 +1869,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let partial = lightcraft_develop::extract_groups(&prev_settings, &groups);
                 let prev_profile = prev_settings.profile.id.clone();
                 let ids: Vec<PhotoId> = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
-                let mut out = s.paste_settings(&ids, Some(&prev_profile), partial, "Paste from Previous")?;
+                let masks = CopiedMasks::asked(p, c, Some(prev))?;
+                let mut out = s.paste_settings(&ids, Some(&prev_profile), partial, masks, "Paste from Previous")?;
                 out["from"] = json!(prev.0);
                 Ok(out)
             }
@@ -1868,7 +1880,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Edit Settings",
             ["Edit"],
             Some("Cmd+V"),
-            "{ids?, groups?: [settingsGroup] (paste only these of the copied groups)} → {changed, notMeasured?: [{id, reason}], keptOwnProfile?: photos that kept their own profile and Amount, the carried one being made for another camera} (a Convert Negative pasted without Negative Measurement measures a target that has none on its own scan; one that can't be measured is listed); copied Object/Describe masks are recomputed on each destination (SAM 3 required); successive app pastes queue captured targets/settings and return {pending, changed: 0, targets, queued, task}",
+            "{ids?, groups?: [settingsGroup] (paste only these of the copied groups), anew?: true (an app with models of its own: a copied mask of the subject, the sky or a part of a person selects what the app found on each photo, never the copied shape)} → {changed, notMeasured?: [{id, reason}], keptOwnProfile?: photos that kept their own profile and Amount, the carried one being made for another camera, without?: photos a mask was left out on, what it selects not being there} (a Convert Negative pasted without Negative Measurement measures a target that has none on its own scan; one that can't be measured is listed); copied Object/Describe masks are recomputed on each destination (SAM 3 required); successive app pastes queue captured targets/settings and return {pending, changed: 0, targets, queued, task}",
             has_clipboard,
             |s, p| {
                 let c = "develop.paste";
@@ -1880,7 +1892,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     clip = lightcraft_develop::extract_groups(&full, &only);
                 }
                 let ids = s.targets(p)?;
-                s.paste_settings(&ids, None, clip, "Paste Settings")
+                let masks = CopiedMasks::asked(p, c, s.clipboard_from)?;
+                s.paste_settings(&ids, None, clip, masks, "Paste Settings")
             }
         ),
         cmd!(

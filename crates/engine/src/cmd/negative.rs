@@ -445,6 +445,12 @@ pub(crate) struct NotMeasured {
 }
 
 impl NotMeasured {
+    /// `more` photos of the same paste.
+    pub(crate) fn add(&mut self, more: NotMeasured) {
+        self.listed.extend(more.listed);
+        self.flat.extend(more.flat);
+    }
+
     /// Records the flat frames, so the next edit does not measure them again. Called once the paste is committed:
     /// switching the conversion on forgets an earlier failure.
     pub(crate) fn remember(&self, s: &mut Session) {

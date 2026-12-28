@@ -2,6 +2,8 @@
 //! Keep the old settings until every selection succeeds: never display another photo's cached
 //! shape, never leave half a paste behind, and keep the whole operation one undo step.
 
+use std::borrow::Cow;
+
 use lightcraft_catalog::{Op, PhotoId};
 use lightcraft_develop::{DevelopSettings, MaskShape};
 use serde_json::{Value, json};
@@ -12,6 +14,27 @@ const MAX_SELECTIONS: usize = 10_000;
 const TOO_MANY: &str = "AI mask pastes can queue at most 10,000 selections. Paste to fewer photos at once, or wait for queued pastes to finish.";
 #[cfg(feature = "sam")]
 const MAX_PASTES: usize = 64;
+
+/// What becomes of the shapes that copied masks of the subject, the sky or a part of a person carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopiedMasks {
+    /// They stay as they are (or are computed again by the desktop's model).
+    AsCopied,
+    /// Each photo has what its own were found to be ([`Session::set_ai_found`]); `from`: the photo they were
+    /// copied from, which keeps them.
+    Anew { from: Option<PhotoId> },
+}
+
+impl CopiedMasks {
+    /// What a paste's `anew` asks for.
+    pub(crate) fn asked(p: &Value, command: &str, from: Option<PhotoId>) -> Result<Self> {
+        match p.get("anew") {
+            None | Some(Value::Null | Value::Bool(false)) => Ok(Self::AsCopied),
+            Some(Value::Bool(true)) => Ok(Self::Anew { from }),
+            Some(_) => Err(crate::cmd::bad(command, "`anew` must be true or false")),
+        }
+    }
+}
 
 fn prepare_paste_partial(partial: &mut Value) -> Result<usize> {
     if partial.get("masks").is_none() {
@@ -39,7 +62,7 @@ impl Session {
     /// Paste `partial` onto `ids`. `source` is the profile of the photo the settings come from, when known
     /// ([`Session::carried_onto`]). The reply is `{changed}` with the photos a conversion could not be measured on
     /// (`notMeasured`).
-    pub(crate) fn paste_settings(&mut self, ids: &[PhotoId], source: Option<&str>, mut partial: Value, label: &str) -> Result<Value> {
+    pub(crate) fn paste_settings(&mut self, ids: &[PhotoId], source: Option<&str>, mut partial: Value, masks: CopiedMasks, label: &str) -> Result<Value> {
         if ids.is_empty() {
             return Ok(json!({"changed": 0}));
         }
@@ -54,7 +77,24 @@ impl Session {
         if copied_ai > 0 {
             self.check_paste_queue(ids, copied_ai)?;
         }
-        let paste = crate::cmd::paste_items(self, ids, source, &partial);
+        let mut without = Vec::new();
+        let paste = match masks {
+            CopiedMasks::Anew { from } if !super::Segmenter::AVAILABLE && !crate::ai_selections::wanted(&partial).is_empty() => {
+                let mut all = crate::cmd::PasteItems::default();
+                for id in ids {
+                    let (own, left_out) = if from == Some(*id) { (Cow::Borrowed(&partial), false) } else { self.copied_for(*id, &partial) };
+                    if left_out {
+                        without.push(id.0);
+                    }
+                    // (only masks, and none of them there: the photo is left alone)
+                    if own.as_object().is_none_or(|o| !o.is_empty()) {
+                        all.add(crate::cmd::paste_items(self, &[*id], source, &own));
+                    }
+                }
+                all
+            }
+            _ => crate::cmd::paste_items(self, ids, source, &partial),
+        };
         let supplied = crate::Supplied::of_partial(&partial);
         // Settings that did not include Masking must not recompute or discard existing masks.
         if copied_ai == 0 || paste.settings.is_empty() {
@@ -70,7 +110,11 @@ impl Session {
                 self.commit(label, Op::Batch { ops })?;
             }
             paste.failed.remember(self);
-            return Ok(crate::cmd::pasted(changed, &paste.failed.listed));
+            let mut out = crate::cmd::pasted(changed, &paste.failed.listed);
+            if !without.is_empty() {
+                out["without"] = json!(without);
+            }
+            return Ok(out);
         }
         self.segmenter.require_model()?;
         #[cfg(feature = "sam")]

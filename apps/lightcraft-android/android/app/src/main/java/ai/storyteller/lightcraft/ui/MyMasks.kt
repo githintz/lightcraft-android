@@ -188,8 +188,8 @@ fun MyMaskRows(vm: AppViewModel, ed: EditorState) {
     Spacer(Modifier.height(14.dp))
 }
 
-/** A preset with masks going onto several photos: each photo's own subject, sky or people are found first. */
-class BatchRun(val preset: PresetInfo, val of: Int) {
+/** A preset or a copied edit with masks going onto several photos ([title]): each photo's own subject, sky or people ([selects]) are found first. */
+class BatchRun(val title: String, val selects: List<String>, val of: Int) {
     var done by mutableIntStateOf(0)
 
     /** Stop was tapped: what is done so far is kept. */
@@ -200,8 +200,11 @@ class BatchRun(val preset: PresetInfo, val of: Int) {
     var end by mutableStateOf<BatchEnd?>(null)
 }
 
-/** [changed] photos have it; [without]: nothing of it was on them; [failed]: they couldn't be looked at; [rest]: not reached. */
-class BatchEnd(val changed: Int, val without: Int, val failed: Int, val rest: Int, val undo: (() -> Unit)?)
+/**
+ * [changed] photos have it; [without]: nothing of it was on them; [failed]: they couldn't be looked at; [rest]: not reached.
+ * [partly]: those two have all of it but the masks that weren't found.
+ */
+class BatchEnd(val changed: Int, val without: Int, val failed: Int, val rest: Int, val undo: (() -> Unit)?, val partly: Boolean = false)
 
 internal fun BatchEnd.title(): String = when (changed) {
     0 -> "Nothing was changed"
@@ -210,8 +213,10 @@ internal fun BatchEnd.title(): String = when (changed) {
 }
 
 internal fun BatchEnd.words(kinds: List<String>): String = listOfNotNull(
-    if (without > 0) "%,d without %s %s left as %s.".format(without, PartWords.without(kinds), if (without == 1) "was" else "were", if (without == 1) "it was" else "they were") else null,
-    if (failed > 0) "%,d couldn't be looked at.".format(failed) else null,
+    if (without > 0 && partly) PartWords.leftOutOn(without, kinds) else null,
+    if (failed > 0 && partly) "%,d couldn't be looked at: the mask was left out.".format(failed) else null,
+    if (without > 0 && !partly) "%,d without %s %s left as %s.".format(without, PartWords.without(kinds), if (without == 1) "was" else "were", if (without == 1) "it was" else "they were") else null,
+    if (failed > 0 && !partly) "%,d couldn't be looked at.".format(failed) else null,
     if (rest > 0) "Stopped before the other %,d.".format(rest) else null,
 ).joinToString(" ")
 
@@ -220,18 +225,18 @@ internal fun BatchEnd.words(kinds: List<String>): String = listOfNotNull(
 fun BatchCard(vm: AppViewModel, run: BatchRun, modifier: Modifier) {
     Column(modifier.widthIn(max = 520.dp).fillMaxWidth().padding(12.dp).clip(RoundedCornerShape(16.dp)).background(Lk.raised).padding(16.dp)) {
         val end = run.end
-        LkText(end?.title() ?: "“${run.preset.name}”", Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite }, size = 17, weight = FontWeight.SemiBold, lines = 1)
+        LkText(end?.title() ?: run.title, Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite }, size = 17, weight = FontWeight.SemiBold, lines = 1)
         if (end == null) {
             val share = run.done.toFloat() / run.of.coerceAtLeast(1)
             Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Lk.line).semantics { progressBarRangeInfo = ProgressBarRangeInfo(share, 0f..1f) }) {
                 Box(Modifier.fillMaxWidth(share.coerceIn(0f, 1f)).height(6.dp).background(Lk.main))
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                LkText("${PartWords.finding(run.preset.selects)}: %,d of %,d".format(minOf(run.done + 1, run.of), run.of), Modifier.weight(1f), size = 14, color = Lk.dim)
+                LkText("${PartWords.finding(run.selects)}: %,d of %,d".format(minOf(run.done + 1, run.of), run.of), Modifier.weight(1f), size = 14, color = Lk.dim)
                 LkButton("Stop", filled = false, height = 40.dp) { run.stopped = true }
             }
         } else {
-            end.words(run.preset.selects).takeIf { it.isNotEmpty() }?.let { LkText(it, Modifier.padding(top = 4.dp), size = 14, color = Lk.dim) }
+            end.words(run.selects).takeIf { it.isNotEmpty() }?.let { LkText(it, Modifier.padding(top = 4.dp), size = 14, color = Lk.dim) }
             Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 end.undo?.let { LkButton("Undo all", Modifier.weight(1f), filled = false, height = 44.dp) { vm.closeBatch(); it() } }
                 LkButton("Done", Modifier.weight(1f), height = 44.dp) { vm.closeBatch() }

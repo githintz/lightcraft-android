@@ -922,6 +922,36 @@ impl MobileSession {
         self.lock().has_ai_selection(PhotoId(id), &kind)
     }
 
+    /// What the masks among the copied settings (`develop.copy`) select by themselves: to be found on each photo
+    /// they are pasted onto (`develop.paste` with `anew`), but the one they were copied from ([`Self::copied_from`]).
+    pub fn copied_selects(&self) -> Vec<String> {
+        self.lock().clipboard.as_ref().map(wanted).unwrap_or_default()
+    }
+
+    /// The photo the copied settings come from.
+    pub fn copied_from(&self) -> Option<u64> {
+        self.lock().clipboard_from.map(|id| id.0)
+    }
+
+    /// [`Self::copied_selects`] of the photo edited before this one, as `develop.pastePrevious` takes its
+    /// settings `groups` (none: the copy groups).
+    pub fn previous_selects(&self, groups: Vec<String>) -> Result<Vec<String>, MobileError> {
+        let s = self.lock();
+        let Some(prev) = s.previous_active.and_then(|p| s.develop_of(p)) else { return Ok(Vec::new()) };
+        let groups: Vec<lightcraft_engine::develop::SettingsGroup> = if groups.is_empty() {
+            s.copy_groups.clone()
+        } else {
+            serde_json::from_value(json!(groups)).map_err(|e| MobileError::Command(format!("groups: {e}")))?
+        };
+        Ok(wanted(&lightcraft_engine::develop::extract_groups(&prev, &groups)))
+    }
+
+    /// Which of the parts of a person `kinds` asks for were looked for on photo `id` and aren't on it: their names.
+    pub fn parts_not_there(&self, id: u64, kinds: Vec<String>) -> Vec<String> {
+        let s = self.lock();
+        kinds.iter().filter(|k| s.ai_missing_one(PhotoId(id), k)).filter_map(|k| lightcraft_engine::parts::Part::of(k)).map(|(p, _)| p.name().to_string()).collect()
+    }
+
     /// What the phone's model found on photo `id` (from [`Self::render_segment_input`]), as a
     /// `SegMask`'s JSON: presets that select `kind` use it on this photo from now on, in their
     /// previews and exports too.
@@ -1019,7 +1049,8 @@ impl MobileSession {
             };
             let partial = lightcraft_engine::develop::extract_groups(&s.develop_of(prev).unwrap_or_default(), &groups);
             let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
-            let look = lightcraft_engine::develop::apply_partial(&d, &partial, 1.0);
+            // (masks of the subject, the sky or a person: this photo's own, where they were found already)
+            let look = lightcraft_engine::develop::apply_partial(&d, &s.copied_for(PhotoId(id), &partial).0, 1.0);
             s.variant_job(PhotoId(id), &look, edge as usize).ok_or(MobileError::NoPhoto(id))?
         };
         self.run_variant(id, job)

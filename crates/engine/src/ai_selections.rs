@@ -161,7 +161,8 @@ impl Session {
         wanted(settings).into_iter().filter(|k| self.ai_missing_one(id, k)).collect()
     }
 
-    fn ai_missing_one(&self, id: PhotoId, kind: &str) -> bool {
+    /// Whether `kind`, a part of a person, was looked for on photo `id` and isn't on it.
+    pub fn ai_missing_one(&self, id: PhotoId, kind: &str) -> bool {
         Part::of(kind).is_some() && self.ai_selections.get(id, kind).is_some_and(Selected::is_empty)
     }
 
@@ -218,6 +219,30 @@ impl Session {
             *on_photo = true;
         });
         Cow::Owned(out)
+    }
+
+    /// Settings copied from another photo as they go onto photo `id`: their masks of the subject, the sky or a
+    /// part of a person with this photo's own selections in them, never with the other's. A mask with one that
+    /// isn't there, or that nobody looked for, is left out (the second value says so); with none left, the
+    /// photo's own masks stay.
+    pub fn copied_for<'a>(&self, id: PhotoId, copied: &'a Value) -> (Cow<'a, Value>, bool) {
+        if wanted(copied).is_empty() {
+            return (Cow::Borrowed(copied), false);
+        }
+        let mut out = portable(copied).into_owned();
+        let count = |v: &Value| v["masks"].as_array().map_or(0, Vec::len);
+        let had = count(&out);
+        // (a preset's "the subject" that was never worked out is a rough guess on every photo: that may stay)
+        let unknown = |c: &Value| c["shape"]["kind"] == "prompt" && kind_of(&c["shape"]).is_some_and(|(k, _)| !self.has_ai_selection(id, k));
+        if let Some(masks) = out.get_mut("masks").and_then(Value::as_array_mut) {
+            masks.retain(|m| !m["components"].as_array().is_some_and(|c| c.iter().any(unknown)));
+        }
+        let mut out = self.with_ai_selections(id, &out).into_owned();
+        let left = count(&out);
+        if left == 0 && let Some(o) = out.as_object_mut() {
+            o.remove("masks");
+        }
+        (Cow::Owned(out), left < had)
     }
 
     /// [`Self::with_ai_selections`] of a whole preset.
@@ -325,6 +350,79 @@ mod tests {
         assert_eq!(s.ai_missing(id, &p.settings), ["face skin, main person"]);
         s.execute("preset.apply", &json!({"id": pid})).unwrap();
         assert!(s.develop_of(id).unwrap_or_default().masks.is_empty());
+    }
+
+    /// The masks of the photo at `at`, and the shape of the first one's first component.
+    fn masks_at(s: &Session, id: PhotoId) -> Vec<lightcraft_develop::Mask> {
+        s.develop_of(id).map(|d| d.masks.clone()).unwrap_or_default()
+    }
+
+    fn shape_of(m: &lightcraft_develop::Mask, i: usize) -> (&str, Option<&SegMask>, &[SegMask]) {
+        let MaskShape::Prompt { text, seg, detail, .. } = &m.components[i].shape else { panic!("{:?}", m.components[i]) };
+        (text, seg.as_ref(), detail)
+    }
+
+    #[test]
+    fn a_pasted_mask_selects_what_is_on_the_photo_it_is_pasted_on() {
+        let mut s = Session::with_demo();
+        let ids: Vec<PhotoId> = s.visible().iter().copied().take(5).collect();
+        s.execute("library.select", &json!({"ids": [ids[0].0]})).unwrap();
+        s.execute("mask.add", &json!({"kind": "prompt", "text": "subject", "seg": seg(1.0), "name": "Subject"})).unwrap();
+        s.execute("mask.invert", &json!({})).unwrap();
+        s.execute("mask.addMade", &json!({"masks": [{"name": "Her face", "components": [component_of(Part::FaceSkin, Who::One(2), &found(9.0))], "adjust": {"exposure": 0.4}}]})).unwrap();
+        s.execute("mask.add", &json!({"kind": "radial", "name": "Corner"})).unwrap();
+        let copied = masks_at(&s, ids[0]);
+        assert_eq!(copied.len(), 3);
+        s.execute("develop.copy", &json!({"groups": ["light", "masks"]})).unwrap();
+        assert_eq!((wanted(s.clipboard.as_ref().unwrap()), s.clipboard_from), (vec!["subject", "face skin, main person"], Some(ids[0])));
+        // the second has a subject and a face of its own, the third a subject and nobody, the fourth wasn't looked at
+        s.set_ai_selection(ids[1], "subject", seg(2.0));
+        s.set_ai_found(ids[1], "face skin, main person", found(3.0));
+        s.set_ai_selection(ids[2], "subject", seg(4.0));
+        s.set_ai_found(ids[2], "face skin, main person", Selected::none());
+        let out = s.execute("develop.paste", &json!({"ids": ids.iter().take(4).map(|i| i.0).collect::<Vec<_>>(), "anew": true})).unwrap();
+        assert_eq!(out["without"], json!([ids[2].0, ids[3].0]), "{out}");
+        assert_eq!(masks_at(&s, ids[0]), copied, "the photo it was copied from keeps its own");
+        assert_eq!(out["changed"], json!(4), "it was pasted on each of them: {out}");
+        let second = masks_at(&s, ids[1]);
+        assert_eq!(second.len(), 3);
+        assert_eq!(shape_of(&second[0], 0), ("subject", Some(&seg(2.0)), &[][..]));
+        assert_eq!((second[0].invert, second[0].components[0].invert), (copied[0].invert, copied[0].components[0].invert), "still the background");
+        assert_eq!((shape_of(&second[1], 0).0, shape_of(&second[1], 0).2, second[1].adjust.exposure), ("face skin, main person", &found(3.0).detail[..], 0.4));
+        assert_eq!(second[2].components, copied[2].components, "drawn by hand: in its place");
+        let third = masks_at(&s, ids[2]);
+        assert_eq!(third.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Subject", "Corner"]);
+        assert_eq!(shape_of(&third[0], 0).1, Some(&seg(4.0)));
+        assert_eq!(masks_at(&s, ids[3]).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Corner"], "never the other photo's shape");
+        // one step back takes all of it
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(ids[1..4].iter().all(|id| masks_at(&s, *id).is_empty()));
+        assert!(s.execute("develop.paste", &json!({"anew": 1})).is_err());
+    }
+
+    #[test]
+    fn a_photo_keeps_its_own_masks_where_nothing_copied_is_on_it() {
+        let mut s = Session::with_demo();
+        let ids: Vec<PhotoId> = s.visible().iter().copied().take(2).collect();
+        s.execute("library.select", &json!({"ids": [ids[1].0]})).unwrap();
+        s.execute("mask.add", &json!({"kind": "radial", "name": "Mine"})).unwrap();
+        s.execute("library.select", &json!({"ids": [ids[0].0]})).unwrap();
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": 0.5})).unwrap();
+        s.execute("mask.addMade", &json!({"masks": [{"name": "Hair", "components": [component_of(Part::Hair, Who::Everyone, &found(9.0))]}]})).unwrap();
+        s.set_ai_found(ids[1], "hair", Selected::none());
+        // as from the photo edited before
+        s.execute("library.select", &json!({"ids": [ids[1].0]})).unwrap();
+        s.execute("develop.copy", &json!({"groups": ["light", "masks"]})).unwrap();
+        let out = s.execute("develop.pastePrevious", &json!({"anew": true})).unwrap();
+        assert_eq!((&out["changed"], &out["without"]), (&json!(1), &json!([ids[1].0])), "{out}");
+        let d = s.develop_of(ids[1]).unwrap();
+        assert_eq!((d.light.exposure, d.masks[0].name.as_str(), d.masks.len()), (0.5, "Mine", 1));
+        // (the masks alone, none of them there: nothing was done to it)
+        let out = s.execute("develop.pastePrevious", &json!({"anew": true, "groups": ["masks"]})).unwrap();
+        assert_eq!((&out["changed"], &out["without"]), (&json!(0), &json!([ids[1].0])), "{out}");
+        s.set_ai_found(ids[1], "hair", found(2.0));
+        s.execute("develop.pastePrevious", &json!({"anew": true})).unwrap();
+        assert_eq!(shape_of(&masks_at(&s, ids[1])[0], 0), ("hair", Some(&Selected::none().seg), &found(2.0).detail[..]));
     }
 
     fn component_of(p: Part, who: Who, f: &Selected) -> Value {

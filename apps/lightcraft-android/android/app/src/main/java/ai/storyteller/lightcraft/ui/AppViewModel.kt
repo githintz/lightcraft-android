@@ -138,6 +138,9 @@ class DeviceOrigin(val photo: DevicePhoto, val added: Boolean)
 /** Apply from previous's Basics: the basic adjustments (white balance, tone and presence), as settings groups. */
 private val BASIC_GROUPS = listOf("treatment", "profile", "whiteBalance", "light", "color", "effects")
 
+/** So many selections are found before they are used: the engine keeps 48 (`ai_selections.rs`, KEEP). */
+private const val SELECTIONS_AT_ONCE = 40
+
 /** The long edge of a choice's preview in the Reset and Apply from previous menus (px). */
 private const val CHOICE_EDGE = 180
 
@@ -2710,9 +2713,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun chosen(n: Int) = if (n == 1) "1 photo" else "$n photos"
 
+    /** The copied edit on every chosen photo; its masks of the subject, the sky or a person are found on each of them. */
     fun pasteToSelected() {
-        val n = selected.size
-        onSelected("develop.paste") { depth -> sayUndoable("Edit pasted on ${chosen(n)}", depth) }
+        val e = engine ?: return
+        val ids = selected.toList()
+        if (ids.isEmpty() || batchBusy != null || batchRun?.end == null && batchRun != null) return
+        viewModelScope.launch {
+            val (kinds, from) = runCatching { e.command { copiedSelects() to copiedFrom() } }.onFailure { say(it.message) }.getOrNull() ?: return@launch
+            if (kinds.isEmpty() || ids.all { it == from }) {
+                onSelected("develop.paste") { depth -> sayUndoable("Edit pasted on ${chosen(ids.size)}", depth) }
+            } else if (!askForModels(kinds, null) { pasteToSelected() }) {
+                onEach(BatchRun("Pasting the edit", kinds, ids.size), ids.map(::listOf), partly = true, look = { it != from }) { photos ->
+                    val out = JSONObject(execute("develop.paste", JSONObject().put("ids", photos).put("anew", true).toString()))
+                    val without = out.optJSONArray("without")
+                    out.optInt("changed") to (0 until (without?.length() ?: 0)).map { without!!.getLong(it).toULong() }
+                }
+            }
+        }
     }
 
     /** The chosen photos as they were shot (their edits wait on Undo, and in each photo's history). */
@@ -2735,70 +2752,108 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [preset] on every chosen photo; when its masks are for the subject, sky or parts of a person, each photo's own are found first. */
     fun presetOnSelected(preset: PresetInfo) {
-        val e = engine ?: return
         val ids = selected.toList()
         if (ids.isEmpty() || batchBusy != null || batchRun?.end == null && batchRun != null) return
-        if (askForModels(preset) { presetOnSelected(preset) }) return
+        if (askForModels(preset.selects, preset) { presetOnSelected(preset) }) return
         if (preset.selects.isEmpty()) return onSelected("preset.apply", JSONObject().put("id", preset.id)) { depth -> sayUndoable("${preset.name} on ${chosen(ids.size)}", depth) }
-        val run = BatchRun(preset, ids.size)
-        batchRun = run
-        batchBusy = "${PartWords.finding(preset.selects)}…"
         // (the RAW and the JPEG of a photo go together)
-        val together = ids.map { withPartners(listOf(it)) }
+        onEach(BatchRun("“${preset.name}”", preset.selects, ids.size), ids.map { withPartners(listOf(it)) }, needed = preset.masksOnly, found = { !partsNothing(it, preset.id) }) { photos ->
+            execute("preset.apply", JSONObject().put("id", preset.id).put("ids", photos).toString())
+            null to emptyList()
+        }
+    }
+
+    /**
+     * What [run] says on the chosen photos ([together]: those that go as one), each one's own subject, sky or
+     * people found first ([look]: not on this one). [found]: whether anything it selects is on a photo; one
+     * without stays as it is, and with [needed] one that couldn't be looked at too. [put] puts it on the photos
+     * found so far, a few at a time, since the engine keeps only so many selections; it says how many changed
+     * (null: all of them) and which got it without a mask ([partly]).
+     */
+    private fun onEach(
+        run: BatchRun, together: List<Collection<ULong>>, needed: Boolean = false, partly: Boolean = false, look: (ULong) -> Boolean = { true },
+        found: MobileSession.(ULong) -> Boolean = { true }, put: MobileSession.(JSONArray) -> Pair<Int?, List<ULong>>,
+    ) {
+        val e = engine ?: return
+        batchRun = run
+        batchBusy = "${PartWords.finding(run.selects)}…"
         endSelecting()
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val ready = LinkedHashSet<ULong>()
+            val reached = ArrayList<ULong>()
+            val steps = ArrayList<ULong>()
             var (changed, without, failed) = Triple(0, 0, 0)
+            val unseen = HashSet<ULong>()
+            val ready = ArrayList<Collection<ULong>>()
+            suspend fun flush() {
+                val ids = ready.flatten()
+                if (ids.isEmpty()) return
+                val list = JSONArray(ids.map { it.toLong() })
+                val groups = ready.size
+                ready.clear()
+                runCatching {
+                    e.command {
+                        execute("library.select", JSONObject().put("ids", list).toString())
+                        val before = historyDepth()
+                        val n = put(list)
+                        Triple(before, historyDepth(), n)
+                    }
+                }.onFailure { say(it.message) }.onSuccess { (before, after, out) ->
+                    val (n, leftOut) = out
+                    without += leftOut.count { it !in unseen }
+                    if (after != before) {
+                        steps += after
+                        changed += n ?: groups
+                        reached += ids
+                        shareEdits(ids)
+                    }
+                }
+            }
             for (photos in together) {
                 if (run.stopped) break
-                val found = runCatching {
+                val there = runCatching {
                     photos.filter { id ->
-                        // (a photo whose original isn't here is looked at on its preview)
-                        photoInfo(id)?.let { withContext(Dispatchers.IO) { prepareOpening(app, e, it) } }
-                        withContext(aiRuns) { aiSelect.fill(e.session, id, preset.selects) }
-                        !e.command { partsNothing(id, preset.id) }
+                        if (look(id)) {
+                            // (a photo whose original isn't here is looked at on its preview)
+                            photoInfo(id)?.let { withContext(Dispatchers.IO) { prepareOpening(app, e, it) } }
+                            withContext(aiRuns) { aiSelect.fill(e.session, id, run.selects) }
+                        }
+                        e.command { found(id) }
                     }
                 }.onFailure {
                     if (it is CancellationException) throw it
-                    Log.w(TAG, "a preset's masks", it)
+                    Log.w(TAG, "a mask to be found on each photo", it)
                 }.getOrNull()
                 when {
-                    found == null && preset.masksOnly -> failed++
-                    // (the rest of the preset is still wanted)
-                    found == null -> { failed++; changed++; ready += photos }
-                    found.isEmpty() -> without++
-                    else -> { changed++; ready += found }
+                    there == null -> { failed++; unseen += photos; if (!needed) ready += photos }
+                    there.isEmpty() -> without++
+                    else -> ready += there
                 }
                 run.done++
+                if ((ready.sumOf { it.size } + photos.size) * run.selects.size > SELECTIONS_AT_ONCE) flush()
             }
-            val list = JSONArray(ready.map { it.toLong() })
-            val depth = if (ready.isEmpty()) null else runCatching {
-                e.command {
-                    execute("library.select", JSONObject().put("ids", list).toString())
-                    execute("preset.apply", JSONObject().put("id", preset.id).put("ids", list).toString())
-                    historyDepth()
-                }
-            }.onFailure { say(it.message) }.getOrNull()
-            if (depth != null) shareEdits(ready.toList())
+            flush()
             batchBusy = null
-            val reached = run.done
-            run.end = BatchEnd(if (depth == null) 0 else changed, without, failed, ids.size - reached, depth?.let { d ->
-                {
-                    viewModelScope.launch {
-                        val undone = runCatching { e.command { undoAt(d) } }.getOrDefault(false)
-                        if (undone) shareEdits(ready.toList()) else say("Can't undo that now: other changes came after it")
-                        refreshPhotos()
-                    }
-                }
-            })
+            run.end = BatchEnd(changed, without, failed, together.size - run.done, steps.isNotEmpty().takeIf { it }?.let { { undoSteps(steps, reached) } }, partly)
             refreshPhotos()
         }
     }
 
-    /** Whether something [preset] needs to find its masks still has to be downloaded: it is asked for then, and [then] goes on. */
-    private fun askForModels(preset: PresetInfo, then: (() -> Unit)?): Boolean {
-        val f = preset.selects.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) } ?: return false
+    /** Take back the [steps] of one run over [ids], if nothing came after or between them. */
+    private fun undoSteps(steps: List<ULong>, ids: List<ULong>) {
+        val e = engine ?: return
+        viewModelScope.launch {
+            val undone = runCatching {
+                e.command { historyDepth() == steps.last() && steps.last() - steps.first() == (steps.size - 1).toULong() && steps.asReversed().all { undoAt(it) } }
+            }.getOrDefault(false)
+            if (undone) shareEdits(ids) else say("Can't undo that now: other changes came after it")
+            refreshPhotos()
+        }
+    }
+
+    /** Whether something still has to be downloaded to find [kinds] ([preset]'s, or a pasted edit's): it is asked for then, and [then] goes on. */
+    private fun askForModels(kinds: List<String>, preset: PresetInfo?, then: (() -> Unit)?): Boolean {
+        val f = kinds.mapNotNull(AiFeature::of).firstOrNull { !AiModels.ready(getApplication(), it) } ?: return false
         aiPrompt = AiPrompt(f, null, preset, then)
         return true
     }
@@ -4827,7 +4882,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }) { it.execute("develop.copy", JSONObject().put("groups", JSONArray(groups.toList())).toString()) }
     }
 
-    fun pasteSettings() = edit(after = ::refreshToolState) { it.execute("develop.paste", "{}") }
+    /** The copied settings on the edited photo; their masks of the subject, the sky or a person are this photo's own. */
+    fun pasteSettings(): Unit = pasteOnto("develop.paste", JSONObject(), { if (copiedFrom() == it) emptyList() else copiedSelects() }, ::pasteSettings)
 
     /** The edited photo's versions, newest first (Versions). */
     var versions by mutableStateOf<List<VersionInfo>>(emptyList())
@@ -5004,8 +5060,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /** Apply from previous: [basics] the previous photo's basic adjustments only (white balance, tone, presence), else all it copies. */
-    fun applyFromPrevious(basics: Boolean = false) = edit(after = ::refreshToolState) {
-        it.execute("develop.pastePrevious", if (basics) JSONObject().put("groups", JSONArray(BASIC_GROUPS)).toString() else "{}")
+    fun applyFromPrevious(basics: Boolean = false) {
+        val groups = if (basics) BASIC_GROUPS else emptyList()
+        val params = JSONObject().apply { if (basics) put("groups", JSONArray(groups)) }
+        pasteOnto("develop.pastePrevious", params, { previousSelects(groups) }) { applyFromPrevious(basics) }
     }
 
     /** The edited photo with Apply from previous's [basics] or all applied (null: no previous photo). */
@@ -5182,22 +5240,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return
         if (preset.selects.isEmpty()) return putPreset(ed, preset)
         // its masks are for this photo's own subject or sky: found first, by the phone's models
+        if (aiBusy != null || askForModels(preset.selects, preset, null)) return
+        findFirst(ed, preset.selects, { partsMissing(ed.photoId, preset.id) to partsNothing(ed.photoId, preset.id) }) { (missing, nothing) ->
+            if (nothing) say("${PartWords.none(missing)} Nothing was changed.") else putPreset(ed, preset, missing)
+        }
+    }
+
+    /** [kinds] (the subject, the sky, parts of a person) found on the edited photo, then [read] on the engine, then [done]. */
+    private fun <T> findFirst(ed: EditorState, kinds: List<String>, read: MobileSession.() -> T, done: (T) -> Unit) {
         val e = engine ?: return
-        if (aiBusy != null || askForModels(preset, null)) return
-        aiBusy = "${PartWords.finding(preset.selects)}…"
+        aiBusy = "${PartWords.finding(kinds)}…"
         viewModelScope.launch {
             val r = runCatching {
                 withContext(aiRuns) {
                     // (the page of parts may have looked at this photo already)
-                    parts.hand(e, ed.photoId, preset.selects)
-                    aiSelect.fill(e.session, ed.photoId, preset.selects)
+                    parts.hand(e, ed.photoId, kinds)
+                    aiSelect.fill(e.session, ed.photoId, kinds)
                 }
-                e.command { partsMissing(ed.photoId, preset.id) to partsNothing(ed.photoId, preset.id) }
+                e.command { read() }
             }
             aiBusy = null
             if (editor !== ed) return@launch
-            r.onFailure { say(aiProblem(it)) }.onSuccess { (missing, nothing) ->
-                if (nothing) say("${PartWords.none(missing)} Nothing was changed.") else putPreset(ed, preset, missing)
+            r.onFailure { say(aiProblem(it)) }.onSuccess(done)
+        }
+    }
+
+    /**
+     * Another photo's settings onto the edited one by [command]. [selects]: what their masks select, which is
+     * found on this photo first (empty: nothing to find).
+     */
+    private fun pasteOnto(command: String, params: JSONObject, selects: MobileSession.(ULong) -> List<String>, again: () -> Unit) {
+        val ed = editor ?: return
+        val e = engine ?: return
+        if (aiBusy != null) return
+        viewModelScope.launch {
+            val kinds = runCatching { e.command { selects(ed.photoId) } }.onFailure { say(it.message) }.getOrNull() ?: return@launch
+            if (editor !== ed) return@launch
+            if (kinds.isEmpty()) return@launch edit(after = ::refreshToolState) { it.execute(command, params.toString()) }
+            if (aiBusy != null || askForModels(kinds, null, again)) return@launch
+            findFirst(ed, kinds, { partsNotThere(ed.photoId, kinds) }) { missing ->
+                var without = false
+                edit(after = {
+                    refreshToolState()
+                    if (without) say(PartWords.leftOut(missing))
+                }) { without = JSONObject(it.execute(command, params.put("anew", true).toString())).has("without") }
             }
         }
     }

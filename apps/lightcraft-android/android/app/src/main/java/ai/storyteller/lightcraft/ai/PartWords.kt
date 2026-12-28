@@ -84,6 +84,17 @@ object PartWords {
         else -> "No $t to see in this photo."
     }
 
+    /** After a paste: a mask of [names], which aren't on the photo, didn't go with it. */
+    fun leftOut(names: List<String>): String =
+        if (names.map(::thing).distinct().size == 1) "${none(names)} That mask was left out." else "Not everything the masks select is in this photo: those masks were left out."
+
+    /** The same of [n] photos, for an edit whose masks select [kinds] (a subject or a sky is always found). */
+    fun leftOutOn(n: Int, kinds: List<String>): String {
+        val parts = kinds.filter { it != "subject" && it != "sky" }
+        return if (parts.map(::thing).distinct().size == 1) "%,d without %s: that mask was left out.".format(n, without(parts))
+        else "%,d without some of what the masks select: those masks were left out.".format(n)
+    }
+
     /** What the photos left as they were are without: "a face". */
     fun without(kinds: List<String>): String = when (val t = kinds.map(::thing).distinct().singleOrNull()) {
         null -> "any of it"

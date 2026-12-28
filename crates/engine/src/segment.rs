@@ -18,6 +18,7 @@
 #[cfg(feature = "sam")]
 mod download;
 mod paste;
+pub(crate) use paste::CopiedMasks;
 #[cfg(feature = "sam")]
 mod worker;
 

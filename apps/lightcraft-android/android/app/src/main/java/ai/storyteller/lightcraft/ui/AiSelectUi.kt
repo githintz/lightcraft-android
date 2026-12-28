@@ -66,13 +66,13 @@ private fun mb(bytes: Long): String = String.format(Locale.ROOT, "%.1f MB", byte
 @Composable
 fun AiModelDialog(vm: AppViewModel) {
     val p = vm.aiPrompt ?: return
-    val what = if (p.preset != null) {
+    val what = if (p.preset != null || p.then != null) {
         val find = when (p.feature) {
             AiFeature.SKY -> "the sky"
             AiFeature.PARTS -> "the person in it"
             else -> "the subject"
         }
-        "“${p.preset.name}” changes only a part of each photo, and first has to find $find."
+        "${p.preset?.let { "“${it.name}”" } ?: "This edit"} changes only a part of each photo, and first has to find $find."
     } else when (p.feature) {
         AiFeature.SUBJECT -> "Select Subject finds the main subject of a photo."
         AiFeature.SKY -> "Select Sky finds the sky in a photo."
