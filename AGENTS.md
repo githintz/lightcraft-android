@@ -83,6 +83,24 @@ Newest first: date, from, to, what. Take a note out once it is dealt with.
 
 - none
 
+### Next features (owner, 2026-12-29)
+
+The plan for both apps, how to take a step, where to start reading, when a step is done, and **what is taken**: `android/docs/NEXT_FEATURES_PLAN.md` in storage-distributor. Its State column is the one that counts.
+Work on LightCraft gets its row in the table above ("NEXT step 2: …"); steps marked *shared* also get one in storage-distributor. Each step: mockup first, the owner's yes, then build.
+
+| Step | What | Waits for |
+|---|---|---|
+| 2 | List of editing steps (`history.*`), point colour (`pointColor.*`), even brightness across a series (`develop.matchExposure` only makes up for camera settings: a second way that compares the pictures is new) | mockup |
+| 4 | Presets and My masks on every device (*shared*); with it "Replace a preset: ask first" | mockup |
+| 5 | RAW noise removal (`crates/denoise*`) | the owner's yes to the model's licence, mockup |
+| 8 | Quick suggestions with previews; blemishes (`spot.findBlemishes`) and even skin | step 4, mockup |
+| 9 | Keywords from the library shown here and written into exports (*shared*; mostly Shutterkeep) | step 3 |
+| 12 | HDR on the screen (`develop.hdr`) | a trial on the owner's phone |
+| 13 | Glow around lights, in Effects | mockup |
+| 14 | Collages, saved into the album's `Edited` folder | mockup |
+
+Steps 3 and 6 are Shutterkeep's but use code from here (`search/`, `ai/AiParts.kt`): leave a note before you change those files.
+
 The next tasks of all apps, in the owner's order: `AGENTS.md` of storage-distributor, section 1b. This repository is public: nothing private belongs in the tables above.
 
 ---
@@ -275,6 +293,11 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-29 — The next features, open to every agent (Claude, no build)
+- What and why: the owner chose ten features for LightCraft and wants several agents to work on them. The steps are listed in section 1b; the plan is in storage-distributor.
+- Files: `AGENTS.md`.
+- Tests run / results: none (docs only).
 
 ### 2026-12-28 — A pasted edit finds its subject, sky or person again on each photo (Claude, dev-90)
 - What and why: the owner: a mask made by finding the subject or people went onto other photos as the shape it had on the first. Presets and My masks looked again already; Paste Settings, "Paste edit" on several photos and Apply from previous didn't. Now each photo is looked at first (`AppViewModel.pasteOnto`, `pasteToSelected`), and the engine puts its own selections in (`develop.paste` / `develop.pastePrevious` with `anew`, `Session::copied_for`). What isn't there, or couldn't be looked at, is left out with its mask, never replaced by the other photo's shape; the rest of the edit is pasted, and the app says so. The photo copied from keeps its masks as they are. Brushes, gradients and tapped objects stay in their place.
