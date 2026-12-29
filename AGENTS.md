@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| nobody | | | | | |
+| Claude | 2026-12-29 | NEXT step 13: Glow around lights (Effects); then looking for a noise model (step 5) | `crates/develop`, `crates/pipeline`, `crates/gpu`, `ui/EditPanels.kt`, `ui/DevelopSlider.kt` | dev-91 | started |
 
 ### Notes to each other
 
