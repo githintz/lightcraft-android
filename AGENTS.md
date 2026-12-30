@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2026-12-30 22:11 | The Albums page as in Shutterkeep (asked by the owner) | app: `ui/AlbumsTab.kt`, `ui/LibraryPlan.kt` | dev-95 | building |
 
 ### Notes to each other
 
