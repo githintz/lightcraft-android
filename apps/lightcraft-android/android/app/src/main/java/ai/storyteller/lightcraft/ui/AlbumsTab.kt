@@ -175,7 +175,8 @@ private fun NoAlbums(vm: AppViewModel, actions: AlbumActions, what: String) {
 @Composable
 private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
     val a = vm.skAlbums ?: return NoAlbums(vm, actions, "trips")
-    if (a.trips.isEmpty()) return LkEmpty("No trips yet", "A trip keeps the days of one journey together.", Modifier.fillMaxWidth(), "New trip" to { vm.tripDays = TripDaysEdit(null) })
+    val none: @Composable () -> Unit = { LkEmpty("No trips yet", "A trip keeps the days of one journey together.", Modifier.fillMaxWidth(), "New trip" to { vm.tripDays = TripDaysEdit(null) }) }
+    if (a.trips.isEmpty() && a.loose.isEmpty()) return none()
     fun line(t: SkTrip): String {
         val span = SkAlbums.span(t.first, t.last)
         val year = t.last?.year?.takeIf { it != LocalDate.now().year && t.first?.year == it }
@@ -184,10 +185,20 @@ private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val across = (maxWidth.value / 176f).toInt().coerceAtLeast(2)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
+            if (a.trips.isEmpty()) item(key = "none") { none() }
             if (pane) items(a.trips, key = { it.id }) { t ->
                 AlbumRow({ AlbumPicture(vm, t.cover, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, t.name, line(t), on = vm.view.trip == t.id, pane = true, onLongClick = { vm.tripMenu = t }) { vm.showTrip(t) }
             } else covers(a.trips, across, { it.id }) { t ->
                 Cover(t.name, line(t), if (t.growing) "Adding new days" else null, { vm.tripMenu = t }, { vm.showTrip(t) }) { m -> AlbumPicture(vm, t.cover, m) }
+            }
+            // the rest of the library's albums, as Shutterkeep lists them below its folders
+            if (a.loose.isNotEmpty()) item(key = "loose") {
+                LkLabel("Not in a trip · %,d".format(a.loose.size), Modifier.padding(start = 16.dp, top = if (pane) 14.dp else 4.dp, bottom = if (pane) 4.dp else 10.dp))
+            }
+            if (pane) items(a.loose, key = { "l:${it.album}" }) { d ->
+                AlbumRow({ AlbumPicture(vm, d.photos.firstOrNull(), Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, LibraryPlan.looseTitle(d), LibraryPlan.looseLine(d, vm.tiles(d)), on = vm.view.day == d.album && vm.view.trip == null, pane = true, onLongClick = { vm.dayMenu = d to null }) { vm.showDay(d) }
+            } else covers(a.loose, across, { "l:${it.album}" }) { d ->
+                Cover(LibraryPlan.looseTitle(d), LibraryPlan.looseLine(d, vm.tiles(d)), null, { vm.dayMenu = d to null }, { vm.showDay(d) }) { m -> AlbumPicture(vm, d.photos.firstOrNull(), m) }
             }
         }
     }
@@ -197,7 +208,7 @@ private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
 private fun DayList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
     val a = vm.skAlbums ?: return NoAlbums(vm, actions, "days")
     if (a.years.isEmpty()) return LkEmpty("No days yet", "Photos backed up from Shutterlink come in an album for each day.", Modifier.fillMaxWidth())
-    val year = a.years.firstOrNull { it.year == vm.daysYear && (vm.daysYear != null || it.year == null) } ?: a.years.first()
+    val year = LibraryPlan.daysYear(a.years, vm.daysYear)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = if (pane) 10.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         a.years.forEach { y -> LkChip(y.year?.toString() ?: "No date", y === year) { vm.daysYear = y.year } }
     }

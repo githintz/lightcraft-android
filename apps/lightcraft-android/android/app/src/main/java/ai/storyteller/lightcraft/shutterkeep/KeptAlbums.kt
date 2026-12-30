@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream
  */
 object KeptAlbums {
     private const val MAGIC = 0x4C434B41 // "LCKA"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun write(file: File, a: SkAlbums) {
         file.parentFile?.mkdirs()
@@ -83,6 +83,7 @@ object KeptAlbums {
         out.writeLong(d.day?.toEpochDay() ?: Long.MIN_VALUE)
         out.writeInt(d.photos.size)
         for (p in d.photos) out.writeLong(p)
+        out.writeBoolean(d.astro)
     }
 
     private fun readDay(inp: DataInputStream): SkDay {
@@ -90,7 +91,7 @@ object KeptAlbums {
         val label = inp.readUTF()
         val day = inp.readLong().takeIf { it != Long.MIN_VALUE }?.let { LocalDate.ofEpochDay(it) }
         val photos = LongArray(inp.readInt()) { inp.readLong() }.asList()
-        return SkDay(album, label, day, photos)
+        return SkDay(album, label, day, photos, inp.readBoolean())
     }
 
     private const val NO_YEAR = Int.MIN_VALUE

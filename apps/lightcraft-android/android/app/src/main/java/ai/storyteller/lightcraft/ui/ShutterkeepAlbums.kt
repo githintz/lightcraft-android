@@ -191,7 +191,7 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
                 Box(Modifier.size(40.dp)) { SkCoverSmall(vm, d.photos.firstOrNull()) }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(d.day?.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault()))?.let { day -> d.label.substringAfter(" · ", "").let { if (it.isEmpty()) day else "$day · $it" } } ?: d.label, color = Lc.text, fontFamily = Inter, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(d.day?.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault()))?.let { day -> d.name.let { if (it.isEmpty()) day else "$day · $it" } } ?: d.label, color = Lc.text, fontFamily = Inter, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${count(vm.tiles(d))} photos" + a.tripsOf(d.album).filter { it.id != trip?.id }.firstOrNull()?.let { " · in ${it.name}" }.orEmpty(), color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }

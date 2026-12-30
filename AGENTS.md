@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 21:56 | Albums that are in no trip shown under the trips, names lost in Days, a crash in the background (GitHub's test of dev-93) | app: `ui/AlbumsTab.kt`, `ui/LibraryPlan.kt`, `shutterkeep/CloudAlbums.kt`, the workers in `shutterkeep/` and `search/` | dev-94 | building |
 
 ### Notes to each other
 
@@ -155,7 +154,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
-| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`, `ui/AlbumsTab.kt`) | the library's trips (`meta.folders`) and day albums by year on the Albums tab; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
+| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`, `ui/AlbumsTab.kt`) | the library's trips (`meta.folders`), the albums in no trip below them (`loose`) and day albums by year on the Albums tab; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 | `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
 | `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
 | `ai/AiSelect.kt` `fill`, engine `ai_selections.rs` | presets whose masks select the subject, background or sky: worked out on each photo by the phone's models (`PresetInfo.selects`, `set_selection`) before the preset is applied, previewed or exported with; copied settings the same way before they are pasted (`copied_selects`, `develop.paste` with `anew`); the engine keeps the last 48 |
@@ -296,6 +295,15 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — Albums that are in no trip; background runs no longer close the app (Claude, dev-94)
+- What and why: the owner's video: "Why does lightcraft not see all the albums?" The Trips page only listed trips; every other album stood under Days, where they weren't looked for. They stand below the trips now, "Not in a trip · n", newest first, undated ones last, as in Shutterkeep (`SkAlbums.loose`; Astro sessions left out, `SkDay.astro`). Rows in the pane of a wide window.
+- Days opened on "No date" as soon as there was one undated album; it opens on the newest year now (`LibraryPlan.daysYear`). A folder with no date in its name, whose photos are all of one day, lost its name there: `SkDay.name` is the name without the date; use it, don't cut `label`. "Undated ›" and "Photos ›" are no longer put before a folder's name.
+- The crash in GitHub's test of dev-93 (`ForegroundServiceDidNotStartInTimeException`): with WorkManager 2.10.0 to 2.10.4 a background run that ended stopped the service another had just asked for, and Android closed the app. It could happen on a phone too. 2.10.5 stops only its own start. Don't go below it.
+- The kept albums' file has a new version (2): the first start after the update reads the library's list once.
+- Files: `shutterkeep/CloudAlbums.kt`, `KeptAlbums.kt`, `ui/AlbumsTab.kt`, `LibraryPlan.kt`, `ShutterkeepAlbums.kt`, `AppViewModel.kt`, `gradle/libs.versions.toml`, `.github/scripts/smoke.sh` (says what the background runs did before a crash). Tests: `ShortRunsTest` (new, emulator: 75 short runs, one after the other), `CloudAlbumsTest`, `KeptAlbumsTest`, `LibraryPlanTest`.
+- Tests run / results: 206 app unit tests pass. `ShortRunsTest` runs in GitHub's emulator only. Phone and tablet screens drawn and looked at.
+- Not yet checked (needs a phone): storage-distributor's ROADMAP 0zzzz.
 
 ### 2026-12-30 — Keep subject clear, for Glow and Halation (Claude, dev-93)
 - What and why: asked by the owner, who loves the two but not what they do to a dark subject; built as in the approved mockup, for phone and tablet. A third slider under them, there while one of them is on. It finds the subject with Select Subject's model (asked for the first time) and takes the added light off it, leaving a thin rim at the edges. Holding the photo compares. "Change": what stays clear is red; a tap adds a thing or leaves it out, a brush paints, "Find again" starts over.

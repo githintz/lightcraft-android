@@ -43,7 +43,37 @@ class LibraryPlanTest {
         photo(6, null),
     )
 
-    private fun day(iso: String, vararg photos: Int, more: String = "") = LocalDate.parse(iso).let { SkDay("a$iso", "x$more", it, photos.map(Int::toLong)) }
+    @Test
+    fun `an album in no trip has its own name first, then its day and how many photos`() {
+        val feb = LocalDate.of(2022, 2, 5)
+        val named = SkDay("a", SkAlbums.dayText(feb) + " · Basketball", feb, emptyList())
+        assertEquals("Basketball" to "5 Feb 2022 · 1,804", LibraryPlan.looseTitle(named, today) to LibraryPlan.looseLine(named, 1804, today))
+        val plain = SkDay("b", SkAlbums.dayText(feb), feb, emptyList())
+        assertEquals("5 Feb 2022" to "1 photo", LibraryPlan.looseTitle(plain, today) to LibraryPlan.looseLine(plain, 1, today))
+        val undated = SkDay("c", "Aran Islands", null, emptyList())
+        assertEquals("Aran Islands" to "2 photos", LibraryPlan.looseTitle(undated, today) to LibraryPlan.looseLine(undated, 2, today))
+        val now = LocalDate.of(2026, 12, 18)
+        assertEquals("18 Dec", LibraryPlan.looseTitle(SkDay("d", SkAlbums.dayText(now), now, emptyList()), today))
+    }
+
+    @Test
+    fun `days open at the newest year, not at the albums with no date`() {
+        val years = listOf(SkYear(2026, emptyList()), SkYear(2025, emptyList()), SkYear(null, emptyList()))
+        assertEquals(2026, LibraryPlan.daysYear(years, 0).year)
+        assertEquals(2025, LibraryPlan.daysYear(years, 2025).year)
+        assertNull(LibraryPlan.daysYear(years, null).year)
+        assertEquals(2026, LibraryPlan.daysYear(years, 2019).year)
+    }
+
+    @Test
+    fun `a day keeps the name of its folder, also when the name has no date in front`() {
+        val nov = LocalDate.of(2023, 11, 27)
+        assertEquals("Mon 27 November · London 27112023", LibraryPlan.dayName(SkDay("a", "London 27112023", nov, emptyList())))
+        assertEquals("Mon 27 November · Harbour · night", LibraryPlan.dayName(SkDay("b", SkAlbums.dayText(nov) + " · Harbour · night", nov, emptyList())))
+        assertEquals("Mon 27 November", LibraryPlan.dayName(SkDay("c", SkAlbums.dayText(nov), nov, emptyList())))
+    }
+
+    private fun day(iso: String, vararg photos: Int, more: String = "") = LocalDate.parse(iso).let { SkDay("a$iso", SkAlbums.dayText(it) + more, it, photos.map(Int::toLong)) }
     private val alps = SkTrip("t1", "Winter in the Alps", listOf(day("2026-12-25", 3, more = " · Zermatt"), day("2026-12-26", 1, 2)), true)
     private val beach = SkTrip("t2", "Lisbon", listOf(day("2025-06-14", 5)), false)
     private val albums = SkAlbums(listOf(alps, beach), listOf(SkYear(2026, alps.days.reversed()), SkYear(2025, beach.days)), 1)

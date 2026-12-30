@@ -22,7 +22,15 @@ data class SkDay(
     val day: LocalDate?,
     /** LightCraft's ids of the album's photos. */
     val photos: List<Long>,
-)
+    /** Part of an Astro session (Shutterkeep shows those in a tab of their own, not among the albums). */
+    val astro: Boolean = false,
+) {
+    /** What it is called besides its date: "Venice", "London 27112023"; empty: only its date. */
+    val name: String get() {
+        val date = SkAlbums.dayText(day ?: return label)
+        return if (label == date) "" else label.removePrefix("$date · ")
+    }
+}
 
 data class SkTrip(
     val id: String,
@@ -62,6 +70,13 @@ data class SkAlbums(
     /** The trips [album] is in. */
     fun tripsOf(album: String): List<SkTrip> = trips.filter { t -> t.days.any { it.album == album } }
 
+    /** The albums that are in no trip, newest first, undated ones last by name (Astro sessions left out, as in Shutterkeep). */
+    val loose: List<SkDay> by lazy {
+        val inTrips = trips.flatMapTo(HashSet()) { t -> t.days.map { it.album } }
+        years.flatMap { it.days }.filter { !it.astro && it.album !in inTrips }
+            .sortedWith(compareByDescending<SkDay> { it.day ?: LocalDate.MIN }.thenBy { it.label.lowercase() })
+    }
+
     /** Day albums by day, newest first (for picking a trip's days). */
     val allDays: List<SkDay> by lazy { years.flatMap { it.days }.filter { it.day != null }.sortedByDescending { it.day } }
 
@@ -69,6 +84,15 @@ data class SkAlbums(
         val EMPTY = SkAlbums(emptyList(), emptyList(), 0)
 
         private val dayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+
+        /** Shutterkeep's names for the top folder of Astro sessions. */
+        private val ASTRO = setOf("astro", "astrophotography", "astronomy")
+
+        /** Folders that say nothing about what is in them: the archive's top folder, and its photos with no date. */
+        private val PLAIN = setOf("photos", "undated")
+
+        /** "13 Jun", as [SkDay.label] starts with it. */
+        internal fun dayText(day: LocalDate): String = day.format(dayFormat)
 
         /**
          * From the library's photos ([media]: photos and raw files), its trips ([folders]) and the
@@ -84,7 +108,7 @@ data class SkAlbums(
                 val photos = items.sortedWith(compareBy<MediaItem> { it.date ?: Long.MAX_VALUE }.thenBy { it.name }).mapNotNull { photoOf(it.id) }
                 if (photos.isEmpty()) continue
                 val day = TripGrowth.dayOf(a, items)
-                days[a.id] = SkDay(a.id, label(a, day), day, photos)
+                days[a.id] = SkDay(a.id, label(a, day), day, photos, astro = a.path.substringBefore('/').trim().lowercase() in ASTRO)
             }
             val growing = folders.growing()?.id
             val trips = folders.live().map { f ->
@@ -106,7 +130,7 @@ data class SkAlbums(
             val parts = a.path.split('/').filter { it.isNotBlank() }
             val parent = parts.dropLast(1).lastOrNull()
             return when {
-                parent != null && TripGrowth.dayOfName(parent) == null && !parent.matches(Regex("\\d{4}")) -> "$parent › ${a.name}"
+                parent != null && parent.trim().lowercase() !in PLAIN && TripGrowth.dayOfName(parent) == null && !parent.matches(Regex("\\d{4}")) -> "$parent › ${a.name}"
                 day != null && a.name.isBlank() -> day.format(dayFormat)
                 else -> a.name.ifBlank { day?.format(dayFormat) ?: "Photos" }
             }

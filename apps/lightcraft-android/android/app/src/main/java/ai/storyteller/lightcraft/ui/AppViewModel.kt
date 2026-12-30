@@ -855,7 +855,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The Albums tab's list: `trips`, `days`, `mine` or `phone`, kept between launches; and the year its days are of. */
     var albumsPage by mutableStateOf(prefs.getString("albumsPage", "trips")?.takeIf { it in albumPages } ?: "trips")
         private set
-    var daysYear by mutableStateOf<Int?>(null)
+    /** The year chosen on the Days page (null: albums with no date; 0: none chosen yet, so the newest). */
+    var daysYear by mutableStateOf<Int?>(0)
 
     fun showAlbumsPage(page: String) {
         albumsPage = page

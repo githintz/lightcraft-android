@@ -143,6 +143,8 @@ adb logcat -d > "$OUT/logcat.txt"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
   echo "FAIL: crash"
   grep -A 30 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60
+  # what the background runs and Android's services did just before
+  grep -m1 -B 400 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -E " WM-|ForegroundService|Bringing down service|$PKG.*(crash|died)" | tail -40 | cut -c1-260
   FAIL=1
 fi
 grep -E "ANR in|Input dispatching timed out" "$OUT/logcat.txt" | head -5

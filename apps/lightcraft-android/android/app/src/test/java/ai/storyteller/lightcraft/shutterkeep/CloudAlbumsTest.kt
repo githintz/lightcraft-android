@@ -56,6 +56,25 @@ class CloudAlbumsTest {
     }
 
     @Test
+    fun `albums in no trip are listed newest first, undated ones last, without Astro sessions`() {
+        val aran = album("aran", "Photos/Undated/Aran Islands")
+        val london = album("london", "Photos/Undated/London 27112023")
+        val york = album("york", "Photos/Undated/New york")
+        val all = MediaLibrary.of(
+            media.items + listOf(item("q1", aran), item("q2", london, day = "2023-11-27"), item("q3", york, name = "q3.MP4")),
+            media.albums + listOf(aran, london, york), 1,
+        )
+        val f = AlbumFolders()
+        val a = SkAlbums.build(all, f, (photoOf + mapOf("q1" to 6L, "q2" to 7L, "q3" to 8L))::get, now = 0)
+        // (an album of videos only has nothing LightCraft shows)
+        assertEquals(listOf("a13", "a12", "a24", "london", "aran"), a.loose.map { it.album })
+        assertEquals(listOf("", "Venice", "New Year", "London 27112023", "Aran Islands"), a.loose.map { it.name })
+        assertTrue(a.day("lights")!!.astro)
+        f.create("Venice 2025", listOf("a13", "a12"), now = 1)
+        assertEquals(listOf("a24", "london", "aran"), SkAlbums.build(all, f, (photoOf + mapOf("q1" to 6L, "q2" to 7L))::get, now = 0).loose.map { it.album })
+    }
+
+    @Test
     fun `an album with none of its photos in LightCraft isn't listed`() {
         val a = SkAlbums.build(media, AlbumFolders(), { id -> if (id == "p4") null else photoOf[id] }, now = 0)
         assertNull(a.day("a24"))

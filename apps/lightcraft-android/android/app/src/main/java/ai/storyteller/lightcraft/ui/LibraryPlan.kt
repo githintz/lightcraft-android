@@ -6,6 +6,7 @@ import ai.storyteller.lightcraft.shutterkeep.PhotoStacks
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
+import ai.storyteller.lightcraft.shutterkeep.SkYear
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -197,9 +198,22 @@ object LibraryPlan {
     /** "Sat 26 December", and "· Venice" when its folder says more. */
     fun dayName(d: SkDay): String {
         val date = d.day ?: return d.label
-        val rest = d.label.substringAfter(" · ", "")
+        val rest = d.name
         return date.format(DateTimeFormatter.ofPattern("EEE d MMMM", Locale.getDefault())) + if (rest.isNotEmpty()) " · $rest" else ""
     }
+
+    /** The year the Days page shows: the [chosen] one (null: albums with no date), else the newest. */
+    fun daysYear(years: List<SkYear>, chosen: Int?): SkYear = years.firstOrNull { it.year == chosen } ?: years.first()
+
+    /** An album in no trip, as a picture with two lines: "Basketball", or its day when it has no name. */
+    fun looseTitle(d: SkDay, today: LocalDate = LocalDate.now()): String = d.name.ifEmpty { d.day?.let { shortDay(it, today) } ?: d.label }
+
+    /** "5 Feb 2022 · 804", "804 photos" when the title is its day already or it has none. */
+    fun looseLine(d: SkDay, count: Int, today: LocalDate = LocalDate.now()): String =
+        if (d.day == null || d.name.isEmpty()) photoCount(count) else shortDay(d.day, today) + " · " + "%,d".format(count)
+
+    private fun shortDay(day: LocalDate, today: LocalDate) =
+        day.format(DateTimeFormatter.ofPattern(if (day.year == today.year) "d MMM" else "d MMM yyyy", Locale.getDefault()))
 
     /** The date the order goes by (ISO 8601), or null when it goes by something else. */
     private fun sortDate(p: PhotoInfo, sortKey: String): String? = when (sortKey) {
