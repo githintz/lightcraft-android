@@ -301,7 +301,7 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - **GPU tests skip without a word when no driver is taken**: run them with `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1` and look for the driver's name (`--nocapture`); 64 tests in 0.02 s have drawn nothing.
 - Files: `crates/pipeline/src/glow.rs`, `tests_glow.rs`, `crates/gpu/src/wgsl/glow.wgsl` (new), `pipeline/src/lib.rs`, `bridge.rs`, `gpu/src/ctx.rs`, `render.rs`, `gpu/tests/it/equivalence.rs`, `develop/src/settings.rs`, `controls.rs`, `lib.rs`; `ui/EditPanels.kt`.
 - Tests run / results: develop 105, pipeline 664 (6 new, `tests_glow.rs`), engine 4,182, bridge 39, GPU 75 + 64 (one new: full view, zoom and export) on a software Vulkan driver, and the app unit tests, all pass. Night and day photos were drawn and looked at.
-- Not yet checked (needs phone): storage-distributor's ROADMAP 0zzzu; the speed on the phone's own graphics chip.
+- Not yet checked (needs phone): storage-distributor's ROADMAP 0zzzv; the speed on the phone's own graphics chip.
 
 ### 2026-12-29 — The next features, open to every agent (Claude, no build)
 - What and why: the owner chose ten features for LightCraft and wants several agents to work on them. The steps are listed in section 1b; the plan is in storage-distributor.
