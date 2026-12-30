@@ -56,7 +56,10 @@ impl Session {
             model: Default::default(),
             file_stamp: None,
         };
-        models.insert(builtin.id.clone(), builtin);
+        let host = self.denoise.host.as_ref().map(|m| m.id.clone());
+        if host.is_none() {
+            models.insert(builtin.id.clone(), builtin);
+        }
         for mut i in dir.map(installed_models).unwrap_or_default() {
             let file_stamp = std::fs::metadata(&i.onnx).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
             let previous =
@@ -75,7 +78,7 @@ impl Session {
             let a = Active { id: pin.id, manifest: i.manifest, onnx: i.onnx, fingerprint, model, file_stamp };
             models.insert(a.id.clone(), a);
         }
-        let default_id = self.denoise.settings.model.as_deref().unwrap_or(lightcraft_denoise::builtin::ID);
+        let default_id = host.as_deref().or(self.denoise.settings.model.as_deref()).unwrap_or(lightcraft_denoise::builtin::ID);
         let default = models.get(default_id).or_else(|| models.get(lightcraft_denoise::builtin::ID)).cloned();
         let changed = self.denoise.active.as_ref().map(|a| &a.fingerprint) != default.as_ref().map(|a| &a.fingerprint)
             || models.len() != self.denoise.registry.len()
@@ -93,6 +96,9 @@ impl Session {
     }
 
     pub(crate) fn denoise_assignment_pin(&self) -> DenoiseModelPin {
+        if let Some(pin) = self.denoise_host_pin() {
+            return pin;
+        }
         if self.denoise.active_seen.is_some()
             && let Some(active) = &self.denoise.active
         {
@@ -184,6 +190,13 @@ impl Session {
             return self.denoise.active.as_ref().ok_or_else(|| "no denoiser is available".into());
         };
         self.denoise_pinned(pin).ok_or_else(|| {
+            if let Some(host) = &self.denoise.host {
+                return if host.id == pin.id {
+                    "the model for removing noise isn't here yet. Open the photo and turn on Remove noise to download it.".into()
+                } else {
+                    "its noise was removed with another model, on another device. Open the photo and turn Remove noise off and on to use this one's.".into()
+                };
+            }
             let hash = pin.sha256.as_ref().map(|h| format!(" (SHA-256 {h})")).unwrap_or_default();
             format!("Denoise model `{}` version {}{hash} is unavailable. Reinstall that model or choose another for this photo.", pin.id, pin.version)
         })

@@ -735,6 +735,21 @@ private fun CloudQuality(vm: AppViewModel, c: CloudOriginal) {
     }
 }
 
+/** The noise of the photo is being removed: a ring for how far it is. A tap says it in words. */
+@Composable
+private fun NoiseRing(vm: AppViewModel, ed: EditorState) {
+    val i = ed.noise?.takeIf { it.busy && ed.cloud == null } ?: return
+    val share = if (i.total > 0u) i.done.toFloat() / i.total.toFloat() else null
+    val said = share?.let { "Removing noise: ${(it * 100).roundToInt()} percent" } ?: "Removing noise"
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button) { vm.noise.tell(ed) }.semantics { contentDescription = said },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (share == null) CircularProgressIndicator(Modifier.size(20.dp), color = Lc.barIcon, strokeWidth = 2.dp)
+        else CircularProgressIndicator(progress = { share }, modifier = Modifier.size(20.dp), color = Lc.barIcon, strokeWidth = 2.dp, trackColor = Lc.barIcon.copy(alpha = 0.3f))
+    }
+}
+
 /** The reference's pill: 16 sp white on its grey at 95 %, 25 dp corners (a moving slider's value, Before). */
 @Composable
 fun Pill(text: String, modifier: Modifier = Modifier) {
@@ -818,6 +833,7 @@ private fun TopBarButtons(vm: AppViewModel, ed: EditorState, onCreatePreset: () 
                 CloudQuality(vm, it)
                 Spacer(Modifier.width(3.9.dp))
             }
+            NoiseRing(vm, ed)
             // there once there's a step to take back, or edits to reset (a photo edited on an earlier visit)
             if (ed.history.undo != null || ed.history.redo != null || ed.info.edited) {
                 UndoButton(vm, ed)
@@ -1179,7 +1195,7 @@ private fun SectionButton(vm: AppViewModel, ed: EditorState, s: EditSection, mod
 }
 
 /** What the pill under the bar says while something is held or moved there (null: nothing). */
-private fun heldPill(ed: EditorState): String? = ed.without?.let { "Without ${it.label}" } ?: if (ed.showingBefore) "Before" else ed.barPill
+private fun heldPill(ed: EditorState): String? = ed.without?.let { "Without ${it.label}" } ?: if (ed.showingBefore || ed.withNoise) "Before" else ed.barPill
 
 /** The line that sets Auto (and Rate) apart, as the reference's: 32 × 1 dp with 3 dp each side, across a column or down a row. */
 @Composable
@@ -1550,11 +1566,11 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
                     }
                     if (onButton && lifted != false) return@awaitEachGesture
                     if (lifted == null) {
-                        vm.showBefore(true)
+                        vm.hold(true)
                         do {
                             val ev = awaitPointerEvent()
                         } while (ev.changes.any { it.pressed })
-                        vm.showBefore(false)
+                        vm.hold(false)
                         return@awaitEachGesture
                     }
                     if (lifted) {
@@ -1836,7 +1852,7 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         if (targeting && image != null) TargetedOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize())
         // as the reference's: 16 dp from the right, its foot 51.6 dp above the photo's
         // the reference's tab against the right edge, 36 dp over the rows
-        vm.aiBusy?.let { AiBusyPill(it, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)) }
+        (vm.aiBusy ?: vm.noise.pill(ed))?.let { AiBusyPill(it, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)) }
         if (ed.tool == MainTool.MASKING && objectTap != null) {
             ObjectTapBar(vm, objectTap, Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp))
         }

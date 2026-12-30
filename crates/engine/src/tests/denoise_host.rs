@@ -113,13 +113,12 @@ fn setup(tag: &str, orientation: Orientation, allowed: usize, show: bool) -> Set
     let id = s.catalog.photos().next().unwrap().id;
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
     let runner = Runner::new(usize::MAX);
-    s.set_denoise_host(dir.join("models"), runner.tile(), show);
-    let from = dir.join("download");
-    std::fs::create_dir_all(&from).unwrap();
-    std::fs::write(from.join("denoise-model.json"), serde_json::to_vec(&super::denoise::manifest("stand-in")).unwrap()).unwrap();
-    std::fs::write(from.join("model.onnx"), "a stand-in").unwrap();
-    s.execute("denoise.models.install", &json!({"path": from.join("model.onnx").to_string_lossy(), "acknowledged": true})).unwrap();
-    runner.runs.store(0, Ordering::Relaxed);
+    s.set_denoise_host(dir.join("models"), super::denoise::manifest("stand-in"), runner.tile(), show);
+    assert!(!s.denoise_host_ready());
+    std::fs::create_dir_all(dir.join("models/stand-in")).unwrap();
+    std::fs::write(dir.join("models/stand-in/model.onnx"), "a stand-in").unwrap();
+    s.denoise_host_changed();
+    assert!(s.denoise_host_ready());
     runner.allow(allowed);
     Setup { dir, s, id, runner }
 }
@@ -186,7 +185,8 @@ fn what_the_zoomed_view_shows_is_cleaned_first_and_stays_the_same_when_the_rest_
         }
         let part = x.window(here.0, here.1);
         assert!(apart(&part, &plain) > 5.0, "{orientation:?}: the window shows the cleaned part");
-        assert_eq!(apart(&x.window(0.05, 0.05), &plain_far), 0.0, "the rest is as it was");
+        // (drawn by a graphics chip or its stand-in, one value in 200,000 may round the other way)
+        assert!(apart(&x.window(0.05, 0.05), &plain_far) < 1e-4, "the rest is as it was");
         assert!(x.s.media.denoise.spec(x.id).is_none(), "the photo isn't ready yet");
         let _ = x.window(here.0, here.1);
         // half the amount is half the way
@@ -239,4 +239,23 @@ fn a_model_that_fails_says_why_and_the_photo_stays_as_it_is() {
     };
     assert!(state["why"].as_str().unwrap().contains("ran out of memory"), "{state}");
     assert_eq!(apart(&x.window(0.4, 0.4), &plain), 0.0);
+}
+
+/// Without the model's file nothing else is used in its place, and an export says so instead of coming out noisy.
+#[test]
+fn without_the_model_a_photo_says_so() {
+    let mut x = setup("hostmissing", Orientation::Normal, usize::MAX, true);
+    std::fs::remove_file(x.dir.join("models/stand-in/model.onnx")).unwrap();
+    x.s.denoise_host_changed();
+    assert!(!x.s.denoise_host_ready());
+    x.amount(75.0);
+    let pin = x.s.develop_of(x.id).unwrap().enhance.denoise_model.clone();
+    assert_eq!(pin, x.s.denoise_host_pin(), "the photo gets the model it will be cleaned with");
+    for _ in 0..5 {
+        x.pump(|r| r["running"].is_null());
+    }
+    assert_eq!(x.runner.runs.load(Ordering::Relaxed), 0);
+    let (p, d) = (x.s.catalog.photo(x.id).unwrap().clone(), x.s.develop_of(x.id).unwrap());
+    let why = x.s.denoise_for_settings(&p, &d, true).err().expect("it can't be made");
+    assert!(why.contains("isn't here yet"), "{why}");
 }

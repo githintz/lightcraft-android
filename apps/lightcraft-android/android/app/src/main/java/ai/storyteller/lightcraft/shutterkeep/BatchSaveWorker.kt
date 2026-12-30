@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.util.Log
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
@@ -13,6 +14,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -26,10 +28,12 @@ import kotlinx.coroutines.withContext
  * Saves several photos with their edits as files, one after another, also while LightCraft is in
  * the background: a library photo's original is fetched first, then its file goes into its album's
  * `Edited` folder in Shutterkeep ([Shutterkeep.save]); any other photo's goes into Pictures/LightCraft.
- * What is still to do is kept on the phone, so a run cut short goes on where it was.
+ * What is still to do is kept on the phone, so a run cut short goes on where it was. Photos that wait
+ * for the charger have a list and a run of their own.
  */
 class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val app = context.applicationContext
+    private val charger = params.inputData.getBoolean(CHARGER, false)
 
     override suspend fun getForegroundInfo(): ForegroundInfo =
         ForegroundInfo(NOTIFICATION, CloudLibrary.notification(app, TITLE, 0, 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -43,11 +47,11 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
         var done = 0
         try {
             while (!isStopped) {
-                val list = read(app)
+                val list = read(app, charger)
                 val job = list.firstOrNull() ?: break
                 if (done == 0) runCatching { setForeground(getForegroundInfo()) }
                 val of = done + list.size
-                left.value = list.size
+                count(app)
                 notify("$TITLE: ${done + 1} of $of", done, of)
                 val id = job.photo
                 val name = runCatching { engine.command { photo(id.toULong()) } }.getOrNull()?.fileName
@@ -59,7 +63,7 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
                             check(entry != null && Shutterkeep.linked(app)) { "it is no longer in the Shutterkeep library" }
                             val (file, bytes) = RawAgain.make(app, engine, id, job.options)
                             Shutterkeep.save(app, file, bytes, forEntry = entry, replace = true)
-                            remove(app, job)
+                            remove(app, charger, job)
                             done++
                             continue
                         }
@@ -74,13 +78,13 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 } catch (e: OutOfMemoryError) {
                     problems += "${name ?: "A photo"}: not enough memory"
                 }
-                remove(app, job)
+                remove(app, charger, job)
                 done++
             }
             if (problems.isNotEmpty()) tell(problems)
             return Result.success()
         } finally {
-            left.value = read(app).size
+            count(app)
             app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         }
     }
@@ -108,7 +112,25 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
         /** How many are still to be saved. */
         fun left(): Flow<Int> = left.asStateFlow()
 
-        private fun file(context: Context) = File(context.filesDir, "batch-save.txt")
+        private const val CHARGER = "charger"
+
+        private fun file(context: Context, charger: Boolean) = File(context.filesDir, if (charger) "batch-save-charger.txt" else "batch-save.txt")
+
+        private fun count(context: Context) {
+            left.value = all(context).size
+        }
+
+        private fun all(context: Context): List<Job> = read(context, false) + read(context, true)
+
+        /** Of [photos], how many still wait here. */
+        fun waiting(context: Context, photos: List<Long>): Int = photos.toSet().let { of -> all(context).count { it.photo in of } }
+
+        /** [photos] aren't saved after all (the one being made at this moment still is). */
+        fun drop(context: Context, photos: List<Long>) {
+            val gone = photos.toSet()
+            for (c in listOf(false, true)) change(context, c) { l -> l.filterNot { it.photo in gone } }
+            count(context)
+        }
 
         /** A line each: the photo's id, then its options (one line of JSON). */
         internal fun parse(text: String): List<Job> = text.lineSequence().mapNotNull { l ->
@@ -118,11 +140,11 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
         internal fun write(jobs: List<Job>): String = jobs.joinToString("\n") { "${it.photo} ${it.options.replace('\n', ' ')}" }
 
-        private fun read(context: Context): List<Job> = synchronized(this) { file(context).takeIf { it.isFile }?.let { parse(it.readText()) }.orEmpty() }
+        private fun read(context: Context, charger: Boolean): List<Job> = synchronized(this) { file(context, charger).takeIf { it.isFile }?.let { parse(it.readText()) }.orEmpty() }
 
-        private fun change(context: Context, change: (List<Job>) -> List<Job>) = synchronized(this) {
-            val f = file(context)
-            val now = change(read(context))
+        private fun change(context: Context, charger: Boolean, change: (List<Job>) -> List<Job>) = synchronized(this) {
+            val f = file(context, charger)
+            val now = change(read(context, charger))
             if (now.isEmpty()) {
                 f.delete()
             } else {
@@ -133,20 +155,22 @@ class BatchSaveWorker(context: Context, params: WorkerParameters) : CoroutineWor
             Unit
         }
 
-        private fun remove(context: Context, job: Job) = change(context) { it - job }
+        private fun remove(context: Context, charger: Boolean, job: Job) = change(context, charger) { it - job }
 
         /** The files to be made again ([RawAgain]) that wait here: whose, and their names. */
-        internal fun again(context: Context): List<Pair<Long, String>> = read(context).mapNotNull { j -> RawAgain.nameIn(j.options)?.let { j.photo to it } }
+        internal fun again(context: Context): List<Pair<Long, String>> = all(context).mapNotNull { j -> RawAgain.nameIn(j.options)?.let { j.photo to it } }
 
-        /** Save [photos] as [options] say, after those already waiting. */
-        fun start(context: Context, photos: List<Long>, options: String) = start(context, photos.map { Job(it, options) })
+        /** Save [photos] as [options] say, after those already waiting; with [charger] once the phone is charging. */
+        fun start(context: Context, photos: List<Long>, options: String, charger: Boolean = false) = start(context, photos.map { Job(it, options) }, charger)
 
         /** Do [jobs] after those already waiting. */
-        internal fun start(context: Context, jobs: List<Job>) {
-            change(context) { before -> (before + jobs).distinct() }
-            left.value = read(context).size
-            val request = OneTimeWorkRequestBuilder<BatchSaveWorker>().setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        internal fun start(context: Context, jobs: List<Job>, charger: Boolean = false) {
+            change(context, charger) { before -> (before + jobs).distinct() }
+            count(context)
+            val request = OneTimeWorkRequestBuilder<BatchSaveWorker>().setInputData(workDataOf(CHARGER to charger))
+            if (charger) request.setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+            else request.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            WorkManager.getInstance(context).enqueueUniqueWork(if (charger) "$WORK-charger" else WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request.build())
         }
     }
 }

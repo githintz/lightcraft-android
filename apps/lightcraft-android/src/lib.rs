@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 uniffi::setup_scaffolding!();
 
 mod add_ons;
+mod noise;
 mod parts;
 mod removal;
 pub use parts::{PartsFinder, PartsModel, PartsPerson, PartsStep, parts_begin, parts_edge, parts_has};
@@ -629,6 +630,11 @@ impl MobileSession {
         }
         let mut look = (*own).clone();
         for name in sections {
+            // (the photo with its noise, everything else as it is)
+            if name == "noise" {
+                look.enhance.denoise_on = Some(false);
+                continue;
+            }
             let section = serde_json::from_value(json!(name)).map_err(|e| MobileError::Command(format!("section: {e}")))?;
             look.reset_section(section);
         }
@@ -663,6 +669,12 @@ impl MobileSession {
     }
 }
 
+/// Whether this device has the memory to keep the open photo's full size (about 550 MB at 45 megapixels, twice that
+/// with its noise removed): from 8 GB, of which a phone reports a little less.
+fn keeps_full_size() -> bool {
+    lightcraft_engine::memory::total_ram().is_none_or(|bytes| bytes >= 7 << 30)
+}
+
 #[uniffi::export]
 impl MobileSession {
     /// A session with the procedural demo library, in memory: nothing is saved.
@@ -682,6 +694,7 @@ impl MobileSession {
         add_ons::install();
         // the phone's own time for imports, edits and versions (the engine's default is a fixed test date)
         let mut s = Session::new().with_fs().with_system_clock();
+        noise::attach(&mut s);
         s.open_library(&dir, seed_demo).map_err(|e| MobileError::Library(e.to_string()))?;
         Ok(Arc::new(Self::wrap(s)))
     }
@@ -762,6 +775,7 @@ impl MobileSession {
     /// Leaving the editor: Undo and Redo reach the whole history again (the library's snackbars).
     pub fn close_editor(&self) {
         *self.floor() = None;
+        self.lock().media.set_on_screen(None);
     }
 
     /// The photo being edited.
@@ -1647,6 +1661,10 @@ impl MobileSession {
             if s.catalog.photo(photo).is_none() {
                 return Err(MobileError::NoPhoto(id));
             }
+            // (its full-size picture stays in memory while it is looked at: otherwise every move loads the RAW again)
+            if keeps_full_size() {
+                s.media.set_on_screen(Some(photo));
+            }
             if before { s.region_job_before(photo, fw, fh, window, true) } else { s.region_job(photo, fw, fh, window, true) }
         };
         let Some(job) = job else { return Ok(None) };
@@ -1871,6 +1889,7 @@ impl MobileSession {
     /// Let go of the editor's cached render stages (leaving the editor, low memory).
     pub fn release_view(&self) {
         *self.view_stages.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.lock().media.set_on_screen(None);
     }
 
     /// Render photo `id` with its edits and encode it as `options_json` asks: the export options of

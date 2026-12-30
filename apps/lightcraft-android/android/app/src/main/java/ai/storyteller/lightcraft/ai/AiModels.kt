@@ -82,6 +82,14 @@ private val partsFiles = mapOf(
     ),
 )
 
+/** What takes the noise out of a RAW (LightCraft's own model, MIT or Apache-2.0; our copy of it). The engine looks for it at this place. */
+private val noiseFile = AiModelFile(
+    "noise/lightcraft-bayer/model.onnx",
+    "https://github.com/githintz/lightcraft-android/releases/download/noise-model-1/lightcraft-bayer-0.1.0.onnx",
+    31_091_398L,
+    "abd3c4cdea163b27439cefae8972a21755510bce18ee036e991d20cf3247dea9",
+)
+
 /**
  * The phone's AI selections and the small models each needs, downloaded the first time it is used
  * and kept on the phone (outside Android's backups). Licences: U²-Netp Apache-2.0 (rembg's export),
@@ -128,6 +136,9 @@ enum class AiFeature(val title: String, val kind: String, val files: List<AiMode
 
     /** Masks for parts of a person: face skin, eyes, hair, clothes ([AiParts]). */
     PARTS("Find parts of a person", "parts", listOf(peopleFile) + partsFiles.values),
+
+    /** Detail › Noise › Remove noise ([AiNoise]). */
+    NOISE("Remove noise", "noise", listOf(noiseFile)),
     ;
 
     val bytes: Long get() = files.sumOf { it.bytes }
@@ -172,6 +183,9 @@ object AiModels {
     /** The file that draws what was behind a removed object. */
     internal val drawing: AiModelFile get() = removeFile
 
+    /** Delete what [feature] downloaded. */
+    fun delete(context: Context, feature: AiFeature) = feature.files.forEach { file(context, it).delete() }
+
     /** Throw away the begun downloads of [feature] (cancelled for good). */
     fun forgetBegun(context: Context, feature: AiFeature) = feature.files.forEach { part(context, it).delete() }
 
@@ -183,7 +197,7 @@ object AiModels {
         val total = feature.bytes
         var before = 0L
         for (f in feature.files) {
-            val target = File(dir, f.name)
+            val target = File(dir, f.name).apply { parentFile?.mkdirs() }
             if (target.length() == f.bytes) {
                 before += f.bytes
                 progress(before, total)

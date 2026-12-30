@@ -1271,3 +1271,136 @@ fn a_presets_masks_use_the_photos_own_subject() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stand-in for the phone's model: the cell's colours, a fifth darker.
+struct Darker(std::sync::atomic::AtomicUsize);
+
+impl noise::NoiseRunner for Darker {
+    fn run(&self, input: Vec<u8>) -> noise::NoiseAnswer {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let v: Vec<f32> = input.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let t = ((v.len() / 4) as f64).sqrt() as usize;
+        assert_eq!(t as u32, noise::noise_model().tile);
+        let (plane, side) = (t * t, 2 * t);
+        let mut out = vec![0u8; 12 * side * side];
+        for i in 0..side * side {
+            let cell = (i / side / 2) * t + (i % side) / 2;
+            for (c, p) in [0, plane, 3 * plane].into_iter().enumerate() {
+                out[4 * (c * side * side + i)..][..4].copy_from_slice(&(v[p + cell] * 0.8).to_le_bytes());
+            }
+        }
+        noise::NoiseAnswer { output: out, problem: None }
+    }
+}
+
+#[test]
+fn the_noise_of_raws_is_removed_with_the_apps_model() {
+    use lightcraft_raw::*;
+    let dir = temp_dir("noise");
+    let (w, h) = (900usize, 700usize);
+    let raw = RawImage {
+        format: RawFormat::Dng,
+        width: w,
+        height: h,
+        cpp: 1,
+        data: RawData::U16((0..w * h).map(|i| 2000 + ((i % w) * 9) as u16).collect()),
+        cfa: Some(Cfa::bayer("RGGB").unwrap()),
+        bits: 14,
+        black: BlackLevel::uniform(256.0),
+        white: vec![16000.0],
+        active_area: Rect::new(0, 0, w, h),
+        crop: Rect::new(0, 0, w, h),
+        orientation: lightcraft_geom::Orientation::Normal,
+        color: ColorData {
+            illuminant: [17, 21],
+            color_matrix: [Some(lightcraft_color::Mat3([[0.9, 0.2, -0.15], [-0.3, 1.25, 0.08], [0.02, -0.12, 0.85]])), None],
+            as_shot_neutral: Some([0.5, 1.0, 0.7]),
+            ..Default::default()
+        },
+        wb_multipliers: None,
+        linearized: false,
+        pixel_aspect: 1.0,
+        opcodes: OpcodeLists::default(),
+        metadata: Default::default(),
+        lens_metadata: Default::default(),
+    };
+    let one = write_dng(&raw, &DngWriteOptions::default()).unwrap();
+    std::fs::write(dir.join("one.dng"), &one).unwrap();
+    std::fs::write(dir.join("two.dng"), write_dng(&RawImage { data: RawData::U16((0..w * h).map(|i| 3000 + ((i % w) * 8) as u16).collect()), ..raw }, &DngWriteOptions::default()).unwrap()).unwrap();
+    let runner = Arc::new(Darker(Default::default()));
+    noise::noise_setup(dir.join("models").to_string_lossy().into_owned(), runner.clone(), true);
+    let s = MobileSession::open(dir.join("library").to_string_lossy().into_owned(), true).unwrap();
+    s.noise_limit(2).unwrap();
+    let paths: Vec<String> = ["one.dng", "two.dng"].iter().map(|f| dir.join(f).to_string_lossy().into_owned()).collect();
+    s.run("library.import", json!({ "paths": paths })).unwrap();
+    let photos = s.photos();
+    let raws: Vec<u64> = photos.iter().filter(|p| p.file_name.ends_with(".dng") && p.raw).map(|p| p.id).collect();
+    let other = photos.iter().find(|p| !p.raw).unwrap().id;
+    assert_eq!(raws.len(), 2);
+    let id = raws[0];
+
+    let mut all = raws.clone();
+    all.push(other);
+    assert_eq!(s.count_raws(all.clone()), 2);
+    let set = s.set_noise(all.clone(), true, None).unwrap();
+    assert_eq!((set.changed, set.others), (2, 1));
+    let info = s.noise_pump(id, false, true).unwrap();
+    assert_eq!((info.stage, info.amount), (noise::NoiseStage::NoModel, 75.0));
+    assert_eq!(s.noise_pump(other, false, true).unwrap().stage, noise::NoiseStage::NotRaw);
+    let failed = s.export(id, r#"{"format":"jpeg"}"#.into()).unwrap_err().to_string();
+    assert!(failed.contains("isn't here yet"), "{failed}");
+
+    // the model arrives (nothing looks inside it but the app)
+    let file = dir.join("models").join(noise::noise_model().path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "a stand-in!!").unwrap();
+    s.noise_model_changed();
+    let view = || s.render_view(id, 300, 300, false, false, None).unwrap().rgba;
+    let without = || s.render_view_aided(id, 300, 300, false, ViewAid { control: None, without: vec!["noise".into()] }).unwrap().rgba;
+    let bright = |v: &[u8]| v.iter().map(|&x| u64::from(x)).sum::<u64>() as f64 / v.len() as f64;
+    s.open_photo(id).unwrap();
+    let plain = bright(&view());
+    let wait = |id: u64| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let i = s.noise_pump(id, false, true).unwrap();
+            if i.stage == noise::NoiseStage::Ready {
+                return i;
+            }
+            assert!(std::time::Instant::now() < end, "{i:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let ready = wait(id);
+    assert!(ready.generation > info.generation);
+    let clean = bright(&view());
+    assert!(clean < plain - 2.0, "{plain} became {clean}");
+    assert!((bright(&without()) - plain).abs() < 0.5, "held, the photo is as it was");
+    assert_eq!(s.noise_cache().unwrap().photos, 1, "the other photo waits until it is opened or saved");
+
+    // one step back, one forth; off and on again keeps the amount
+    s.set_noise(vec![id], true, Some(40.0)).unwrap();
+    s.set_noise(vec![id], false, None).unwrap();
+    assert_eq!(s.noise_pump(id, false, true).unwrap().stage, noise::NoiseStage::Off);
+    let on = s.set_noise(vec![id], true, None).unwrap();
+    assert_eq!(s.noise_pump(id, false, true).unwrap().amount, 40.0);
+    assert!(s.undo_at(on.mark).unwrap());
+    assert_eq!(s.noise_pump(id, false, true).unwrap().stage, noise::NoiseStage::Off);
+
+    // a photo that was never opened is cleaned when it is saved
+    let runs = runner.0.load(std::sync::atomic::Ordering::Relaxed);
+    s.export(raws[1], r#"{"format":"jpeg"}"#.into()).unwrap();
+    assert!(runner.0.load(std::sync::atomic::Ordering::Relaxed) > runs);
+    assert_eq!(s.noise_cache().unwrap().photos, 2);
+    s.noise_clear().unwrap();
+    assert_eq!(s.noise_cache().unwrap().photos, 0);
+    // and so is one in a library of its own (a client's album, saved in the background)
+    let s2 = MobileSession::open(dir.join("work").to_string_lossy().into_owned(), false).unwrap();
+    s2.run("library.import", json!({ "paths": [paths[0]] })).unwrap();
+    let id2 = s2.photos()[0].id;
+    s2.set_noise(vec![id2], true, None).unwrap();
+    s2.export(id2, r#"{"format":"jpeg"}"#.into()).unwrap();
+    assert_eq!(s2.noise_cache().unwrap().photos, 1);
+    drop((s, s2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

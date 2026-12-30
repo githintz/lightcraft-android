@@ -51,7 +51,7 @@ fn budget_for(total: Option<usize>) -> usize {
 /// Memory the process may use (bytes), when the platform tells us without native calls: physical
 /// RAM, held on Linux to the memory limit of the process's cgroup (a container, a Flatpak, a
 /// systemd scope with `MemoryMax`, a CI runner) when that is smaller.
-pub(crate) fn total_ram() -> Option<usize> {
+pub fn total_ram() -> Option<usize> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         lightcraft_sysmem::effective_total().map(|b| usize::try_from(b).unwrap_or(usize::MAX))

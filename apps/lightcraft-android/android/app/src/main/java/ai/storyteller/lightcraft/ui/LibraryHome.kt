@@ -203,6 +203,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                             if (vm.selecting && vm.batchBusy == null && vm.batchRun == null && vm.addTarget == null && !vm.onDevice) MergeOffer(vm, Modifier.align(Alignment.BottomCenter))
                             vm.batchBusy?.takeIf { vm.batchRun == null }?.let { Busy(it, Modifier.align(Alignment.BottomCenter)) }
                             vm.batchRun?.let { BatchCard(vm, it, Modifier.align(Alignment.BottomCenter)) }
+                            vm.noise.run?.takeIf { vm.batchRun == null && !vm.selecting }?.let { NoiseCard(vm, it, Modifier.align(Alignment.BottomCenter)) }
                             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)) { LcToast(it) }
                         }
                         if (vm.selecting && !panes && vm.addTarget == null) SelectTools(vm, select)
@@ -228,6 +229,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     "add" -> LkSheet(close) { AddRows(actions, close); Spacer(Modifier.height(10.dp)) }
                     "rate" -> LkSheet(close) { RateChoices(vm) }
                     "preset" -> PresetSheet(vm, close)
+                    "noise" -> NoiseSheet(vm, close)
                     "more" -> MoreForSelected(vm, close, select)
                     "album" -> AddToAlbumSheet(vm, onDismiss = close, onNewAlbum = { naming = true })
                     "move" -> AddToAlbumSheet(vm, onDismiss = close, onNewAlbum = { naming = true }, move = true)

@@ -130,6 +130,7 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
                     }
                     Group("Editing") {
                         LkRow(LkIcon.Preset, "When photos come in", "How new RAW photos start, and your copyright", first = true) { onPage("import") }
+                        LkRow(LkIcon.Photos, "Noise removal", "Cleaned photos kept on this phone, and the model") { onPage("noise") }
                         var gpu by remember { mutableStateOf<Boolean?>(null) }
                         LaunchedEffect(vm.engine) { gpu = vm.gpuEnabled() }
                         gpu?.let { on ->
@@ -165,6 +166,7 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
             "shutterkeep" -> ShutterkeepPage(onRefresh = { vm.refreshShutterkeep(force = true) }, onBack = back)
             "storage" -> StoragePage(vm, back)
             "search" -> SearchSettingsPage(back)
+            "noise" -> NoiseSettingsPage(vm, back)
             "about" -> AboutPage(vm, back)
             "import" -> ImportOptionsPage(vm, back)
         }

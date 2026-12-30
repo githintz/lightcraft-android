@@ -1,6 +1,7 @@
 package ai.storyteller.lightcraft.engine
 
 import ai.storyteller.lightcraft.core.MobileException
+import ai.storyteller.lightcraft.ai.AiNoise
 import ai.storyteller.lightcraft.core.MobileSession
 import ai.storyteller.lightcraft.core.RenderedImage
 import ai.storyteller.lightcraft.core.initLogging
@@ -64,8 +65,12 @@ class Engine private constructor(
         /** Where the library is kept (also while it isn't open). */
         fun libraryFolder(context: Context) = File(context.filesDir, LIBRARY_FOLDER)
 
+        /** At most so many gigabytes of photos with their noise removed are kept. */
+        fun noiseLimit(context: Context): Int = context.getSharedPreferences("library", Context.MODE_PRIVATE).getInt("noiseGb", 2)
+
         fun open(context: Context): Engine {
             initLogging()
+            AiNoise.setUp(context)
             val library = libraryFolder(context)
             val staging = File(context.filesDir, "Import").apply { mkdirs() }
             var problem: String? = null
@@ -81,6 +86,7 @@ class Engine private constructor(
             val am = context.getSystemService(ActivityManager::class.java)
             if (am?.isLowRamDevice == true) session.setMemoryBudget(256u)
             val ram = am?.let { ActivityManager.MemoryInfo().also(it::getMemoryInfo).totalMem } ?: 0L
+            runCatching { session.noiseLimit(noiseLimit(context).toUInt()) }
             val zoomEdge = if (ram >= 7L shl 30) Int.MAX_VALUE else 2560
             return Engine(session, staging, library.takeIf { problem == null }, problem, zoomEdge)
         }

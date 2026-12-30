@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 
 use lightcraft_catalog::{Photo, PhotoId, Source};
 use lightcraft_denoise::bayer::Layout;
-use lightcraft_denoise::manifest::DenoiserManifest;
+pub use lightcraft_denoise::manifest::DenoiserManifest;
 use lightcraft_denoise::run::{Control, Params, TileRunner, denoise_bayer};
 use lightcraft_denoise::{Error as RunError, product};
 use lightcraft_develop::{DenoiseModelPin, DevelopSettings};
@@ -49,7 +49,7 @@ mod state;
 pub(crate) use gpu::GPU_SETUP_MARKER;
 #[cfg(all(feature = "denoise", test))]
 use gpu::{GPU_CRASHED, GPU_MAX_FALLBACKS, GPU_PARALLEL, SETTING_UP, card_is_faster, set_up_card};
-pub use host::HostTile;
+pub use host::{HostModelInfo, HostTile, host_model};
 pub(crate) use host::ShowDecode;
 pub use model::RunOn;
 #[cfg(all(feature = "denoise", test))]

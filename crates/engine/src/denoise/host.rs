@@ -8,13 +8,54 @@
 
 use super::model::{Loader, Model, RunOn};
 use super::products::{JobSpec, MakeError, Progress};
-use super::{Arc, PathBuf, PhotoId, PoisonError, RunError, Session, TileRunner, Value, json};
+use super::{Arc, DenoiseModelPin, DenoiserManifest, PathBuf, PhotoId, PoisonError, RunError, Session, TileRunner, Value, json};
 use crate::files::TwinColour;
 use crate::media::ShownPart;
 use lightcraft_denoise::lean::{Area, HalfRgb, Looking, denoise_bayer_lean};
 
 /// Runs the model on one tile: four planes `[R, G1, G2, B]` in, camera RGB planes of twice the side out.
 pub type HostTile = Arc<dyn Fn(&[f32]) -> Result<Vec<f32>, String> + Send + Sync>;
+
+/// The model the phone downloads and runs, in short.
+#[derive(Clone, Debug)]
+pub struct HostModelInfo {
+    pub id: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub tile: u32,
+}
+
+/// LightCraft's own Bayer model (`tools/denoise-train` in the desktop's repository), as the phone uses it.
+pub fn host_model() -> (DenoiserManifest, HostModelInfo) {
+    use lightcraft_denoise::licence::{Commercial, Licence};
+    use lightcraft_denoise::manifest::{Domain, Gain};
+    let info = HostModelInfo {
+        id: "lightcraft-bayer".into(),
+        bytes: 31_091_398,
+        sha256: "abd3c4cdea163b27439cefae8972a21755510bce18ee036e991d20cf3247dea9".into(),
+        tile: 512,
+    };
+    let manifest = DenoiserManifest {
+        id: info.id.clone(),
+        name: "LightCraft Denoise (Bayer)".into(),
+        version: "0.1.0".into(),
+        licence: Licence {
+            name: "MIT OR Apache-2.0".into(),
+            commercial: Commercial::Yes,
+            url: Some("https://github.com/storytold/lightcraft/blob/main/LICENSE-MIT".into()),
+            notice: String::new(),
+        },
+        source: Some("https://github.com/storytold/lightcraft/tree/main/tools/denoise-train".into()),
+        sha256: Some(info.sha256.clone()),
+        size_bytes: Some(info.bytes),
+        provenance: "Trained by the LightCraft project on photos in the public domain (CC0).".into(),
+        domain: Domain::BayerToRgb,
+        tile: info.tile,
+        overlap: 64,
+        gain: Gain::None,
+    };
+    (manifest, info)
+}
 
 /// How the source a zoomed view shows was decoded, to develop the cleaned picture the same way.
 #[derive(Clone)]
@@ -70,12 +111,62 @@ fn host_loader(run: HostTile) -> Loader {
 }
 
 impl Session {
-    /// Denoise models are kept in `dir` and run by the app itself. `show_parts`: there is memory for showing what is
-    /// on the screen before the whole photo is done.
-    pub fn set_denoise_host(&mut self, dir: PathBuf, run: HostTile, show_parts: bool) {
+    /// The app runs `model` itself and keeps its file as `<dir>/<id>/model.onnx` (it may come later:
+    /// [`Self::denoise_host_changed`]). No other model is used here, the engine's own neither: a photo that asks for
+    /// noise removal says that the model is missing. `show_parts`: there is memory for showing what is on the screen
+    /// before the whole photo is done.
+    pub fn set_denoise_host(&mut self, dir: PathBuf, model: DenoiserManifest, run: HostTile, show_parts: bool) {
         self.denoise.loader = host_loader(run);
         self.denoise.show_parts = show_parts;
+        self.denoise.host = Some(model);
         self.set_denoise_models_dir(Some(dir));
+        self.denoise_host_changed();
+    }
+
+    /// The model's file arrived or was deleted.
+    pub fn denoise_host_changed(&mut self) {
+        let (Some(m), Some(dir)) = (&self.denoise.host, &self.denoise.models_dir) else { return };
+        let dir = dir.join(&m.id);
+        let there = std::fs::metadata(dir.join("model.onnx")).is_ok_and(|f| m.size_bytes.is_none_or(|n| n == f.len()));
+        let manifest = dir.join("denoise-model.json");
+        let written = if there {
+            serde_json::to_vec_pretty(m).map_err(|e| e.to_string()).and_then(|b| super::settings::write_atomic(&manifest, &b))
+        } else {
+            let _ = std::fs::remove_file(&manifest);
+            Ok(())
+        };
+        if let Err(why) = written {
+            log::warn!("the noise model: {why}");
+        }
+        self.denoise_forget_loaded_models();
+        self.denoise.touch();
+        self.denoise_refresh_active(true);
+    }
+
+    /// The app's model is here.
+    pub fn denoise_host_ready(&self) -> bool {
+        self.denoise.host.as_ref().is_some_and(|m| self.denoise.active.as_ref().is_some_and(|a| a.id == m.id))
+    }
+
+    /// The model photos are given here ([`Self::set_denoise_host`]).
+    pub fn denoise_host_pin(&self) -> Option<DenoiseModelPin> {
+        // (a model that comes without its fingerprint has the one of its file)
+        if self.denoise_host_ready()
+            && let Some(active) = &self.denoise.active
+        {
+            return Some(active.pin());
+        }
+        self.denoise.host.as_ref().map(|m| DenoiseModelPin { id: m.id.clone(), version: m.version.clone(), sha256: m.sha256.clone() })
+    }
+
+    /// What the zoomed view shows of photo `id` is on the screen cleaned, the rest isn't done yet.
+    pub fn denoise_part_shown(&self, id: PhotoId) -> bool {
+        self.denoise.running.as_ref().is_some_and(|r| r.photo == id && r.progress.part.lock().unwrap_or_else(PoisonError::into_inner).is_some())
+    }
+
+    /// Changes whenever a photo on the screen has to be drawn again.
+    pub fn denoise_generation(&self) -> u64 {
+        self.denoise.generation
     }
 
     /// The zoomed view of photo `id` shows `at` (0..1 of the photo as it is stored, turned upright): clean that first.

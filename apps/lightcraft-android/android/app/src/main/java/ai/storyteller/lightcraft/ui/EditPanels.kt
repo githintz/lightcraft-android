@@ -3,6 +3,7 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.core.Choice
 import ai.storyteller.lightcraft.core.DevelopControl
 import ai.storyteller.lightcraft.core.PhotoFlag
+import ai.storyteller.lightcraft.core.NoiseStage
 import ai.storyteller.lightcraft.core.PresetInfo
 import ai.storyteller.lightcraft.core.ProfileEntry
 import ai.storyteller.lightcraft.core.SliderTrack
@@ -908,11 +909,50 @@ private fun DetailPanel(vm: AppViewModel, ed: EditorState) {
         return listOf(SliderRow(amount, "Amount")) + details.map { SliderRow(it, shown = set) }
     }
     val rows = when (ed.detailTab) {
-        "noise" -> tab("detail.nrLuminance", listOf("detail.nrDetail", "detail.nrContrast"))
+        "noise" -> return NoisePanel(vm, ed)
         "color" -> tab("detail.nrColor", listOf("detail.nrColorDetail", "detail.nrColorSmoothness"))
         else -> tab("detail.sharpenAmount", listOf("detail.sharpenRadius", "detail.sharpenDetail", "detail.sharpenMasking"))
     }
     PanelList(vm, ed, rows)
+}
+
+/** Detail › Noise: the noise of a RAW removed by the phone's model; under it Smooth, which works on every photo. */
+@Composable
+private fun NoisePanel(vm: AppViewModel, ed: EditorState) {
+    val info = ed.noise
+    val raw = ed.info.raw
+    val on = raw && info?.on == true
+    val set = { e: EditorState -> e.value("detail.nrLuminance") > 0.0 }
+    val smooth = listOf(SliderRow("detail.nrLuminance", "Smooth"), SliderRow("detail.nrDetail", shown = set), SliderRow("detail.nrContrast", shown = set))
+    LazyColumn(Modifier.sheetList(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item(key = "switch") {
+            val can = raw && info?.stage != NoiseStage.NOT_THIS
+            Row(
+                Modifier.fillMaxWidth().hiddenWhileDragging().heightIn(min = 50.dp)
+                    .toggleable(on, enabled = can, role = Role.Switch) { vm.noise.set(it) }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                    Text("Remove noise", color = Lc.panelText.copy(alpha = if (can) 1f else 0.5f), fontFamily = Inter, fontSize = 15.sp)
+                    val line = noiseLine(info, raw, ed.info.format, ed.cloud != null)
+                    if (line.isNotEmpty()) Text(line, color = Lc.panelTextSoft, fontFamily = Inter, fontSize = 13.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                LcSwitch(on, Modifier.alpha(if (can) 1f else 0.4f))
+            }
+        }
+        if (on && info?.stage == NoiseStage.NO_MODEL) item(key = "model") {
+            Box(Modifier.hiddenWhileDragging().padding(start = 16.dp, bottom = 8.dp)) { PanelButton("Download (31 MB)") { vm.noise.getModel() } }
+        }
+        if (on) item(key = "enhance.denoise") {
+            ed.control("enhance.denoise")?.let { c ->
+                DevelopSlider(c, onChange = { vm.onControlChange(c, it) }, onFinished = vm::onControlChangeFinished, onReset = vm.noise::resetAmount, label = "Amount")
+            }
+        }
+        item(key = "line") { Box(Modifier.fillMaxWidth().hiddenWhileDragging().padding(horizontal = 16.dp, vertical = 2.dp).height(1.dp).background(Lc.panelButtonBorder)) }
+        rows(vm, ed, smooth)
+    }
 }
 
 /**

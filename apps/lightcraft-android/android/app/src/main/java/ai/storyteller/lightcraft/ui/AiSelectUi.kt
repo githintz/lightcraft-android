@@ -66,7 +66,7 @@ private fun mb(bytes: Long): String = String.format(Locale.ROOT, "%.1f MB", byte
 @Composable
 fun AiModelDialog(vm: AppViewModel) {
     val p = vm.aiPrompt ?: return
-    val what = if (p.preset != null || p.then != null) {
+    val what = if (p.feature == AiFeature.NOISE) "The grain of a RAW photo is taken out and its detail stays." else if (p.preset != null || p.then != null) {
         val find = when (p.feature) {
             AiFeature.SKY -> "the sky"
             AiFeature.PARTS -> "the person in it"
@@ -79,6 +79,7 @@ fun AiModelDialog(vm: AppViewModel) {
         AiFeature.OBJECT -> "Select Object finds the thing you tap."
         AiFeature.REMOVE -> "Remove takes a thing out of a photo."
         AiFeature.PEOPLE -> "Remove can find the people in a photo."
+        AiFeature.NOISE -> ""
         AiFeature.PARTS -> "LightCraft can find the parts of a person: face, eyes, hair, clothes and more."
     }
     // (some of it may be here already, from something else that uses it)

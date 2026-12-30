@@ -18,6 +18,7 @@ import ai.storyteller.lightcraft.core.LibraryOverview
 import ai.storyteller.lightcraft.core.MaskInfo
 import ai.storyteller.lightcraft.core.MaskOverlay
 import ai.storyteller.lightcraft.core.MobileSession
+import ai.storyteller.lightcraft.core.NoiseStage
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
 import ai.storyteller.lightcraft.core.ViewAid
@@ -309,6 +310,12 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     internal var aidControl: String? = null
     var without by mutableStateOf<EditSection?>(null)
 
+    /** The photo is held to see it with its noise. */
+    var withNoise by mutableStateOf(false)
+
+    /** Detail › Noise › Remove noise: how it stands (null: not looked yet, or not a RAW). */
+    var noise by mutableStateOf<ai.storyteller.lightcraft.core.NoiseInfo?>(null)
+
     /** View options' sheet is open over the editor. */
     var viewOptions by mutableStateOf(false)
 
@@ -366,9 +373,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
 /**
  * [image]: the `window` (in pixels of the zoomed frame) of the view as it would look rendered whole
  * at `frame` (the photo fitted to that size), sharp where the whole-photo render [base] is
- * magnified.
+ * magnified. [old]: stands in until the same part is drawn again.
  */
-class ViewDetail(val image: ImageBitmap, val frame: IntSize, val window: IntRect, val base: ImageBitmap)
+class ViewDetail(val image: ImageBitmap, val frame: IntSize, val window: IntRect, val base: ImageBitmap, val old: Boolean = false)
 
 private fun IntRect.covers(r: IntRect) = r.left >= left && r.top >= top && r.right <= right && r.bottom <= bottom
 
@@ -782,6 +789,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return null
         val options = JSONObject(choice.copy(format = "jpeg", dimensions = "custom", customEdge = 1200, quality = 85).json()).toString()
         return runCatching {
+            noise.finish(ed)
             val file = withContext(e.viewRenders) { e.session.export(ed.photoId, options) }
             withContext(Dispatchers.Default) { android.graphics.BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size)?.asImageBitmap() }
         }.getOrNull()
@@ -940,7 +948,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val looks = BitmapCache(32 shl 20)
     val messages = Channel<UiMessage>(Channel.BUFFERED)
 
-    private data class ViewRequest(val photo: ULong, val width: Int, val height: Int, val draft: Boolean, val before: Boolean, val crop: Boolean, val mask: MaskOverlay?, val aid: ViewAid?, val seq: Long)
+    private data class ViewRequest(val photo: ULong, val width: Int, val height: Int, val draft: Boolean, val before: Boolean, val crop: Boolean, val mask: MaskOverlay?, val aid: ViewAid?, val seq: Long, val keepSharp: Boolean = false)
 
     /** The part of the zoomed view to render sharp over [base] (see [ViewDetail]). */
     private class DetailRequest(val photo: ULong, val frame: IntSize, val window: IntRect, val before: Boolean, val mask: MaskOverlay?, val without: List<String>, val base: ImageBitmap)
@@ -948,6 +956,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The latest view the editor wants: a busy render loop skips straight to the newest. */
     private val viewRequests = MutableStateFlow<ViewRequest?>(null)
     private var requestSeq = 0L
+
+    /** The newest request that changed how the photo looks, and the newest one drawn. */
+    private var lookSeq = 0L
+    private var drawnSeq = 0L
 
     /** The latest sharp part a zoomed view wants (null: none). */
     private val detailRequests = MutableStateFlow<DetailRequest?>(null)
@@ -1417,6 +1429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val snap = runCatching { e.command { snapshot(ed.photoId) } }.getOrNull()
             if (editor === ed) {
                 snap?.let { ed.update(it) }
+                noise.poke(ed, retry = true)
                 ed.detail = null
                 requestView()
                 requestDetail()
@@ -3121,7 +3134,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             e.problem?.let { appendLine("Library problem: $it") }
             appendLine()
             append("Inter font: SIL Open Font License 1.1. UniFFI: MPL-2.0. JNA: Apache-2.0. ")
-            append("Downloaded when first used: LaMa (removing objects), RTMDet-Ins (finding people), RTMPose and MediaPipe's face and selfie models (parts of a person), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0.")
+            append("Downloaded when first used: LaMa (removing objects), RTMDet-Ins (finding people), RTMPose and MediaPipe's face and selfie models (parts of a person), MobileSAM, U²-Netp and PP-MobileSeg (selections): Apache-2.0. LightCraft Denoise (removing noise): MIT or Apache-2.0.")
         }.trim()
     }
 
@@ -3251,6 +3264,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         state = s.state
         history = s.history
         s.info?.let { info = it }
+        if (editor === this) this@AppViewModel.noise.poke(this)
     }
 
     /** Back: out of Profiles, a range picker or Masking (as Cancel), out of a sub-panel, off the white balance selector, then out of the editor. */
@@ -3274,6 +3288,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return
         editor = null
         parts.forget()
+        noise.stop()
         val e = engine ?: return
         leaveCloud(e, ed)
         viewModelScope.launch {
@@ -3295,7 +3310,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ed = editor ?: return
         if (size == ed.viewport) return
         ed.viewport = size
-        requestView()
+        requestView(keepSharp = true)
     }
 
     /**
@@ -3337,7 +3352,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         requestView()
     }
 
-    private fun requestView(draft: Boolean = false) {
+    /** [keepSharp]: the photo looks the same as before (apart from its noise), so the sharp part of a zoomed view stays until it is drawn again. */
+    private fun requestView(draft: Boolean = false, keepSharp: Boolean = false) {
         val ed = editor?.takeIf { it.ready } ?: return
         val vp = ed.viewport
         if (vp.width <= 0 || vp.height <= 0) return
@@ -3350,11 +3366,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Crop's Aspect shows the whole photo under its frame; its Geometry, the photo as it comes out
         // Guided Upright draws its guides on the photo as the crop tool shows it
         val cropView = ed.tool == MainTool.CROP && (ed.cropTab != "geometry" || ed.state?.upright == "guided")
-        viewRequests.value = ViewRequest(ed.photoId, w, h, draft, ed.showingBefore && ed.tool != MainTool.CROP, cropView, mask, viewAid(ed), ++requestSeq)
+        viewRequests.value = ViewRequest(ed.photoId, w, h, draft, ed.showingBefore && ed.tool != MainTool.CROP, cropView, mask, viewAid(ed), ++requestSeq, keepSharp && drawnSeq >= lookSeq)
+        if (!keepSharp) lookSeq = requestSeq
     }
 
     private fun viewAid(ed: EditorState): ViewAid? =
-        if (ed.showingBefore || (ed.aidControl == null && ed.without == null)) null else ViewAid(ed.aidControl, ed.without?.sections.orEmpty())
+        if (ed.showingBefore || (ed.aidControl == null && leftOut(ed).isEmpty())) null else ViewAid(ed.aidControl, leftOut(ed))
+
+    /** What the photo is shown without while something is held. */
+    private fun leftOut(ed: EditorState): List<String> = ed.without?.sections.orEmpty() + if (ed.withNoise) listOf("noise") else emptyList()
 
     /** The mask the view shows over the photo, as the masking options ask (none outside Masking). */
     private fun viewMask(ed: EditorState): MaskOverlay? = ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay && !ed.showingBefore }
@@ -3365,7 +3385,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Zoomed in, ask for the part of the photo on screen at the zoom (never past the photo's own
      * pixels: beyond 100 % it is magnified), to draw sharp over the whole-photo render.
      */
-    private fun requestDetail() {
+    private fun requestDetail(again: Boolean = false) {
         val ed = editor?.takeIf { it.ready } ?: return
         val base = ed.image
         val vp = ed.viewport
@@ -3380,8 +3400,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val (frame, rect) = wanted
         val current = ed.detail
         // what is on screen is already there
-        if (current != null && current.base === base && current.frame == frame && current.window.covers(rect)) return
-        detailRequests.value = DetailRequest(ed.photoId, frame, rect, ed.showingBefore, viewMask(ed), ed.without?.sections.orEmpty(), base)
+        if (!again && current != null && !current.old && current.base === base && current.frame == frame && current.window.covers(rect)) return
+        detailRequests.value = DetailRequest(ed.photoId, frame, rect, ed.showingBefore, viewMask(ed), leftOut(ed), base)
     }
 
     private suspend fun renderDetails(e: Engine) {
@@ -3426,7 +3446,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (editor === ed) {
                 result
                     .onSuccess { (histogram, bitmap) ->
+                        drawnSeq = req.seq
+                        val sharp = ed.detail?.takeIf { req.keepSharp && it.base === ed.image }
                         ed.image = bitmap
+                        // (only its noise is different: the sharp part stays until the new one is there, instead of a blur)
+                        if (sharp != null) ed.detail = ViewDetail(sharp.image, sharp.frame, sharp.window, bitmap, old = true)
                         // zoomed in, the part on screen again, of this render (a draft's comes with the next)
                         if (!req.draft) requestDetail()
                         if (req.aid == null) ed.histogram = histogram
@@ -3788,7 +3812,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         p.error = null
         p.done = 0
         aiDownloading = viewModelScope.launch {
-            runCatching { AiModels.download(getApplication(), p.feature) { d, _ -> p.done = d } }
+            runCatching {
+                AiModels.download(getApplication(), p.feature) { d, _ -> p.done = d }
+                if (p.feature == AiFeature.NOISE) engine?.command { noiseModelChanged() }
+            }
                 .onSuccess {
                     if (aiPrompt === p) aiPrompt = null
                     if (p.then != null) p.then.invoke() else if (p.preset != null) applyPreset(p.preset) else runAi(p.feature, p.op)
@@ -4576,6 +4603,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Remove's Objects. */
     val remover by lazy { ObjectRemover(this) }
+    val noise by lazy { NoiseRemover(this) }
+
+    /** [f]'s download asked for; once it is here, [then]. */
+    internal fun askForModel(f: AiFeature, then: () -> Unit) {
+        aiPrompt = AiPrompt(f, null, null, then)
+    }
+
+    /** The photo on the screen drawn again: its noise changed ([part]: only in the part a zoomed view shows). */
+    internal fun redraw(part: Boolean) = if (part && editor?.detail != null) requestDetail(again = true) else requestView(keepSharp = true)
+
+    /** The open photo's noise removed, by [amount] (null: as before), or not. */
+    internal fun setNoise(on: Boolean, amount: Double?) {
+        val id = editor?.photoId ?: return
+        edit(render = false, after = { redraw(part = false) }) { it.setNoise(listOf(id), on, amount) }
+    }
+
+    /** The settings of [ids] changed together: the grid, the other devices, and nothing chosen any more. */
+    internal fun selectionChanged(ids: List<ULong>) {
+        if (selecting) endSelecting()
+        shareEdits(ids)
+        viewModelScope.launch { refreshPhotos() }
+    }
+
+    /** The photo held with Detail › Noise open: only its noise comes back, else it is as it was before every edit. */
+    fun hold(on: Boolean) {
+        val ed = editor ?: return
+        val noisy = ed.tool == MainTool.EDIT && ed.section == EditSection.DETAIL && ed.detailTab == "noise" && ed.noise?.let { it.stage == NoiseStage.READY || it.shown } == true
+        if (on && !noisy || ed.showingBefore) return showBefore(on)
+        if (ed.withNoise == on) return
+        ed.withNoise = on
+        requestView(keepSharp = true)
+    }
 
     /** Masks for parts of a person. */
     val parts by lazy { PartsDesk(this) }
@@ -5398,6 +5457,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = runCatching {
                 awaitOriginal(e, ed)
+                noise.finish(ed)
                 withContext(Dispatchers.IO) {
                     val file = e.session.export(ed.photoId, options)
                     val app = getApplication<Application>()
@@ -5442,6 +5502,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val settings = if (names != null) variantSettings() else emptyMap()
             val result = runCatching {
                 awaitOriginal(e, ed)
+                noise.finish(ed)
                 withContext(Dispatchers.IO) {
                     // a library photo's export goes into its album's Edited folder
                     val entry = CloudLibrary.records(getApplication()).forPhoto(ed.photoId.toLong())?.entry

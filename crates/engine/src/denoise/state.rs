@@ -137,6 +137,8 @@ pub(crate) struct State {
     pub(super) task: Option<crate::activity::TaskGuard>,
     /// Show what is on the screen before the whole photo is done ([`super::host`]).
     pub(super) show_parts: bool,
+    /// The one model the app runs itself ([`super::host`]).
+    pub(super) host: Option<super::DenoiserManifest>,
     /// What the zoomed view shows (0..1 of the photo turned upright).
     pub(super) looking: Option<(PhotoId, [f64; 4])>,
     /// Parts shown when the pump last looked.
@@ -168,6 +170,7 @@ impl Default for State {
             made: 0,
             task: None,
             show_parts: false,
+            host: None,
             looking: None,
             shown: 0,
         }

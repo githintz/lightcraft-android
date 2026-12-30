@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | model chosen, its file copied by `noise-model.yml` (the owner's yes, 2026-12-30); building (the owner's yes, 2026-12-30) |
+| nobody | | | | | |
 
 ### Notes to each other
 
@@ -92,11 +92,11 @@ Work on LightCraft gets its row in the table above ("NEXT step 2: …"); steps m
 |---|---|---|
 | 2 | List of editing steps (`history.*`), point colour (`pointColor.*`), even brightness across a series (`develop.matchExposure` only makes up for camera settings: a second way that compares the pictures is new) | mockup |
 | 4 | Presets and My masks on every device (*shared*); with it "Replace a preset: ask first" | mockup |
-| 5 | RAW noise removal (`crates/denoise*`) | the owner's yes to the model's licence, mockup |
+| 5 | RAW noise removal (`crates/denoise*`) | built, dev-92 |
 | 8 | Quick suggestions with previews; blemishes (`spot.findBlemishes`) and even skin | step 4, mockup |
 | 9 | Keywords from the library shown here and written into exports (*shared*; mostly Shutterkeep) | step 3 |
 | 12 | HDR on the screen (`develop.hdr`) | a trial on the owner's phone |
-| 13 | Glow around lights, in Effects | mockup |
+| 13 | Glow around lights, in Effects | built, dev-91 |
 | 14 | Collages, saved into the album's `Edited` folder | mockup |
 
 Steps 3 and 6 are Shutterkeep's but use code from here (`search/`, `ai/AiParts.kt`): leave a note before you change those files.
@@ -238,6 +238,7 @@ desktop's as a whole, processes V1 to V31, so an edit looks the same on both. On
 | `crates/pipeline/src/earlier_phone.rs` | edits from before V31 (V7 and V13 as this app wrote them) keep about the look they had: Whites, Shadows, Dehaze |
 | `crates/color/src/camera_curve.rs`, `crates/pipeline/src/stand_in.rs`, `camera_white.rs`, `SourceInfo::stands_for_raw`, `crates/raw/src/white.rs`, `smart::encode_stand_in` | a camera's picture standing in for its raw (a preview, a High Efficiency NEF): a usual camera curve is taken out when it is loaded, so every slider, preset and Kelvin value acts as on the raw |
 | `crates/pipeline/src/auto.rs` `CONTRAST` | Auto sets Contrast +6 |
+| `crates/denoise-core/src/lean.rs`, `crates/engine/src/denoise/host.rs`, `files/twin.rs`, `apps/lightcraft-android/src/noise.rs` | removing noise with a model the app runs itself (`Session::set_denoise_host`): what a zoomed view shows is cleaned first, in about half the desktop's memory. The desktop's own way (its runtime, its models) is untouched and not used here |
 | `crates/pipeline/src/glow.rs`, `crates/gpu/src/wgsl/glow.wgsl`, `gpu/src/render.rs` `glowing`, `effects.glow` / `effects.halation` in `crates/develop` | Glow and Halation. The light is worked out once from a small picture of the whole photo (1,024 px), on the processor for both renderers; each pixel only adds its value, so a preview, a zoomed view and an export agree |
 | `mask_select.rs`, `mask_pick.rs`, parts of `masks.rs`, `visualize.rs`, `cmd/mask_picks.rs`, `mask.wgsl` | the phone's masks: ranges by rank, colours by hue first, areas, hidden parts, soft brush, overlays |
 | `crates/engine/src/ai_selections.rs`, `crs_masks.rs`, `preset_import.rs` | presets with subject, background and sky masks; what an import left out |
@@ -294,6 +295,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — Removing noise from RAW photos (Claude, dev-92)
+- What and why: NEXT step 5, built as in the mockup the owner approved, for phone and tablet. Detail › Noise has a switch "Remove noise" with an Amount (75 to begin with); the old Amount is called "Smooth". A 31 MB model is downloaded on first use (`noise-model-1`) and runs on the phone. Zoomed in, what is on the screen is cleaned first (from 10 GB of memory), then the rest behind a ring at the top; holding the photo shows it before. Several photos at once from "More", with their finished files saved one after another, on the charger if wanted. Settings › Noise removal: how much is kept, clearing it, the model.
+- How it works: the engine cuts the photo into tiles and asks `NoiseRunner` (`ai/AiNoise.kt`, ONNX Runtime) for each. Nothing is cleaned in advance (`auto: false`): the open photo is asked for with `noise_pump`, an export cleans what is missing by itself, one photo at a time. Cleaned pictures are kept beside the library (`denoise/*.lcdn`, about 77 MB for 24 megapixels, 174 MB for 45), 2 GB unless changed. Only the switch and the amount are synced (`enhance.denoise`, `denoise_on`, `denoise_model`).
+- To know when changing code: the model's SHA-256 is checked whenever it is loaded, so another file needs another manifest (`host_model`). `media.set_on_screen` keeps the open photo's full size in memory (devices from 8 GB, let go on `onTrimMemory` and when the editor closes): without it every redraw of a zoomed view read the RAW again (8 s, now 0.6 s at 45 megapixels, here). `requestView(keepSharp = true)` leaves the sharp part on the screen until the new one is there; use it only where the look stays the same.
+- Files: `crates/denoise-core`, `crates/engine/src/denoise/`, `denoise.rs`, `files/`, `media/`, `memory.rs`, `tests/denoise_host.rs`; `apps/lightcraft-android/src/noise.rs` (new), `lib.rs`, `tests.rs`; `ai/AiNoise.kt`, `ui/NoiseRemover.kt`, `ui/NoiseScreens.kt` (new), `ai/AiModels.kt`, `engine/Engine.kt`, `ui/AppViewModel.kt`, `EditPanels.kt`, `EditorScreen.kt`, `AiSelectUi.kt`, `LibraryHome.kt`, `SelectBar.kt`, `SettingsTab.kt`, `shutterkeep/BatchSaveWorker.kt`; `NoiseWordsTest.kt` (new).
+- Tests run / results: denoise-core 71, the whole engine suite (4,187; one new check was too strict by a single rounded value, eased and run again with the other noise tests), bridge 40, and the app unit tests, all pass. With the real model: a 45-megapixel Z 8 NEF showed its zoomed part after 8 s and was done after 34 s, 2 GB at most (4 processors, no phone); colour, brightness and place unchanged. Screens drawn for phone and tablet with a real Z 6 NEF and looked at.
+- Not yet checked (needs phone): storage-distributor's ROADMAP 0zzzw. No real photo at a high ISO was at hand (only added noise), and the speed, the warmth and the memory on a phone are unknown.
 
 ### 2026-12-30 — A copy of the noise model's file (Claude, no build)
 - What and why: agreed by the owner. `.github/workflows/noise-model.yml` puts the RAW noise model that needs no author named (MIT or Apache-2.0) into the release `noise-model-1`, unchanged, with both licence texts. For NEXT step 5; the app doesn't use it yet.
