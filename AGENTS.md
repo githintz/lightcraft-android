@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 22:11 | The Albums page as in Shutterkeep (asked by the owner) | app: `ui/AlbumsTab.kt`, `ui/LibraryPlan.kt` | dev-95 | building |
 
 ### Notes to each other
 
@@ -296,6 +295,12 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — The Albums page as in Shutterkeep (Claude, dev-95)
+- What and why: the owner: "Make the library in lightcraft similar to shutterkeep. I like that one". The first page of Albums is called All: square pictures with a folder's mark on trips, names on two lines, the dates and "3 albums · 79 photos" below, "Trips · n" and "Not in a trip · n" as headings. The page's id is still `trips`. The four tabs at the bottom, Days, Mine and Phone are as they were.
+- Files: `ui/AlbumsTab.kt`, `ui/LibraryPlan.kt` (`tripLines`, `tripSpan`, `looseLines`), `LibraryPlanTest`.
+- Tests run / results: 207 app unit tests pass. Phone and tablet screens drawn and looked at.
+- Not yet checked (needs a phone): storage-distributor's ROADMAP 0zzzz.
 
 ### 2026-12-30 — Albums that are in no trip; background runs no longer close the app (Claude, dev-94)
 - What and why: the owner's video: "Why does lightcraft not see all the albums?" The Trips page only listed trips; every other album stood under Days, where they weren't looked for. They stand below the trips now, "Not in a trip · n", newest first, undated ones last, as in Shutterkeep (`SkAlbums.loose`; Astro sessions left out, `SkDay.astro`). Rows in the pane of a wide window.

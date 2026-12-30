@@ -57,6 +57,18 @@ class LibraryPlanTest {
     }
 
     @Test
+    fun `a trip and an album say under their pictures what is in them`() {
+        val a = LocalDate.of(2024, 7, 11); val b = LocalDate.of(2024, 7, 14)
+        val zurich = SkTrip("t", "Zurich", listOf(SkDay("a", "x", a, emptyList()), SkDay("b", "x", b, emptyList())), false)
+        assertEquals(listOf("11 to 14 Jul 2024", "2 albums · 1,079 photos"), LibraryPlan.tripLines(zurich, 1079, today))
+        assertEquals(listOf("11 to 14 Jul", "2 albums · 1 photo"), LibraryPlan.tripLines(zurich, 1, LocalDate.of(2024, 12, 1)))
+        assertEquals(listOf("0 albums · 0 photos"), LibraryPlan.tripLines(SkTrip("e", "New", emptyList(), true), 0, today))
+        assertEquals(listOf("11 Jul 2024", "5 photos"), LibraryPlan.looseLines(SkDay("a", SkAlbums.dayText(a) + " · Festival", a, emptyList()), 5, today))
+        assertEquals(listOf("5 photos"), LibraryPlan.looseLines(SkDay("a", SkAlbums.dayText(a), a, emptyList()), 5, today))
+        assertEquals(listOf("5 photos"), LibraryPlan.looseLines(SkDay("u", "Aran Islands", null, emptyList()), 5, today))
+    }
+
+    @Test
     fun `days open at the newest year, not at the albums with no date`() {
         val years = listOf(SkYear(2026, emptyList()), SkYear(2025, emptyList()), SkYear(null, emptyList()))
         assertEquals(2026, LibraryPlan.daysYear(years, 0).year)

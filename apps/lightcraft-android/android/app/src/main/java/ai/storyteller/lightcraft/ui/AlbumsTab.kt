@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -75,7 +77,7 @@ fun dayLine(vm: AppViewModel, d: SkDay): String =
     (listOf(LibraryPlan.photoCount(vm.tiles(d))) + vm.skAlbums?.tripsOf(d.album).orEmpty().map { it.name }).joinToString(" · ")
 
 /** The albums' pages, as they are chosen between. */
-private val pageNames = listOf("trips" to "Trips", "days" to "Days", "mine" to "Mine", "phone" to "Phone")
+private val pageNames = listOf("trips" to "All", "days" to "Days", "mine" to "Mine", "phone" to "Phone")
 
 /** What the Albums tab can do besides showing: its + and the phone's photos. */
 class AlbumActions(
@@ -131,17 +133,18 @@ private fun <T> LazyListScope.covers(list: List<T>, across: Int, key: (T) -> Any
     }
 }
 
-/** An album as its picture, its name and a line. */
+/** An album as a square picture with its name and what is in it, as in Shutterkeep; [trip]: with a folder's mark. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RowScope.Cover(title: String, line: String, badge: String?, onLongClick: (() -> Unit)?, onClick: () -> Unit, picture: @Composable (Modifier) -> Unit) {
-    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).combinedClickable(role = Role.Button, onLongClickLabel = onLongClick?.let { "Options" }, onLongClick = onLongClick, onClick = onClick)) {
+private fun RowScope.Cover(title: String, lines: List<String>, trip: Boolean = false, badge: String? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit, picture: @Composable (Modifier) -> Unit) {
+    Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).combinedClickable(role = Role.Button, onLongClickLabel = onLongClick?.let { "Options" }, onLongClick = onLongClick, onClick = onClick)) {
         Box {
-            picture(Modifier.fillMaxWidth().height(108.dp).clip(RoundedCornerShape(14.dp)))
-            badge?.let { LkText(it, Modifier.padding(8.dp).background(Lk.shade, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 3.dp), size = 12, color = Lk.onFill, weight = FontWeight.SemiBold) }
+            picture(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)))
+            if (trip) Box(Modifier.padding(6.dp).background(Lk.shade, CircleShape).padding(5.dp)) { LkIcon(LkIcon.Folder, null, tint = Lk.onFill, size = 16.dp) }
+            badge?.let { LkText(it, Modifier.align(Alignment.BottomStart).padding(6.dp).background(Lk.shade, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 3.dp), size = 12, color = Lk.onFill, weight = FontWeight.SemiBold) }
         }
-        LkText(title, Modifier.padding(top = 7.dp, start = 2.dp), weight = FontWeight.SemiBold, lines = 1)
-        LkText(line, Modifier.padding(start = 2.dp, bottom = 2.dp), size = 13, color = Lk.dim, lines = 1)
+        LkText(title, Modifier.padding(top = 6.dp, start = 2.dp), weight = FontWeight.SemiBold, lines = 2)
+        lines.forEachIndexed { i, l -> LkText(l, Modifier.padding(start = 2.dp, bottom = if (i == lines.lastIndex) 2.dp else 0.dp), size = 13, color = Lk.dim, lines = 1) }
     }
 }
 
@@ -177,28 +180,24 @@ private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
     val a = vm.skAlbums ?: return NoAlbums(vm, actions, "trips")
     val none: @Composable () -> Unit = { LkEmpty("No trips yet", "A trip keeps the days of one journey together.", Modifier.fillMaxWidth(), "New trip" to { vm.tripDays = TripDaysEdit(null) }) }
     if (a.trips.isEmpty() && a.loose.isEmpty()) return none()
-    fun line(t: SkTrip): String {
-        val span = SkAlbums.span(t.first, t.last)
-        val year = t.last?.year?.takeIf { it != LocalDate.now().year && t.first?.year == it }
-        return listOf(if (span.isEmpty() || year == null) span else "$span $year", "%,d".format(vm.tiles(t.days))).filter { it.isNotEmpty() }.joinToString(" · ")
-    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val across = (maxWidth.value / 176f).toInt().coerceAtLeast(2)
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
-            if (a.trips.isEmpty()) item(key = "none") { none() }
+            fun heading(key: String, text: String, n: Int) = item(key = key) {
+                LkText("$text · %,d".format(n), Modifier.padding(start = 16.dp, top = if (pane) 14.dp else 4.dp, bottom = if (pane) 4.dp else 10.dp).semantics { heading() }, weight = FontWeight.SemiBold)
+            }
+            if (a.trips.isEmpty()) item(key = "none") { none() } else heading("h:trips", "Trips", a.trips.size)
             if (pane) items(a.trips, key = { it.id }) { t ->
-                AlbumRow({ AlbumPicture(vm, t.cover, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, t.name, line(t), on = vm.view.trip == t.id, pane = true, onLongClick = { vm.tripMenu = t }) { vm.showTrip(t) }
+                AlbumRow({ AlbumPicture(vm, t.cover, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, t.name, listOf(LibraryPlan.tripSpan(t), "%,d".format(vm.tiles(t.days))).filter { it.isNotEmpty() }.joinToString(" · "), on = vm.view.trip == t.id, pane = true, onLongClick = { vm.tripMenu = t }) { vm.showTrip(t) }
             } else covers(a.trips, across, { it.id }) { t ->
-                Cover(t.name, line(t), if (t.growing) "Adding new days" else null, { vm.tripMenu = t }, { vm.showTrip(t) }) { m -> AlbumPicture(vm, t.cover, m) }
+                Cover(t.name, LibraryPlan.tripLines(t, vm.tiles(t.days)), trip = true, badge = if (t.growing) "Adding new days" else null, onLongClick = { vm.tripMenu = t }, onClick = { vm.showTrip(t) }) { m -> AlbumPicture(vm, t.cover, m) }
             }
             // the rest of the library's albums, as Shutterkeep lists them below its folders
-            if (a.loose.isNotEmpty()) item(key = "loose") {
-                LkLabel("Not in a trip · %,d".format(a.loose.size), Modifier.padding(start = 16.dp, top = if (pane) 14.dp else 4.dp, bottom = if (pane) 4.dp else 10.dp))
-            }
+            if (a.loose.isNotEmpty()) heading("h:loose", "Not in a trip", a.loose.size)
             if (pane) items(a.loose, key = { "l:${it.album}" }) { d ->
                 AlbumRow({ AlbumPicture(vm, d.photos.firstOrNull(), Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, LibraryPlan.looseTitle(d), LibraryPlan.looseLine(d, vm.tiles(d)), on = vm.view.day == d.album && vm.view.trip == null, pane = true, onLongClick = { vm.dayMenu = d to null }) { vm.showDay(d) }
             } else covers(a.loose, across, { "l:${it.album}" }) { d ->
-                Cover(LibraryPlan.looseTitle(d), LibraryPlan.looseLine(d, vm.tiles(d)), null, { vm.dayMenu = d to null }, { vm.showDay(d) }) { m -> AlbumPicture(vm, d.photos.firstOrNull(), m) }
+                Cover(LibraryPlan.looseTitle(d), LibraryPlan.looseLines(d, vm.tiles(d)), onLongClick = { vm.dayMenu = d to null }, onClick = { vm.showDay(d) }) { m -> AlbumPicture(vm, d.photos.firstOrNull(), m) }
             }
         }
     }
@@ -302,7 +301,7 @@ private fun PhoneList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
                 if (pane) items(all, key = { "f:${it.first}" }) { (f, list) ->
                     AlbumRow({ PhonePicture(vm, list.firstOrNull(), Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))) }, name(f), "%,d".format(list.size), on = vm.phoneFolderOpen && vm.deviceAlbum == f, pane = true) { vm.openPhoneFolder(f) }
                 } else covers(all, across, { "f:${it.first}" }) { (f, list) ->
-                    Cover(name(f), LibraryPlan.photoCount(list.size), null, null, { vm.openPhoneFolder(f) }) { m -> PhonePicture(vm, list.firstOrNull(), m) }
+                    Cover(name(f), listOf(LibraryPlan.photoCount(list.size)), onClick = { vm.openPhoneFolder(f) }) { m -> PhonePicture(vm, list.firstOrNull(), m) }
                 }
             }
             item {

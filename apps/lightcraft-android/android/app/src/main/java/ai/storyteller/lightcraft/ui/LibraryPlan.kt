@@ -208,6 +208,21 @@ object LibraryPlan {
     /** An album in no trip, as a picture with two lines: "Basketball", or its day when it has no name. */
     fun looseTitle(d: SkDay, today: LocalDate = LocalDate.now()): String = d.name.ifEmpty { d.day?.let { shortDay(it, today) } ?: d.label }
 
+    /** Under its picture: its day (unless that is its title, or it has none), and how many photos. */
+    fun looseLines(d: SkDay, count: Int, today: LocalDate = LocalDate.now()): List<String> =
+        listOfNotNull(d.day?.takeIf { d.name.isNotEmpty() }?.let { shortDay(it, today) }, photoCount(count))
+
+    /** "11 to 14 Jul 2024", without the year when it is this one; empty without days. */
+    fun tripSpan(t: SkTrip, today: LocalDate = LocalDate.now()): String {
+        val span = SkAlbums.span(t.first, t.last)
+        val year = t.last?.year?.takeIf { it != today.year && t.first?.year == it }
+        return if (span.isEmpty() || year == null) span else "$span $year"
+    }
+
+    /** Under a trip's picture: "11 to 14 Jul 2024" and "3 albums · 79 photos". */
+    fun tripLines(t: SkTrip, count: Int, today: LocalDate = LocalDate.now()): List<String> =
+        listOf(tripSpan(t, today), (if (t.days.size == 1) "1 album" else "${t.days.size} albums") + " · " + photoCount(count)).filter { it.isNotEmpty() }
+
     /** "5 Feb 2022 · 804", "804 photos" when the title is its day already or it has none. */
     fun looseLine(d: SkDay, count: Int, today: LocalDate = LocalDate.now()): String =
         if (d.day == null || d.name.isEmpty()) photoCount(count) else shortDay(d.day, today) + " · " + "%,d".format(count)
