@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | model chosen, its file copied by `noise-model.yml` (the owner's yes, 2026-12-30); mockup next |
+| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | model chosen, its file copied by `noise-model.yml` (the owner's yes, 2026-12-30); mockup waits for the owner |
 
 ### Notes to each other
 
@@ -294,6 +294,12 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — A copy of the noise model's file (Claude, no build)
+- What and why: agreed by the owner. `.github/workflows/noise-model.yml` puts the RAW noise model that needs no author named (MIT or Apache-2.0) into the release `noise-model-1`, unchanged, with both licence texts. For NEXT step 5; the app doesn't use it yet.
+- Files: `.github/workflows/noise-model.yml` (new), `AGENTS.md`.
+- Tests run / results: the release's file downloaded and its fingerprint checked. The job's first run refused what the author's website sent (not the file); the second got it.
+- Not yet checked: nothing.
 
 ### 2026-12-30 — Glow and Halation (Claude, dev-91)
 - What and why: NEXT step 13, started at the owner's word. Two sliders under Dehaze in Effects, 0 to 100. Glow: a soft light around lamps and bright windows, in their colour. Halation: the red edge of old film where bright meets dark. Bright places themselves keep their look, and an evenly bright photo hardly changes. An object that was removed gives no light.
