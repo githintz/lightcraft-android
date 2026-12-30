@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2026-12-30 21:56 | Albums that are in no trip shown under the trips, names lost in Days, a crash in the background (GitHub's test of dev-93) | app: `ui/AlbumsTab.kt`, `ui/LibraryPlan.kt`, `shutterkeep/CloudAlbums.kt`, the workers in `shutterkeep/` and `search/` | dev-94 | building |
 
 ### Notes to each other
 
