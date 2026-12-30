@@ -99,7 +99,9 @@ fun MergeHost(vm: AppViewModel) {
     val desk = vm.merges
     val sideways = LocalConfiguration.current.screenWidthDp >= 840
     CompositionLocalProvider(LocalLibraryLook provides true, LocalSideSheets provides false) {
-        desk.page?.let { MergePage(vm, desk, it) }
+        // (a preview is judged on dark, as in the editor)
+        desk.page?.let { LibraryColours(dark = true) { MergePage(vm, desk, it) } }
+        LibraryColours(dark = vm.editor != null || desk.page != null) {
         desk.status?.let { key -> desk.pending.firstOrNull { it.key == key }?.let { p -> StatusSheet(desk, p, sideways) } }
         desk.undoing?.let { m ->
             val edited by produceState(false, m.photo) { value = vm.photoInfo(m.photo.toULong())?.edited == true }
@@ -108,6 +110,7 @@ fun MergeHost(vm: AppViewModel) {
                 "The ${if (m.hdr) "HDR" else "panorama"} goes to the trash${if (edited) ", together with your edit of it" else ""}. Its ${m.count} photos take their places in the album again.",
                 "Undo merge", { desk.undoing = null },
             ) { desk.undo() }
+        }
         }
     }
     // a merge left to the server says nothing here by itself: looked for while LightCraft is open

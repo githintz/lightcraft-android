@@ -3,7 +3,9 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
 import ai.storyteller.lightcraft.shutterkeep.PhotoStacks
+import ai.storyteller.lightcraft.shutterkeep.AstroPlace
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
+import ai.storyteller.lightcraft.shutterkeep.SkSession
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
 import ai.storyteller.lightcraft.shutterkeep.SkYear
@@ -150,7 +152,10 @@ object LibraryPlan {
 
     /** The grid of [view]: [list] (the library's photos, or the album's, in their order) narrowed to it, stacked, filtered and under headings. */
     fun make(view: LibraryView, list: List<PhotoInfo>, stacks: PhotoStacks, filter: LibraryFilter, order: GridOrder, albums: SkAlbums?, today: LocalDate = LocalDate.now()): LibraryGrid {
-        val own = view.photoIds?.let { ids -> list.filter { it.id in ids } } ?: list
+        val astro = albums?.astro.orEmpty()
+        val own = view.photoIds?.let { ids -> list.filter { it.id in ids } }
+            // (Astro sessions have a tab of their own)
+            ?: if (view.isLibrary && astro.isNotEmpty()) list.filter { it.id.toLong() !in astro } else list
         // (Deleted lists every file: each is restored or deleted for itself)
         val shown = (if (view.kind == "deleted") PhotoStacks.NONE else stacks).arrange(own, order.sortKey == "captureDate")
         val inside = inside(own, shown)
@@ -172,7 +177,12 @@ object LibraryPlan {
             if (filter.passes(p, m, badge)) items += p
         }
         val trip = view.trip?.let { albums?.trip(it) }
-        val sections = if (trip != null) tripSections(trip, items, shown.under, order) else sections(items, order, albums, today)
+        val session = view.session?.let { albums?.session(it) }
+        val sections = when {
+            session != null -> sessionSections(session, items, shown.under)
+            trip != null -> tripSections(trip, items, shown.under, order)
+            else -> sections(items, order, albums, today)
+        }
         return LibraryGrid(view.key, sections.flatMap { it.photos }, sections, shown.badges, shown.under, marks, MarkCounts(shown.items.size, picks, toEdit, edited, hdr, starred), shown.pending)
     }
 
@@ -194,6 +204,39 @@ object LibraryPlan {
             GridSection("trip:${d?.album}", if (d == null) "Other photos" else "Day ${i + 1} · " + dayName(d), photoCount(list.size), list, d?.day)
         }
     }
+
+    /** Under Library on its Albums page: "12 trips · 140 other albums". */
+    fun albumsLine(a: SkAlbums?): String {
+        if (a == null) return "Albums"
+        fun n(k: Int, one: String, many: String) = if (k == 1) "1 $one" else "%,d $many".format(k)
+        return when {
+            a.trips.isEmpty() -> n(a.loose.size, "album", "albums")
+            a.loose.isEmpty() -> n(a.trips.size, "trip", "trips")
+            else -> n(a.trips.size, "trip", "trips") + " · " + n(a.loose.size, "other album", "other albums")
+        }
+    }
+
+    /** A session's folders: "Stacked", "Lights"… */
+    private fun sessionSections(session: SkSession, items: List<PhotoInfo>, under: Map<ULong, ULong>): List<GridSection> {
+        val groupOf = HashMap<ULong, Int>(items.size * 2)
+        session.groups.forEachIndexed { i, g ->
+            g.photos.forEach { id ->
+                groupOf.putIfAbsent(id.toULong(), i)
+                under[id.toULong()]?.let { groupOf.putIfAbsent(it, i) }
+            }
+        }
+        return items.groupBy { groupOf[it.id] ?: session.groups.size }.toSortedMap().map { (i, list) ->
+            val name = session.groups.getOrNull(i)?.name
+            GridSection("astro:$name", name ?: "Other photos", photoCount(list.size), list)
+        }
+    }
+
+    /** Under a session's name: "4 Mar 2024", and "Stacked 2 · Lights 120" ([counts]: what each folder shows). */
+    fun sessionDay(s: SkSession, today: LocalDate = LocalDate.now()): String? = s.day?.let { shortDay(it, today) }
+
+    fun sessionLine(s: SkSession, counts: List<Int>): String =
+        if (s.groups.size == 1 && s.groups[0].name == AstroPlace.LOOSE) photoCount(counts[0])
+        else s.groups.zip(counts).joinToString(" · ") { (g, n) -> "${g.name} %,d".format(n) }
 
     /** "Sat 26 December", and "· Venice" when its folder says more. */
     fun dayName(d: SkDay): String {
@@ -314,22 +357,30 @@ object LibraryPlan {
         val badges: Map<ULong, String> = emptyMap(),
     )
 
-    /** The desk of [all] photos; [linked]: those of the Shutterkeep library, [filed]: those with a saved edit (null: not known yet). */
-    fun desk(all: List<PhotoInfo>, stacks: PhotoStacks, linked: Set<Long>, filed: Set<Long>?): Desk {
+    /** The desk of [all] photos; [linked]: those of the Shutterkeep library, [filed]: those with a saved edit (null: not known yet); [astro]: those of Astro sessions, whose picks wait on their own pages and whose edits show here like any. */
+    fun desk(all: List<PhotoInfo>, stacks: PhotoStacks, linked: Set<Long>, filed: Set<Long>?, astro: Set<Long> = emptySet()): Desk {
         val shown = stacks.arrange(all, true)
         val inside = inside(all, shown)
         var c = MarkCounts(all = shown.items.size)
         val todo = ArrayList<PhotoInfo>()
         val done = ArrayList<PhotoInfo>()
+        var apart = 0
+        var edited = 0
         for (p in shown.items) {
             val m = marksOf(p, inside[p.id].orEmpty())
+            if (p.id.toLong() in astro) {
+                apart++
+                if (m.edited) done += p
+                continue
+            }
+            if (m.edited) edited++
             if (m.pick) c = c.copy(picks = c.picks + 1)
             if (m.pick && !m.edited) todo += p
             if (m.edited) done += p
             if (m.stars > 0) c = c.copy(starred = c.starred + 1)
             if (shown.badges[p.id]?.startsWith("HDR") == true) c = c.copy(hdr = c.hdr + 1)
         }
-        c = c.copy(toEdit = todo.size, edited = done.size)
+        c = c.copy(all = c.all - apart, toEdit = todo.size, edited = edited)
         val byEdit = done.sortedByDescending { it.modified ?: it.imported }
         val unfiled = if (filed == null) emptyList() else byEdit.filter { it.edited && it.id.toLong() in linked && it.id.toLong() !in filed }
         val cameras = all.groupingBy { it.camera }.eachCount().filterKeys { it.isNotBlank() }.toList().sortedByDescending { it.second }

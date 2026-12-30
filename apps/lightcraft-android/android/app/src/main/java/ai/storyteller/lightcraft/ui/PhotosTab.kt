@@ -326,7 +326,7 @@ internal fun SectionHeading(vm: AppViewModel, s: GridSection) {
 @Composable
 fun ChoiceMark(on: Boolean, modifier: Modifier = Modifier) {
     Box(
-        modifier.size(22.dp).background(if (on) Lk.main else Lk.shade.copy(alpha = 0.35f), CircleShape).then(if (on) Modifier else Modifier.border(2.dp, Lk.text, CircleShape)),
+        modifier.size(22.dp).background(if (on) Lk.main else Lk.shade.copy(alpha = 0.35f), CircleShape).then(if (on) Modifier else Modifier.border(2.dp, Lk.onShade, CircleShape)),
         contentAlignment = Alignment.Center,
     ) { if (on) LkIcon(LkIcon.Check, "Chosen", tint = Lk.onMain, size = 15.dp) }
 }
@@ -387,7 +387,7 @@ fun PhotoTile(photo: PhotoInfo, vm: AppViewModel, modifier: Modifier, small: Boo
 @Composable
 private fun TileLabel(text: String, modifier: Modifier) = Text(
     text,
-    color = Lk.text,
+    color = Lk.onShade,
     fontFamily = Inter,
     fontSize = 11.sp,
     fontWeight = FontWeight.SemiBold,
@@ -420,7 +420,7 @@ private fun androidx.compose.foundation.layout.BoxScope.TileMarksView(m: TileMar
     }
     if (m.pick || m.reject) {
         Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(dot).background(Lk.shade, CircleShape), contentAlignment = Alignment.Center) {
-            if (m.pick) LkIcon(LkIcon.Flag, "Pick", size = dot * 0.6f, solid = true) else LkIcon(LkIcon.Close, "Rejected", tint = Lk.problem, size = dot * 0.6f)
+            if (m.pick) LkIcon(LkIcon.Flag, "Pick", tint = Lk.onShade, size = dot * 0.6f, solid = true) else LkIcon(LkIcon.Close, "Rejected", tint = Lk.problemOnShade, size = dot * 0.6f)
         }
     }
 }
@@ -471,7 +471,7 @@ private fun DateHandleBar(list: LazyListState, grid: LibraryGrid, rows: GridRows
             Box(Modifier.fillMaxHeight().width(180.dp)) {
                 remember(marks, rows, apart) { DateHandle.years(marks, rows.items, apart) }.forEach { (year, p) ->
                     Box(Modifier.align(Alignment.TopEnd).padding(end = 48.dp).offset { IntOffset(0, (p * way + 8.dp.toPx()).roundToInt()) }.background(Lk.shade, RoundedCornerShape(13.dp)).padding(horizontal = 11.dp, vertical = 4.dp)) {
-                        LkText("$year", size = 13, weight = FontWeight.SemiBold)
+                        LkText("$year", size = 13, color = Lk.onShade, weight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -304,6 +304,23 @@ class ArchiveCopyTest {
     }
 
     @Test
+    fun `a server that ends without an answer says why, and one that stays silent is noticed`() {
+        val phone = Phone()
+        phone.plan(ArchivePlan())
+        copier().failed("Google said no")
+        phone.status().work!!.let { assertEquals(ArchiveState.STOPPED to "Google said no", it.state to it.error) }
+        // it goes on as if nothing had been
+        assertEquals(ArchiveState.DONE, copier().run().state)
+        assertNull(phone.status().work!!.error)
+
+        val hour = 3600_000L
+        val tomorrow = ArchiveWork(ArchiveState.TOMORROW, at = 10 * hour, until = 20 * hour)
+        assertEquals(listOf(false, false, true), listOf(19, 26, 28).map { tomorrow.overdue(it * hour) })
+        assertEquals(listOf(false, true), listOf(16, 18).map { ArchiveWork(ArchiveState.COPYING, at = 10 * hour).overdue(it * hour) })
+        assertFalse(ArchiveWork(ArchiveState.DONE, at = 0).overdue(1000 * hour))
+    }
+
+    @Test
     fun `a copy that arrives damaged is thrown away and named`() {
         val phone = Phone(mapOf("Photos/2025/2025-01-01/one.NEF" to 5000))
         phone.plan(ArchivePlan())

@@ -3,9 +3,12 @@ package ai.storyteller.lightcraft
 import ai.storyteller.lightcraft.ui.AppViewModel
 import ai.storyteller.lightcraft.ui.LightcraftRoot
 import ai.storyteller.lightcraft.ui.LightcraftTheme
+import ai.storyteller.lightcraft.ui.Lk
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -39,9 +42,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // always dark, whatever the system theme: light status icons on the dark bars
+        // (the bars' signs follow what is under them: LightcraftRoot)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        // the library's own background before its first frame
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        if (Lk.light(night)) window.setBackgroundDrawable(ColorDrawable(0xFFF7F7F5.toInt()))
         // back from the camera app after the system closed LightCraft meanwhile
         shot = savedInstanceState?.getString(SHOT)?.let(::File)
         if (savedInstanceState == null) importShared(intent)

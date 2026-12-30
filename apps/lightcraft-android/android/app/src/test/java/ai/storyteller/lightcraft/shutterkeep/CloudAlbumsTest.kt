@@ -51,8 +51,9 @@ class CloudAlbumsTest {
         // an Edited folder holds versions, not a day album; a video isn't a LightCraft photo
         assertNull(a.day("a13e"))
         assertEquals(listOf(3L), a.day("a13")!!.photos)
-        assertEquals("Andromeda 3 › Lights", a.day("lights")!!.label)
-        assertEquals(LocalDate.parse("2024-08-10"), a.day("lights")!!.day)
+        // Astro sessions have a page of their own
+        assertNull(a.day("lights"))
+        assertEquals(setOf(5L), a.astro)
     }
 
     @Test
@@ -69,9 +70,37 @@ class CloudAlbumsTest {
         // (an album of videos only has nothing LightCraft shows)
         assertEquals(listOf("a13", "a12", "a24", "london", "aran"), a.loose.map { it.album })
         assertEquals(listOf("", "Venice", "New Year", "London 27112023", "Aran Islands"), a.loose.map { it.name })
-        assertTrue(a.day("lights")!!.astro)
+        assertEquals(listOf("Andromeda 3"), a.sessions.map { it.name })
         f.create("Venice 2025", listOf("a13", "a12"), now = 1)
         assertEquals(listOf("a24", "london", "aran"), SkAlbums.build(all, f, (photoOf + mapOf("q1" to 6L, "q2" to 7L))::get, now = 0).loose.map { it.album })
+    }
+
+    @Test
+    fun `Astro sessions are found from their folders as Shutterkeep finds them`() {
+        val s = "Astro/2024-03-04 Orion"
+        val folders = listOf(
+            "$s/Lights", "$s/Lights/Rejected", "$s/Darks", "$s/Stacked", "$s/Edited", s,
+            "Photos/Astrophotography/2023/2023-08-12 Perseids/Lights 2", "astro/Milky Way/Processing", "Astro", "Astro/2024-05-01 Moon/Edited",
+            "Photos/2024/2024-03-04 Astro evening", "Astronomy club/2024-01-01",
+        ).mapIndexed { i, p -> album("f$i", p) }
+        val items = folders.mapIndexed { i, f -> item("i$i", f, name = if (f.name == "Edited") "i$i.jpg" else "i$i.NEF") }
+        val m = MediaLibrary.of(items, folders.map { it.copy(count = 1) }, 1)
+        val a = SkAlbums.build(m, AlbumFolders(), { it.drop(1).toLong() + 100 }, now = 0)
+        assertEquals(listOf("Orion", "Perseids", "In no session", "Milky Way"), a.sessions.map { it.name })
+        val orion = a.sessions[0]
+        assertEquals(LocalDate.parse("2024-03-04"), orion.day)
+        // the stacked picture first, the calibration frames and the left out subs last; `Edited` files aren't LightCraft's to show, but say how far it got
+        assertEquals(listOf("Stacked", "In the session folder", "Lights", "Darks", "Lights, rejected"), orion.groups.map { it.name })
+        assertEquals(AstroState.EDITED, orion.state)
+        assertEquals(103L, orion.cover)
+        assertEquals(AstroState.TAKEN, a.sessions[1].state)
+        assertEquals(AstroState.PROCESSING, a.sessions.last().state)
+        // folders only named like it are albums as any other
+        assertEquals(setOf("f10", "f11"), a.years.flatMap { it.days }.map { it.album }.toSet())
+        assertTrue(a.astro.none { it == 110L || it == 111L } && 108L in a.astro)
+        // a trip that was given one of a session's folders keeps it
+        val f = AlbumFolders().apply { create("Night", listOf("f0"), now = 1) }
+        assertEquals(1, SkAlbums.build(m, f, { it.drop(1).toLong() + 100 }, now = 0).trips.single().photoCount)
     }
 
     @Test

@@ -107,19 +107,19 @@ fun DuplicateDialog(vm: AppViewModel) {
     val n = q.photos.size
     AlertDialog(
         onDismissRequest = { q.answer(null) },
-        containerColor = Lc.dialog,
-        title = { Text(if (n == 1) "This photo is in LightCraft already" else "These $n photos are in LightCraft already", fontFamily = Inter, color = Lc.text, fontSize = 18.sp) },
+        containerColor = Ls.dialog,
+        title = { Text(if (n == 1) "This photo is in LightCraft already" else "These $n photos are in LightCraft already", fontFamily = Inter, color = Ls.text, fontSize = 18.sp) },
         text = {
             LazyVerticalGrid(GridCells.Adaptive(64.dp), Modifier.heightIn(max = 260.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(q.photos, key = { it.id }) { p ->
                     val thumb by produceState(vm.peekDeviceThumbnail(p), p.id) { vm.deviceThumbnail(p)?.let { value = it } }
-                    Box(Modifier.aspectRatio(1f).background(Lc.cell)) { thumb?.let { Image(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) } }
+                    Box(Modifier.aspectRatio(1f).background(Ls.cell)) { thumb?.let { Image(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) } }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { q.answer(true) }) { Text("Import duplicate", fontFamily = Inter, color = Lc.selected) } },
+        confirmButton = { TextButton(onClick = { q.answer(true) }) { Text("Import duplicate", fontFamily = Inter, color = Ls.selected) } },
         dismissButton = {
-            TextButton(onClick = { q.answer(if (q.all) null else false) }) { Text(if (q.all) "Cancel" else "Skip import", fontFamily = Inter, color = Lc.text) }
+            TextButton(onClick = { q.answer(if (q.all) null else false) }) { Text(if (q.all) "Cancel" else "Skip import", fontFamily = Inter, color = Ls.text) }
         },
     )
 }
@@ -137,18 +137,18 @@ fun DeviceDeletionHost(vm: AppViewModel, asking: Boolean, onAsked: () -> Unit) {
         val many = n > AppViewModel.DELETE_BATCH
         AlertDialog(
             onDismissRequest = onAsked,
-            containerColor = Lc.dialog,
-            title = { Text(if (n == 1) "Delete 1 photo from this phone?" else "Delete $n photos from this phone?", fontFamily = Inter, color = Lc.text, fontSize = 18.sp) },
+            containerColor = Ls.dialog,
+            title = { Text(if (n == 1) "Delete 1 photo from this phone?" else "Delete $n photos from this phone?", fontFamily = Inter, color = Ls.text, fontSize = 18.sp) },
             text = {
                 Column {
-                    Text(if (n == 1) "The original of this photo is deleted from your phone." else "The originals of these $n photos are deleted from your phone.", fontFamily = Inter, color = Lc.textDim)
-                    Text("They can't be brought back.", fontFamily = Inter, color = Lc.text, modifier = Modifier.padding(top = 8.dp))
+                    Text(if (n == 1) "The original of this photo is deleted from your phone." else "The originals of these $n photos are deleted from your phone.", fontFamily = Inter, color = Ls.textDim)
+                    Text("They can't be brought back.", fontFamily = Inter, color = Ls.text, modifier = Modifier.padding(top = 8.dp))
                     if (many) {
-                        Text("Your phone asks you to confirm each batch of up to ${AppViewModel.DELETE_BATCH}.", fontFamily = Inter, color = Lc.textDim, modifier = Modifier.padding(top = 8.dp))
+                        Text("Your phone asks you to confirm each batch of up to ${AppViewModel.DELETE_BATCH}.", fontFamily = Inter, color = Ls.textDim, modifier = Modifier.padding(top = 8.dp))
                     } else {
                         Row(Modifier.padding(top = 8.dp).fillMaxWidth().toggleable(dontAsk, role = Role.Checkbox) { dontAsk = it }, verticalAlignment = Alignment.CenterVertically) {
-                            MdIcon(if (dontAsk) MdIcon.CheckBox else MdIcon.CheckBoxOutline, null, tint = if (dontAsk) Lc.check else Lc.text)
-                            Text("Don't ask again", fontFamily = Inter, color = Lc.text, modifier = Modifier.padding(start = 10.dp))
+                            MdIcon(if (dontAsk) MdIcon.CheckBox else MdIcon.CheckBoxOutline, null, tint = if (dontAsk) Ls.check else Ls.text)
+                            Text("Don't ask again", fontFamily = Inter, color = Ls.text, modifier = Modifier.padding(start = 10.dp))
                         }
                     }
                 }
@@ -160,7 +160,7 @@ fun DeviceDeletionHost(vm: AppViewModel, asking: Boolean, onAsked: () -> Unit) {
                     vm.startDeviceDelete()
                 }) { Text("Continue", fontFamily = Inter, color = Lc.reject) }
             },
-            dismissButton = { TextButton(onClick = onAsked) { Text("Cancel", fontFamily = Inter, color = Lc.text) } },
+            dismissButton = { TextButton(onClick = onAsked) { Text("Cancel", fontFamily = Inter, color = Ls.text) } },
         )
     }
     val d = vm.deviceDeletion ?: return
@@ -180,19 +180,19 @@ fun DeviceDeletionHost(vm: AppViewModel, asking: Boolean, onAsked: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = { vm.closeDeviceDeletion() },
-        containerColor = Lc.dialog,
-        title = { Text(if (d.stopped) "Deletion stopped" else "Deletion complete", fontFamily = Inter, color = Lc.text, fontSize = 18.sp) },
+        containerColor = Ls.dialog,
+        title = { Text(if (d.stopped) "Deletion stopped" else "Deletion complete", fontFamily = Inter, color = Ls.text, fontSize = 18.sp) },
         text = {
             Column {
-                Text("${d.deleted} of ${d.uris.size} photos deleted.", fontFamily = Inter, color = Lc.text)
+                Text("${d.deleted} of ${d.uris.size} photos deleted.", fontFamily = Inter, color = Ls.text)
                 if (d.stopped) {
-                    Text("Stopped after ${d.batch} of ${d.batches.size} batches.", fontFamily = Inter, color = Lc.textDim, modifier = Modifier.padding(top = 6.dp))
+                    Text("Stopped after ${d.batch} of ${d.batches.size} batches.", fontFamily = Inter, color = Ls.textDim, modifier = Modifier.padding(top = 6.dp))
                 } else if (d.deleted < d.uris.size) {
                     Text("${d.uris.size - d.deleted} couldn't be deleted.", fontFamily = Inter, color = Lc.caution, modifier = Modifier.padding(top = 6.dp))
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { vm.closeDeviceDeletion() }) { Text("Done", fontFamily = Inter, color = Lc.selected) } },
+        confirmButton = { TextButton(onClick = { vm.closeDeviceDeletion() }) { Text("Done", fontFamily = Inter, color = Ls.selected) } },
     )
 }
 
@@ -333,8 +333,8 @@ private fun GroupHeading(label: String, count: Int, onClick: (() -> Unit)?) {
             .padding(top = 2.dp, bottom = 1.5.dp).height(36.5.dp).padding(start = 12.2.dp, end = 8.3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, modifier = Modifier.weight(1f).semantics { heading() })
-        Text("$count", color = Lc.textDim, fontFamily = Inter, fontSize = 17.sp)
+        Text(label, color = Ls.text, fontFamily = Inter, fontSize = 17.sp, modifier = Modifier.weight(1f).semantics { heading() })
+        Text("$count", color = Ls.textDim, fontFamily = Inter, fontSize = 17.sp)
     }
 }
 
@@ -346,7 +346,7 @@ private fun DeviceCell(vm: AppViewModel, p: DevicePhoto, modifier: Modifier) {
     val chosen = vm.selecting && p.id in vm.deviceSelected
     Box(
         // (a finger held on it is the grid's: [selectAcross])
-        modifier.background(Lc.cell).clickable(role = Role.Button) { if (vm.selecting) vm.toggleDevice(p) else vm.openDevicePhoto(p) }
+        modifier.background(Ls.cell).clickable(role = Role.Button) { if (vm.selecting) vm.toggleDevice(p) else vm.openDevicePhoto(p) }
             .semantics {
                 selected = chosen
                 onLongClick("Select") {
@@ -360,7 +360,7 @@ private fun DeviceCell(vm: AppViewModel, p: DevicePhoto, modifier: Modifier) {
         if (vm.selecting) {
             Box(
                 Modifier.align(Alignment.TopStart).padding(6.dp).size(22.dp).clip(CircleShape)
-                    .background(if (chosen) Lc.selected else Color.Black.copy(alpha = 0.25f))
+                    .background(if (chosen) Ls.selected else Color.Black.copy(alpha = 0.25f))
                     .border(1.5.dp, Color.White, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { if (chosen) MdIcon(MdIcon.Check, "Selected", tint = Color.White, size = 16.dp) }
@@ -374,15 +374,15 @@ private fun DeviceEmpty(title: String, body: String, action: Pair<String, () -> 
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (big) {
-                LcIcon(LcIcon.Phone, null, tint = Lc.text, size = 100.dp, weight = 0.3f)
+                LcIcon(LcIcon.Phone, null, tint = Ls.text, size = 100.dp, weight = 0.3f)
                 Spacer(Modifier.height(16.dp))
             }
-            Text(title, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, textAlign = TextAlign.Center)
+            Text(title, color = Ls.text, fontFamily = Inter, fontSize = 17.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
-            Text(body, color = Lc.text, fontFamily = Inter, fontSize = 14.sp, textAlign = TextAlign.Center)
+            Text(body, color = Ls.text, fontFamily = Inter, fontSize = 14.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
             Box(
-                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Lc.primary).clickable(role = Role.Button, onClick = action.second).padding(horizontal = 24.dp),
+                Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Ls.primary).clickable(role = Role.Button, onClick = action.second).padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(action.first, color = Color.White, fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 15.sp)
@@ -390,7 +390,7 @@ private fun DeviceEmpty(title: String, body: String, action: Pair<String, () -> 
             second?.let { (label, onClick) ->
                 Text(
                     label,
-                    color = Lc.selected,
+                    color = Ls.selected,
                     fontFamily = Inter,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 8.dp).clip(RoundedCornerShape(6.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),

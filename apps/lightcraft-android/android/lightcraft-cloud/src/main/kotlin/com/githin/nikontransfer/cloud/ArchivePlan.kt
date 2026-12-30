@@ -120,7 +120,19 @@ data class ArchiveWork(
     val device: String = "",
     val deviceName: String = "",
 ) {
+    /**
+     * The server said this and should have been heard of since: it goes on at [until], or it was
+     * copying ([now], and what the plan asks for is still to be done). It is started four times a day.
+     */
+    fun overdue(now: Long): Boolean = when (state) {
+        ArchiveState.TOMORROW -> now - maxOf(until, at) > STARTS_MS
+        ArchiveState.COPYING, ArchiveState.STOPPED -> now - at > STARTS_MS
+        else -> false
+    }
+
     companion object {
+        /** The server's starts are six hours apart; an hour more to read the library and say something. */
+        const val STARTS_MS = 7L * 3600 * 1000
         const val MOST_TROUBLES = 500
     }
 }

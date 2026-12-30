@@ -63,7 +63,7 @@ private fun SkCover(vm: AppViewModel, photo: Long?) {
     }
     SkTile {
         val img = image
-        if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else LcIcon(LcIcon.Photos, null, tint = Lc.icon, size = 24.dp)
+        if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else LcIcon(LcIcon.Photos, null, tint = Ls.icon, size = 24.dp)
     }
 }
 
@@ -71,7 +71,7 @@ private fun SkCover(vm: AppViewModel, photo: Long?) {
 private fun SkLink(text: String, onClick: () -> Unit) {
     Text(
         text,
-        color = Lc.selected,
+        color = Ls.selected,
         fontFamily = Inter,
         fontSize = 14.sp,
         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(start = 84.dp, top = 10.dp, bottom = 10.dp),
@@ -92,8 +92,8 @@ fun TripMenus(vm: AppViewModel) {
                 SkCover(vm, t.cover)
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Text(t.name, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Trip from Shutterkeep · ${days(t.days.size)}", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+                    Text(t.name, color = Ls.text, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Trip from Shutterkeep · ${days(t.days.size)}", color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }
             SheetDivider()
@@ -104,7 +104,7 @@ fun TripMenus(vm: AppViewModel) {
             SheetRow(null, "Delete trip", detail = "Photos stay") { close(); vm.deleteTrip(t) }
             Text(
                 "Changes are saved to your library, so Shutterkeep and Shutterlink show them too.",
-                color = Lc.textDim,
+                color = Ls.textDim,
                 fontFamily = Inter,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(16.dp),
@@ -118,13 +118,13 @@ fun TripMenus(vm: AppViewModel) {
                 SkCover(vm, d.photos.firstOrNull())
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Text(d.label, color = Lc.text, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Day album · ${count(vm.tiles(d))} photos", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+                    Text(d.label, color = Ls.text, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Day album · ${count(vm.tiles(d))} photos", color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }
             Text(
                 "Day albums hold the real files, so renaming them or moving photos between days is done in Shutterkeep.",
-                color = Lc.text,
+                color = Ls.text,
                 fontFamily = Inter,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -168,38 +168,38 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
     }
     LcSheet(onDismiss) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            BarButton(MdIcon.Close, "Close", size = 48.dp, tint = Lc.text, onClick = onDismiss)
-            Text(trip?.let { "Days of ${it.name}" } ?: "New trip", color = Lc.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.weight(1f))
+            BarButton(MdIcon.Close, "Close", size = 48.dp, tint = Ls.text, onClick = onDismiss)
+            Text(trip?.let { "Days of ${it.name}" } ?: "New trip", color = Ls.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.weight(1f))
         }
         if (trip == null) {
             OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name", fontFamily = Inter) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         }
         val photos = list.filter { it.album in picked }.sumOf { vm.tiles(it) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text("Days in this trip", color = Lc.text, fontFamily = Inter, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            Text("${picked.size} picked · ${count(photos)} photos", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+            Text("Days in this trip", color = Ls.text, fontFamily = Inter, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Text("${picked.size} picked · ${count(photos)} photos", color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp)
         }
-        if (list.isEmpty()) Text("No day albums yet.", color = Lc.textDim, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
+        if (list.isEmpty()) Text("No day albums yet.", color = Ls.textDim, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
         list.take(shown).forEach { d ->
             val on = d.album in picked
             Row(
                 Modifier.fillMaxWidth().height(56.dp).clickable(role = Role.Checkbox) { picked = if (on) picked - d.album else picked + d.album }.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlyphIcon(if (on) MdIcon.CheckBox else MdIcon.CheckBoxOutline, null, tint = if (on) Lc.selected else Lc.text, size = 24.dp)
+                GlyphIcon(if (on) MdIcon.CheckBox else MdIcon.CheckBoxOutline, null, tint = if (on) Ls.selected else Ls.text, size = 24.dp)
                 Spacer(Modifier.width(14.dp))
                 Box(Modifier.size(40.dp)) { SkCoverSmall(vm, d.photos.firstOrNull()) }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(d.day?.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault()))?.let { day -> d.name.let { if (it.isEmpty()) day else "$day · $it" } } ?: d.label, color = Lc.text, fontFamily = Inter, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${count(vm.tiles(d))} photos" + a.tripsOf(d.album).filter { it.id != trip?.id }.firstOrNull()?.let { " · in ${it.name}" }.orEmpty(), color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp)
+                    Text(d.day?.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault()))?.let { day -> d.name.let { if (it.isEmpty()) day else "$day · $it" } } ?: d.label, color = Ls.text, fontFamily = Inter, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${count(vm.tiles(d))} photos" + a.tripsOf(d.album).filter { it.id != trip?.id }.firstOrNull()?.let { " · in ${it.name}" }.orEmpty(), color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp)
                 }
             }
         }
         if (list.size > shown) SkLink("Show older days") { shown += DAYS_SHOWN * 2 }
         if (trip == null) {
             SheetRow(null, "Add new days automatically", detail = null, trailing = { LcSwitch(addNew) }) { addNew = !addNew }
-            Text("Stops after 3 days with no photos.", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp, modifier = Modifier.padding(start = 62.dp, bottom = 8.dp))
+            Text("Stops after 3 days with no photos.", color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp, modifier = Modifier.padding(start = 62.dp, bottom = 8.dp))
         }
         val ok = if (trip == null) name.isNotBlank() && (picked.isNotEmpty() || addNew) else true
         Box(
@@ -208,7 +208,7 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
                 .fillMaxWidth()
                 .height(48.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(if (ok && !vm.tripBusy) Lc.selected else Color(0xFF3A3A3A))
+                .background(if (ok && !vm.tripBusy) Ls.selected else Color(0xFF3A3A3A))
                 .clickable(enabled = ok && !vm.tripBusy, role = Role.Button) {
                     onDismiss()
                     // the trip's days in date order, as Shutterkeep keeps them
@@ -219,7 +219,7 @@ private fun TripDaysSheet(vm: AppViewModel, edit: TripDaysEdit, onDismiss: () ->
         ) {
             Text(if (trip == null) "Make trip" else "Save days", color = Color.Black, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
-        Text("Saved to your library: Shutterkeep and Shutterlink see it too.", color = Lc.textDim, fontFamily = Inter, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+        Text("Saved to your library: Shutterkeep and Shutterlink see it too.", color = Ls.textDim, fontFamily = Inter, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
     }
 }
 

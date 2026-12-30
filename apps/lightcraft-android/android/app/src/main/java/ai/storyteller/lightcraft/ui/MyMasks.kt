@@ -85,14 +85,14 @@ fun SaveMaskDialog(vm: AppViewModel, m: MaskInfo, onDismiss: () -> Unit) {
     val edits = remember(m) { adjustWords(m) }
     val same = vm.presets.any { it.masksOnly && !it.builtin && it.name == name.trim() }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(320.dp).clip(RoundedCornerShape(14.dp)).background(Lc.dialog).verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Column(Modifier.width(320.dp).clip(RoundedCornerShape(14.dp)).background(Ls.dialog).verticalScroll(rememberScrollState()).padding(20.dp)) {
             Text("Save to My masks", color = Color.White, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, modifier = Modifier.semantics { heading() })
             Label("Name", 16)
             Row(Modifier.fillMaxWidth().height(48.dp).background(field, RoundedCornerShape(8.dp)).border(1.dp, line, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicTextField(
                     name, { name = it.take(60) }, singleLine = true,
                     textStyle = TextStyle(color = Color.White, fontFamily = Inter, fontSize = 16.sp),
-                    cursorBrush = SolidColor(Lc.primaryBlue),
+                    cursorBrush = SolidColor(Ls.primaryBlue),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     modifier = Modifier.weight(1f).semantics { contentDescription = "Name" },
                 )
@@ -145,7 +145,7 @@ private fun Fact(what: String, value: String) = Row(Modifier.fillMaxWidth().padd
 private fun Button(text: String, filled: Boolean, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(9.dp)
     Box(
-        modifier.height(46.dp).clip(shape).background(if (!filled) Color.Transparent else if (enabled) Lc.primaryBlue else Color(0xFF2F2F2F))
+        modifier.height(46.dp).clip(shape).background(if (!filled) Color.Transparent else if (enabled) Ls.primaryBlue else Color(0xFF2F2F2F))
             .then(if (filled) Modifier else Modifier.border(1.dp, line, shape))
             .combinedClickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -162,7 +162,7 @@ fun MyMaskRows(vm: AppViewModel, ed: EditorState) {
     Column(Modifier.heightIn(max = 236.dp).verticalScroll(rememberScrollState())) {
         mine.forEach { p ->
             Row(
-                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 7.8.dp).fillMaxWidth().height(50.dp).clip(RoundedCornerShape(7.dp)).background(Lc.panelButton)
+                Modifier.padding(start = 16.dp, end = 16.dp, bottom = 7.8.dp).fillMaxWidth().height(50.dp).clip(RoundedCornerShape(7.dp)).background(Ls.panelButton)
                     .combinedClickable(
                         role = Role.Button, onLongClickLabel = "Rename or delete",
                         onLongClick = {
@@ -177,14 +177,14 @@ fun MyMaskRows(vm: AppViewModel, ed: EditorState) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(p.name, color = Lc.panelText, fontFamily = Inter, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(p.name, color = Ls.panelText, fontFamily = Inter, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(finds(p), color = quiet, fontFamily = Inter, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
     Spacer(Modifier.height(1.dp))
-    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(2.dp).background(Lc.panelButtonBorder))
+    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(2.dp).background(Ls.panelButtonBorder))
     Spacer(Modifier.height(14.dp))
 }
 

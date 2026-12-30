@@ -53,7 +53,7 @@ object MergeChoice {
     fun read(sync: DriveSync, entry: String): MergeShot {
         val e = sync.manifest.get(entry)?.takeIf { !it.trashed } ?: throw CloudException.NotFound("one of these photos is no longer in the library")
         val (_, file) = sync.fleet.reader(e, pieces = true)
-        val f = ExifFacts.read(file, ExifFacts.SHORT_HEAD).takeIf { it.taken != null || file.size <= ExifFacts.SHORT_HEAD } ?: ExifFacts.read(file)
+        val f = ExifFacts.read(file)
         return MergeShot(entry, e.name, f.taken ?: 0, f.exposure, f.fNumber, f.iso, f.focalMm, f.lens, f.camera, f.bracketed, f.bias)
     }
 

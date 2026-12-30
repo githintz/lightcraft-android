@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,10 +31,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,23 +58,54 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The library's accent, as Shutterkeep's choices: the colour, what is written on it, a quiet fill and what is written on that. */
-enum class LkAccent(val label: String, val main: Color, val onMain: Color, val fill: Color, val onFill: Color) {
-    BLUE("Blue", Color(0xFF8AB4F8), Color(0xFF0B2D5E), Color(0xFF223250), Color(0xFFD6E3FF)),
-    AMBER("Amber", Color(0xFFF2B84B), Color(0xFF2A1D00), Color(0xFF3F3522), Color(0xFFFFE2A8)),
-    TEAL("Teal", Color(0xFF5FD3C6), Color(0xFF00382F), Color(0xFF1B3B37), Color(0xFFC2F2EC)),
-    CORAL("Coral", Color(0xFFFF9E80), Color(0xFF4A1500), Color(0xFF432A23), Color(0xFFFFD9CC)),
+/** An accent's colours on one background: itself, what is written on it, a quiet fill and what is written on that. */
+class LkInks(val main: Color, val onMain: Color, val fill: Color, val onFill: Color)
+
+/** The library's accent, as Shutterkeep's choices, on a dark and on a light background. */
+enum class LkAccent(val label: String, val dark: LkInks, val light: LkInks) {
+    BLUE("Blue", LkInks(Color(0xFF8AB4F8), Color(0xFF0B2D5E), Color(0xFF223250), Color(0xFFD6E3FF)), LkInks(Color(0xFF1F5FD1), Color.White, Color(0xFFDCE6FA), Color(0xFF0B2D5E))),
+    AMBER("Amber", LkInks(Color(0xFFF2B84B), Color(0xFF2A1D00), Color(0xFF3F3522), Color(0xFFFFE2A8)), LkInks(Color(0xFF8A5A00), Color.White, Color(0xFFFBE6BF), Color(0xFF2C1C00))),
+    TEAL("Teal", LkInks(Color(0xFF5FD3C6), Color(0xFF00382F), Color(0xFF1B3B37), Color(0xFFC2F2EC)), LkInks(Color(0xFF00796B), Color.White, Color(0xFFCDEDE8), Color(0xFF00201C))),
+    CORAL("Coral", LkInks(Color(0xFFFF9E80), Color(0xFF4A1500), Color(0xFF432A23), Color(0xFFFFD9CC)), LkInks(Color(0xFFB83E14), Color.White, Color(0xFFFBE1D6), Color(0xFF3A0E00))),
 }
 
-/** The library's look: Shutterkeep's neutral dark greys, so the photos and one accent are the only colours. */
+/** Dark, light, or as the phone is set, as in Shutterkeep. */
+enum class LkMode(val label: String) { SYSTEM("As the phone"), LIGHT("Light"), DARK("Dark") }
+
+/** The library's greys. */
+class LkGreys(val light: Boolean, val back: Color, val bar: Color, val card: Color, val raised: Color, val text: Color, val dim: Color, val line: Color, val outline: Color, val problem: Color, val good: Color)
+
+private val darkGreys = LkGreys(
+    false, back = Color(0xFF111318), bar = Color(0xFF191C22), card = Color(0xFF1F232B), raised = Color(0xFF2C3038),
+    text = Color(0xFFE6E8EC), dim = Color(0xFFA9B0BB), line = Color(0xFF343943), outline = Color(0xFF6B7280), problem = Color(0xFFFFB4A8), good = Color(0xFF7FD08A),
+)
+private val lightGreys = LkGreys(
+    true, back = Color(0xFFF7F7F5), bar = Color(0xFFECECEA), card = Color(0xFFFFFFFF), raised = Color(0xFFE6E6E3),
+    text = Color(0xFF15171C), dim = Color(0xFF50565F), line = Color(0xFFD6D8DB), outline = Color(0xFF7A808A), problem = Color(0xFFB3261E), good = Color(0xFF1E7D3A),
+)
+
+/** The greys around: dark unless [LibraryColours] says otherwise, so the editor's pages always are. */
+val LocalGreys = staticCompositionLocalOf { darkGreys }
+
+/** [content] in the look chosen for the library; [dark]: dark whatever that is (where a photo is judged). */
+@Composable
+fun LibraryColours(dark: Boolean = false, content: @Composable () -> Unit) {
+    val light = !dark && Lk.lightNow()
+    CompositionLocalProvider(LocalGreys provides if (light) lightGreys else darkGreys) { LightcraftTheme(light, content) }
+}
+
+/** The library's look: Shutterkeep's neutral greys, so the photos and one accent are the only colours. */
 object Lk {
     var accent by mutableStateOf(LkAccent.BLUE)
         private set
+    var mode by mutableStateOf(LkMode.SYSTEM)
+        private set
 
-    /** The accent chosen before (read once, when LightCraft starts). */
+    /** The look chosen before (read once, when LightCraft starts). */
     fun load(context: Context) {
-        val name = context.getSharedPreferences("library", Context.MODE_PRIVATE).getString("accent", null)
-        accent = LkAccent.entries.firstOrNull { it.name == name } ?: LkAccent.BLUE
+        val p = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        accent = LkAccent.entries.firstOrNull { it.name == p.getString("accent", null) } ?: LkAccent.BLUE
+        mode = LkMode.entries.firstOrNull { it.name == p.getString("look", null) } ?: LkMode.SYSTEM
     }
 
     fun choose(context: Context, a: LkAccent) {
@@ -78,27 +113,81 @@ object Lk {
         context.getSharedPreferences("library", Context.MODE_PRIVATE).edit().putString("accent", a.name).apply()
     }
 
-    val main: Color get() = accent.main
-    val onMain: Color get() = accent.onMain
-    val fill: Color get() = accent.fill
-    val onFill: Color get() = accent.onFill
+    fun choose(context: Context, m: LkMode) {
+        mode = m
+        context.getSharedPreferences("library", Context.MODE_PRIVATE).edit().putString("look", m.name).apply()
+    }
 
-    val back = Color(0xFF111318)
-    val bar = Color(0xFF191C22)
-    val card = Color(0xFF1F232B)
-    val raised = Color(0xFF2C3038)
-    val text = Color(0xFFE6E8EC)
-    val dim = Color(0xFFA9B0BB)
-    val line = Color(0xFF343943)
-    val outline = Color(0xFF6B7280)
+    /** The library is light, with the phone [dark] or not. */
+    fun light(dark: Boolean): Boolean = mode == LkMode.LIGHT || mode == LkMode.SYSTEM && !dark
 
-    /** Behind words and marks on a photo. */
+    @Composable
+    @ReadOnlyComposable
+    fun lightNow(): Boolean = light(isSystemInDarkTheme())
+
+    private val greys: LkGreys @Composable @ReadOnlyComposable get() = LocalGreys.current
+    val isLight: Boolean @Composable @ReadOnlyComposable get() = greys.light
+
+    @Composable
+    @ReadOnlyComposable
+    fun inks(a: LkAccent = accent): LkInks = if (greys.light) a.light else a.dark
+
+    val main: Color @Composable @ReadOnlyComposable get() = inks().main
+    val onMain: Color @Composable @ReadOnlyComposable get() = inks().onMain
+    val fill: Color @Composable @ReadOnlyComposable get() = inks().fill
+    val onFill: Color @Composable @ReadOnlyComposable get() = inks().onFill
+
+    val back: Color @Composable @ReadOnlyComposable get() = greys.back
+    val bar: Color @Composable @ReadOnlyComposable get() = greys.bar
+    val card: Color @Composable @ReadOnlyComposable get() = greys.card
+    val raised: Color @Composable @ReadOnlyComposable get() = greys.raised
+    val text: Color @Composable @ReadOnlyComposable get() = greys.text
+    val dim: Color @Composable @ReadOnlyComposable get() = greys.dim
+    val line: Color @Composable @ReadOnlyComposable get() = greys.line
+    val outline: Color @Composable @ReadOnlyComposable get() = greys.outline
+    val problem: Color @Composable @ReadOnlyComposable get() = greys.problem
+    val good: Color @Composable @ReadOnlyComposable get() = greys.good
+
+    /** Behind words and marks on a photo, and those words: the same in both looks. */
     val shade = Color(0xC70C0E12)
+    val onShade = Color(0xFFE6E8EC)
+    val problemOnShade = Color(0xFFFFB4A8)
     val edited = Color(0xFFF0A330)
     val onEdited = Color(0xFF2A1700)
     val stars = Color(0xFFFFD56A)
-    val problem = Color(0xFFFFB4A8)
-    val good = Color(0xFF7FD08A)
+}
+
+/** The colours of the sheets the library shares with the editor: the editor's own, and the library's where that is light. */
+object Ls {
+    val text: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.text else Lc.text
+    val textLabel: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.text else Lc.textLabel
+    val textDim: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.dim else Lc.textDim
+    val textDisabled: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.outline else Lc.textDisabled
+    val icon: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.dim else Lc.icon
+    val choice: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.choice
+    val check: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.check
+    val highlight: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.highlight
+    val selected: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.selected
+    val primary: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.primary
+    val divider: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.line else Lc.divider
+    val bar: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.card else Lc.bar
+    val bottomBar: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.bar else Lc.bottomBar
+    val dialog: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.card else Lc.dialog
+    val cell: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.raised else Lc.cell
+    val button: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.raised else Lc.button
+    val buttonBorder: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.outline else Lc.buttonBorder
+    val panelText: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.text else Lc.panelText
+    val panelTextSoft: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.text else Lc.panelTextSoft
+    val panelTextDim: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.dim else Lc.panelTextDim
+    val panelButton: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.raised else Lc.panelButton
+    val panelButtonBorder: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.outline else Lc.panelButtonBorder
+    val primaryBlue: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.main else Lc.primaryBlue
+    val switchTrack: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.line else Lc.switchTrack
+    val chevron: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.dim else Lc.chevron
+    val toolActive: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.raised else Lc.toolActive
+    val track: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.line else Lc.track
+    val menu: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.card else Lc.menu
+    val menuText: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.text else Lc.menuText
 }
 
 /** The library's icons: thin lines on a 24 dp square, drawn for LightCraft (the same as in its mockups). */
@@ -115,6 +204,7 @@ enum class LkIcon(private val path: String) : Glyph {
     Sliders("M4 8h9M17 8h3M4 16h3M11 16h9 M13 8a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z M7 16a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z"),
     Photos("M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1 -2.5 2.5h-12a2.5 2.5 0 0 1 -2.5 -2.5v-9a2.5 2.5 0 0 1 2.5 -2.5z M4 16.5l4.5-4.5 3.5 3.5 2.5-2.5 5.5 5 M14.3 9.3a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0z"),
     Albums("M6 8h12a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1 -2.5 2.5h-12a2.5 2.5 0 0 1 -2.5 -2.5v-7a2.5 2.5 0 0 1 2.5 -2.5z M6 5h12"),
+    Moon("M20 14.6A8.5 8.5 0 1 1 9.4 4a7 7 0 0 0 10.6 10.6z"),
     Edits("M4 20l1-4L16 5l3 3L8 19z M13.5 7.5l3 3"),
     Gear("M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z M12 3.5v2.4M12 18.1v2.4M3.5 12h2.4M18.1 12h2.4M6 6l1.7 1.7M16.3 16.3L18 18M6 18l1.7-1.7M16.3 7.7L18 6"),
     Flag("M6 20.5V4h11.5l-2.6 4 2.6 4H6"),

@@ -15,7 +15,7 @@ import java.util.zip.GZIPOutputStream
  */
 object KeptAlbums {
     private const val MAGIC = 0x4C434B41 // "LCKA"
-    private const val VERSION = 2
+    private const val VERSION = 3
 
     fun write(file: File, a: SkAlbums) {
         file.parentFile?.mkdirs()
@@ -50,6 +50,19 @@ object KeptAlbums {
                     if (i == null) writeDay(out, d)
                 }
             }
+            out.writeInt(a.sessions.size)
+            for (s in a.sessions) {
+                out.writeUTF(s.id.take(4000))
+                out.writeUTF(s.name.take(4000))
+                out.writeLong(s.day?.toEpochDay() ?: Long.MIN_VALUE)
+                out.writeInt(s.state.ordinal)
+                out.writeInt(s.groups.size)
+                for (g in s.groups) {
+                    out.writeUTF(g.name.take(4000))
+                    out.writeInt(g.photos.size)
+                    for (p in g.photos) out.writeLong(p)
+                }
+            }
         }
         if (!part.renameTo(file)) part.delete()
     }
@@ -72,7 +85,14 @@ object KeptAlbums {
                     val tripDays = List(inp.readInt()) { inp.readInt().let { i -> if (i >= 0) days[i] else readDay(inp) } }
                     SkTrip(id, name, tripDays, growing)
                 }
-                SkAlbums(trips, years, made)
+                val sessions = List(inp.readInt()) {
+                    val id = inp.readUTF()
+                    val name = inp.readUTF()
+                    val day = inp.readLong().takeIf { it != Long.MIN_VALUE }?.let { LocalDate.ofEpochDay(it) }
+                    val state = AstroState.entries[inp.readInt()]
+                    SkSession(id, name, day, state, List(inp.readInt()) { SkGroup(inp.readUTF(), LongArray(inp.readInt()) { inp.readLong() }.asList()) })
+                }
+                SkAlbums(trips, years, made, sessions)
             }
         }.getOrNull()
     }
@@ -83,7 +103,6 @@ object KeptAlbums {
         out.writeLong(d.day?.toEpochDay() ?: Long.MIN_VALUE)
         out.writeInt(d.photos.size)
         for (p in d.photos) out.writeLong(p)
-        out.writeBoolean(d.astro)
     }
 
     private fun readDay(inp: DataInputStream): SkDay {
@@ -91,7 +110,7 @@ object KeptAlbums {
         val label = inp.readUTF()
         val day = inp.readLong().takeIf { it != Long.MIN_VALUE }?.let { LocalDate.ofEpochDay(it) }
         val photos = LongArray(inp.readInt()) { inp.readLong() }.asList()
-        return SkDay(album, label, day, photos, inp.readBoolean())
+        return SkDay(album, label, day, photos)
     }
 
     private const val NO_YEAR = Int.MIN_VALUE

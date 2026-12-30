@@ -1,7 +1,9 @@
 package ai.storyteller.lightcraft.shutterkeep
 
 import ai.storyteller.lightcraft.MainActivity
-import ai.storyteller.lightcraft.ui.LightcraftTheme
+import ai.storyteller.lightcraft.ui.BarSigns
+import ai.storyteller.lightcraft.ui.LibraryColours
+import ai.storyteller.lightcraft.ui.Lk
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -249,7 +251,8 @@ class LinkActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         take(intent)
         setContent {
-            LightcraftTheme {
+            LibraryColours {
+                BarSigns(!Lk.lightNow())
                 androidx.compose.runtime.key(sent) {
                     LinkPages(sent) { linked ->
                         if (linked && isTaskRoot) startActivity(Intent(this@LinkActivity, MainActivity::class.java))

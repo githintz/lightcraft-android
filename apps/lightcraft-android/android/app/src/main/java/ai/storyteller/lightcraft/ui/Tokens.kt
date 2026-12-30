@@ -7,8 +7,10 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -211,7 +213,7 @@ val Inter = FontFamily(
     Font(R.font.inter_semibold, FontWeight.SemiBold),
 )
 
-private val colors = darkColorScheme(
+private val darkColours = darkColorScheme(
     primary = Lc.primary,
     onPrimary = Color.White,
     primaryContainer = Lc.primary,
@@ -238,6 +240,21 @@ private val colors = darkColorScheme(
     outlineVariant = Lc.bottomBar,
     error = Lc.reject,
 )
+
+/** The library's light look, for what Material draws in it (dialogs, menus, text fields): Shutterkeep's. */
+@Composable
+private fun lightColours(a: LkInks) = remember(a) {
+    lightColorScheme(
+        primary = a.main, onPrimary = a.onMain, primaryContainer = a.fill, onPrimaryContainer = a.onFill,
+        secondary = a.main, onSecondary = a.onMain, secondaryContainer = a.fill, onSecondaryContainer = a.onFill,
+        tertiary = a.main, onTertiary = a.onMain,
+        background = Color(0xFFF7F7F5), onBackground = Color(0xFF15171C), surface = Color(0xFFF7F7F5), onSurface = Color(0xFF15171C),
+        surfaceVariant = Color(0xFFE6E6E3), onSurfaceVariant = Color(0xFF50565F),
+        surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF1F1EF), surfaceContainer = Color(0xFFECECEA),
+        surfaceContainerHigh = Color(0xFFE6E6E3), surfaceContainerHighest = Color(0xFFE0E0DD),
+        outline = Color(0xFF7A808A), outlineVariant = Color(0xFFC9CCD1), error = Color(0xFFB3261E), onError = Color.White,
+    )
+}
 
 /** Inter, untracked, as the reference's text has no letter spacing (Material's styles add up to 0.5 sp). */
 private fun TextStyle.inter() = copy(fontFamily = Inter, letterSpacing = 0.sp)
@@ -268,9 +285,9 @@ private val typography = Typography().run {
  * in the 24 sp lines of Material's body style.
  */
 @Composable
-fun LightcraftTheme(content: @Composable () -> Unit) = MaterialTheme(colorScheme = colors, typography = typography) {
+fun LightcraftTheme(light: Boolean = false, content: @Composable () -> Unit) = MaterialTheme(colorScheme = if (light) lightColours(Lk.accent.light) else darkColours, typography = typography) {
     CompositionLocalProvider(
-        LocalContentColor provides Lc.text,
+        LocalContentColor provides if (light) MaterialTheme.colorScheme.onSurface else Lc.text,
         LocalTextStyle provides typography.bodyLarge.copy(lineHeight = TextUnit.Unspecified),
         content = content,
     )

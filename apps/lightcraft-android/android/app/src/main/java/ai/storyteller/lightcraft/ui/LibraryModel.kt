@@ -17,9 +17,11 @@ data class LibraryView(
     val trip: String? = null,
     /** The Shutterkeep day album shown (alone, or a day of [trip]). */
     val day: String? = null,
+    /** The Astro session shown ([photoIds] its photos). */
+    val session: String? = null,
 ) {
     /** Tells it from every other view (a trip keeps it when days join it). */
-    val key: String get() = listOf(kind, albumId ?: "", trip ?: "", day ?: "").joinToString("/")
+    val key: String get() = listOfNotNull(kind, albumId ?: "", trip ?: "", day ?: "", session).joinToString("/")
 
     /** All photos: the Photos tab. The others open from the albums. */
     val isLibrary: Boolean get() = kind == "all"
@@ -31,6 +33,8 @@ data class LibraryView(
         fun album(id: ULong, name: String) = LibraryView("album", name, id)
         fun shutterkeep(name: String, photos: Collection<Long>, trip: String? = null, day: String? = null) =
             LibraryView("shutterkeep", name, photoIds = photos.mapTo(HashSet()) { it.toULong() }, trip = trip, day = day)
+        fun session(s: ai.storyteller.lightcraft.shutterkeep.SkSession) =
+            LibraryView("shutterkeep", s.name, photoIds = s.photos.mapTo(HashSet()) { it.toULong() }, session = s.id)
     }
 }
 

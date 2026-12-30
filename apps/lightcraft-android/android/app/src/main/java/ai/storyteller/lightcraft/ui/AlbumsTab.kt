@@ -77,7 +77,7 @@ fun dayLine(vm: AppViewModel, d: SkDay): String =
     (listOf(LibraryPlan.photoCount(vm.tiles(d))) + vm.skAlbums?.tripsOf(d.album).orEmpty().map { it.name }).joinToString(" · ")
 
 /** The albums' pages, as they are chosen between. */
-private val pageNames = listOf("trips" to "All", "days" to "Days", "mine" to "Mine", "phone" to "Phone")
+internal val albumPageNames = listOf("trips" to "All", "days" to "Days", "mine" to "Mine", "phone" to "Phone")
 
 /** What the Albums tab can do besides showing: its + and the phone's photos. */
 class AlbumActions(
@@ -90,36 +90,43 @@ class AlbumActions(
     val onLink: () -> Unit,
 )
 
-/**
- * The Albums tab: trips and days (Shutterkeep's), the albums made here, and the phone's own photos.
- * [pane]: beside the photos on a wide window, narrow, its lists in rows.
- */
+/** The + over the albums: a trip, an album, a folder. */
 @Composable
-fun AlbumsTab(vm: AppViewModel, actions: AlbumActions, modifier: Modifier = Modifier, pane: Boolean = false, onAll: (() -> Unit)? = null) {
+internal fun NewAlbumButton(vm: AppViewModel, actions: AlbumActions) {
     var adding by remember { mutableStateOf(false) }
+    Box {
+        BarButton(LkIcon.Plus, "New trip or album", size = 48.dp, tint = Lk.text) { adding = true }
+        LkMenu(adding, { adding = false }) {
+            if (vm.skAlbums != null) item(LkIcon.Calendar, "New trip") { vm.tripDays = TripDaysEdit(null) }
+            item(LkIcon.Albums, "New album", onClick = actions.onNewAlbum)
+            item(LkIcon.Folder, "New folder for albums") { vm.albumDialog = AlbumDialog("create", folder = true) }
+        }
+    }
+}
+
+/** The albums beside the photos on a wide window, narrow, their lists in rows. */
+@Composable
+fun AlbumsPane(vm: AppViewModel, lists: HomeLists, actions: AlbumActions, modifier: Modifier = Modifier, onAll: () -> Unit) {
     Column(modifier) {
         Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            LkText("Albums", Modifier.weight(1f).semantics { heading() }, size = if (pane) 18 else 20, weight = FontWeight.SemiBold)
-            if (!pane) BarButton(LkIcon.Search, "Search", size = 48.dp, tint = Lk.text, onClick = actions.onSearch)
-            Box {
-                BarButton(LkIcon.Plus, "New trip or album", size = 48.dp, tint = Lk.text) { adding = true }
-                LkMenu(adding, { adding = false }) {
-                    if (vm.skAlbums != null) item(LkIcon.Calendar, "New trip") { vm.tripDays = TripDaysEdit(null) }
-                    item(LkIcon.Albums, "New album", onClick = actions.onNewAlbum)
-                    item(LkIcon.Folder, "New folder for albums") { vm.albumDialog = AlbumDialog("create", folder = true) }
-                }
-            }
+            LkText("Albums", Modifier.weight(1f).semantics { heading() }, size = 18, weight = FontWeight.SemiBold)
+            NewAlbumButton(vm, actions)
         }
-        LkSegments(pageNames, vm.albumsPage, Modifier.fillMaxWidth().padding(horizontal = if (pane) 10.dp else 14.dp).padding(bottom = 8.dp)) { vm.showAlbumsPage(it) }
-        if (pane && onAll != null) {
-            AlbumRow({ Box(Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(Lk.raised), contentAlignment = Alignment.Center) { LkIcon(LkIcon.Photos, null, tint = Lk.dim) } }, "All photos", vm.allTiles?.let { "%,d".format(it.toLong()) }.orEmpty(), on = vm.view.isLibrary && !vm.phoneFolderOpen, pane = true, onClick = onAll)
-        }
-        when (vm.albumsPage) {
-            "trips" -> TripList(vm, pane, actions)
-            "days" -> DayList(vm, pane, actions)
-            "mine" -> MineList(vm, pane, actions)
-            else -> PhoneList(vm, pane, actions)
-        }
+        LkSegments(albumPageNames, vm.albumsPage, Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 8.dp)) { vm.showAlbumsPage(it) }
+        AlbumRow({ Box(Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(Lk.raised), contentAlignment = Alignment.Center) { LkIcon(LkIcon.Photos, null, tint = Lk.dim) } }, "All photos", vm.allTiles?.let { "%,d".format(it.toLong()) }.orEmpty(), on = vm.view.isLibrary && !vm.phoneFolderOpen, pane = true, onClick = onAll)
+        AlbumLists(vm, lists, true, actions)
+    }
+}
+
+/** The Albums page's list: trips and the other albums, days, the albums made here, or the phone's own photos. [pane]: narrow, in rows. */
+@Composable
+internal fun AlbumLists(vm: AppViewModel, lists: HomeLists, pane: Boolean, actions: AlbumActions) {
+    val list = lists.albums(vm.albumsPage)
+    when (vm.albumsPage) {
+        "trips" -> TripList(vm, list, pane, actions)
+        "days" -> DayList(vm, lists, pane, actions)
+        "mine" -> MineList(vm, list, pane, actions)
+        else -> PhoneList(vm, list, pane, actions)
     }
 }
 
@@ -140,8 +147,8 @@ private fun RowScope.Cover(title: String, lines: List<String>, trip: Boolean = f
     Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).combinedClickable(role = Role.Button, onLongClickLabel = onLongClick?.let { "Options" }, onLongClick = onLongClick, onClick = onClick)) {
         Box {
             picture(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)))
-            if (trip) Box(Modifier.padding(6.dp).background(Lk.shade, CircleShape).padding(5.dp)) { LkIcon(LkIcon.Folder, null, tint = Lk.onFill, size = 16.dp) }
-            badge?.let { LkText(it, Modifier.align(Alignment.BottomStart).padding(6.dp).background(Lk.shade, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 3.dp), size = 12, color = Lk.onFill, weight = FontWeight.SemiBold) }
+            if (trip) Box(Modifier.padding(6.dp).background(Lk.shade, CircleShape).padding(5.dp)) { LkIcon(LkIcon.Folder, null, tint = Lk.onShade, size = 16.dp) }
+            badge?.let { LkText(it, Modifier.align(Alignment.BottomStart).padding(6.dp).background(Lk.shade, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 3.dp), size = 12, color = Lk.onShade, weight = FontWeight.SemiBold) }
         }
         LkText(title, Modifier.padding(top = 6.dp, start = 2.dp), weight = FontWeight.SemiBold, lines = 2)
         lines.forEachIndexed { i, l -> LkText(l, Modifier.padding(start = 2.dp, bottom = if (i == lines.lastIndex) 2.dp else 0.dp), size = 13, color = Lk.dim, lines = 1) }
@@ -176,13 +183,13 @@ private fun NoAlbums(vm: AppViewModel, actions: AlbumActions, what: String) {
 }
 
 @Composable
-private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
+private fun TripList(vm: AppViewModel, list: LazyListState, pane: Boolean, actions: AlbumActions) {
     val a = vm.skAlbums ?: return NoAlbums(vm, actions, "trips")
     val none: @Composable () -> Unit = { LkEmpty("No trips yet", "A trip keeps the days of one journey together.", Modifier.fillMaxWidth(), "New trip" to { vm.tripDays = TripDaysEdit(null) }) }
     if (a.trips.isEmpty() && a.loose.isEmpty()) return none()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val across = (maxWidth.value / 176f).toInt().coerceAtLeast(2)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
             fun heading(key: String, text: String, n: Int) = item(key = key) {
                 LkText("$text · %,d".format(n), Modifier.padding(start = 16.dp, top = if (pane) 14.dp else 4.dp, bottom = if (pane) 4.dp else 10.dp).semantics { heading() }, weight = FontWeight.SemiBold)
             }
@@ -204,14 +211,14 @@ private fun TripList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
 }
 
 @Composable
-private fun DayList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
+private fun DayList(vm: AppViewModel, lists: HomeLists, pane: Boolean, actions: AlbumActions) {
     val a = vm.skAlbums ?: return NoAlbums(vm, actions, "days")
     if (a.years.isEmpty()) return LkEmpty("No days yet", "Photos backed up from Shutterlink come in an album for each day.", Modifier.fillMaxWidth())
     val year = LibraryPlan.daysYear(a.years, vm.daysYear)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = if (pane) 10.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         a.years.forEach { y -> LkChip(y.year?.toString() ?: "No date", y === year) { vm.daysYear = y.year } }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), lists.albums("days ${year.year}"), contentPadding = PaddingValues(bottom = 24.dp)) {
         year.days.groupBy { it.day?.month }.forEach { (month, days) ->
             if (month != null) item(key = "m:$month") { LkLabel(month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault()), Modifier.padding(start = 14.dp, top = 12.dp, bottom = 2.dp)) }
             items(days, key = { it.album }) { d ->
@@ -236,11 +243,11 @@ private fun tree(all: List<AlbumInfo>, sort: String, up: Boolean): List<Pair<Alb
 }
 
 @Composable
-private fun MineList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
+private fun MineList(vm: AppViewModel, list: LazyListState, pane: Boolean, actions: AlbumActions) {
     val o = vm.overview
     val albums = remember(o?.albums, vm.albumSort, vm.albumSortUp) { tree(o?.albums.orEmpty(), vm.albumSort, vm.albumSortUp) }
     val size = if (pane) 40.dp else 44.dp
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 24.dp)) {
         if (albums.isEmpty()) item { LkEmpty("No albums of your own yet", "Put any photos together: hold one, choose more, then More › Add to an album.", Modifier.fillMaxWidth(), "New album" to actions.onNewAlbum) }
         items(albums, key = { it.first.id.toLong() }) { (a, depth) ->
             AlbumRow(
@@ -279,12 +286,12 @@ private fun PhonePicture(vm: AppViewModel, p: DevicePhoto?, modifier: Modifier) 
 
 /** The phone's own folders, and the other ways photos come in. */
 @Composable
-private fun PhoneList(vm: AppViewModel, pane: Boolean, actions: AlbumActions) {
+private fun PhoneList(vm: AppViewModel, list: LazyListState, pane: Boolean, actions: AlbumActions) {
     LaunchedEffect(Unit) { vm.refreshDevice() }
     val folders = remember(vm.devicePhotos) { vm.devicePhotos.groupBy { it.album }.toList().sortedByDescending { it.second.size } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val across = (maxWidth.value / 176f).toInt().coerceAtLeast(2)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
             when (vm.deviceAccess) {
                 DeviceAccess.NONE -> item { LkEmpty("The phone's own photos", "LightCraft may look at them once you allow it. They stay where they are: only photos you edit are copied into LightCraft.", Modifier.fillMaxWidth(), "Allow" to actions.onAllowPhotos) }
                 DeviceAccess.PARTIAL -> item {
@@ -357,9 +364,11 @@ fun LkMenu(open: Boolean, onDismiss: () -> Unit, content: @Composable LkMenuScop
 private fun albumLine(vm: AppViewModel): String {
     val n = LibraryPlan.photoCount(if (vm.gridReady) vm.grid.counts.all else 0)
     val t = vm.shownTrip
+    val session = vm.shownSession
     val d = vm.view.day?.let { vm.skAlbums?.day(it) }
     return when {
         !vm.gridReady -> "Opening…"
+        session != null -> listOfNotNull(LibraryPlan.sessionDay(session), n, session.state.label).joinToString(" · ")
         t != null && vm.view.day == null -> listOf(SkAlbums.span(t.first, t.last), if (t.days.size == 1) "1 day" else "${t.days.size} days", n).filter { it.isNotEmpty() }.joinToString(" · ")
         d != null -> (listOf(n) + vm.skAlbums?.tripsOf(d.album).orEmpty().map { it.name }).joinToString(" · ")
         else -> n

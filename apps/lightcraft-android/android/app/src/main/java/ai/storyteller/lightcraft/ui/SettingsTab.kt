@@ -121,7 +121,11 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
                         }
                     }
                     Group("How it looks") {
-                        LkRow(LkIcon.Palette, "Colour", first = true, trailing = { AccentDots() })
+                        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
+                            LkSegments(LkMode.entries.map { it to it.label }, Lk.mode, Modifier.fillMaxWidth()) { Lk.choose(context, it) }
+                            LkText("The editor and other pages for looking closely at photos stay dark.", Modifier.padding(top = 8.dp), size = 13, color = Lk.dim)
+                        }
+                        LkRow(LkIcon.Palette, "Colour", trailing = { AccentDots() })
                         LkRow(LkIcon.Grid, "Photo grid", "Order, headings, size and shape") { onPage("view") }
                     }
                     Group("Searching") {
@@ -182,8 +186,8 @@ private fun AccentDots() {
         LkAccent.entries.forEach { a ->
             val on = Lk.accent == a
             Box(Modifier.size(38.dp, 44.dp).selectable(on, role = Role.RadioButton) { Lk.choose(context, a) }.semantics { contentDescription = a.label }, contentAlignment = Alignment.Center) {
-                if (on) Box(Modifier.size(32.dp).border(2.dp, a.main, CircleShape))
-                Box(Modifier.size(22.dp).background(a.main, CircleShape))
+                if (on) Box(Modifier.size(32.dp).border(2.dp, Lk.inks(a).main, CircleShape))
+                Box(Modifier.size(22.dp).background(Lk.inks(a).main, CircleShape))
             }
         }
     }

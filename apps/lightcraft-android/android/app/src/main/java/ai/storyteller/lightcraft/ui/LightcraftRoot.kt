@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
@@ -8,7 +9,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 /** The library grid, or the editor when a photo is open; snackbars for both. */
 @Composable
@@ -34,15 +38,34 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
     val last = remember { arrayOfNulls<EditorState>(1) }
     if (editor != null) last[0] = editor
     BackHandler(enabled = editor != null) { vm.back() }
+    // the clock and the phone's own bar: dark signs on the light library, light ones on everything dark
+    val dark = editor != null || vm.slideshow != null || vm.choosing != null || vm.merges.page != null || !Lk.lightNow()
+    BarSigns(dark)
     Box {
         Crossfade(targetState = editor != null, label = "screen") { editing ->
             val ed = if (editing) vm.editor ?: last[0] else null
-            if (ed == null) LibraryHome(vm, snackbar, lists, onPickPhotos, onPickFiles, onCamera) else EditorScreen(vm, ed, snackbar)
+            if (ed == null) LibraryColours { LibraryHome(vm, snackbar, lists, onPickPhotos, onPickFiles, onCamera) } else EditorScreen(vm, ed, snackbar)
         }
         MergeHost(vm)
         if (vm.slideshow != null) Slideshow(vm)
-        CloudDownloadDialog(vm)
-        AiModelDialog(vm)
-        RemoveDownloadDialog(vm)
+        LibraryColours(dark = editor != null) {
+            CloudDownloadDialog(vm)
+            AiModelDialog(vm)
+            RemoveDownloadDialog(vm)
+        }
+    }
+}
+
+/** The signs of the phone's own bars, light on a [dark] page. */
+@Composable
+fun BarSigns(dark: Boolean) {
+    val view = LocalView.current
+    SideEffect {
+        (view.context as? Activity)?.window?.let { w ->
+            WindowCompat.getInsetsController(w, view).run {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
     }
 }

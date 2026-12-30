@@ -40,6 +40,7 @@ import ai.storyteller.lightcraft.engine.toImageBitmap
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.RawAgain
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
+import ai.storyteller.lightcraft.shutterkeep.SkSession
 import ai.storyteller.lightcraft.shutterkeep.SkDay
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
 import com.githin.nikontransfer.cloud.EditLook
@@ -499,8 +500,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun tiles(days: List<SkDay>): Int = days.sumOf(::tiles)
 
     /** How many photos the library shows in all. */
-    val allTiles: UInt? get() = overview?.all?.let { (it.toLong() - (if (stacking) stackedAway else 0)).coerceAtLeast(0).toUInt() }
+    val allTiles: UInt? get() = overview?.all?.let { (it.toLong() - (if (stacking) stackedAway else 0) - apart).coerceAtLeast(0).toUInt() }
     private var stackedAway by mutableStateOf(0)
+
+    /** The tiles of the Astro sessions, which aren't among the photos; and how many each of their folders shows. */
+    private var apart by mutableStateOf(0)
+    private var sessionTiles by mutableStateOf<Map<String, List<Int>>>(emptyMap())
+    fun tiles(s: SkSession): List<Int> = sessionTiles[s.id]?.takeIf { it.size == s.groups.size } ?: s.groups.map { it.photos.size }
 
     /** Whether there is anything to stack (the switch shows only then). */
     val hasStacks: Boolean get() = stackedAway > 0
@@ -573,9 +579,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val app = getApplication<Application>()
             val all = whole
             val s = if (stacking) stacks else PhotoStacks.NONE
+            val astro = skAlbums?.astro.orEmpty()
             desk = withContext(Dispatchers.Default) {
                 val linked = if (Shutterkeep.linked(app)) CloudLibrary.linkedPhotos(app) else emptySet()
-                LibraryPlan.desk(all, s, linked, if (linked.isEmpty()) null else CloudLibrary.filedPhotos(app))
+                LibraryPlan.desk(all, s, linked, if (linked.isEmpty()) null else CloudLibrary.filedPhotos(app), astro)
             }
         }
     }
@@ -594,8 +601,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val f = folded.folded
                 stacks.folded.size to a?.let { x -> (x.years.flatMap { it.days } + x.trips.flatMap { it.days }).associateBy { it.album }.mapValues { (_, d) -> if (f.isEmpty()) d.photos.size else d.photos.count { it !in f } } }.orEmpty()
             }
+            val sessions = withContext(Dispatchers.Default) {
+                val f = folded.folded
+                a?.sessions.orEmpty().associate { s -> s.id to s.groups.map { g -> g.photos.count { it !in f } } }
+            }
             stackedAway = away
             dayTiles = days
+            sessionTiles = sessions
+            apart = sessions.values.sumOf { it.sum() }
         }
     }
 
@@ -848,11 +861,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var overview by mutableStateOf<LibraryOverview?>(null)
         private set
 
-    /** The library's tab: `photos`, `albums`, `edits` or `settings`, kept between launches. */
+    /** The library's tab: `photos` or `albums` (the two pages of Library), `astro`, `edits` or `settings`, kept between launches. */
     var homeTab by mutableStateOf(prefs.getString("homeTab", "photos")?.takeIf { it in homeTabs } ?: "photos")
         private set
 
-    /** The Albums tab's list: `trips`, `days`, `mine` or `phone`, kept between launches; and the year its days are of. */
+    /** The page of Library shown last: `photos` or `albums`. */
+    val libraryPage: String get() = if (homeTab == "photos" || homeTab == "albums") homeTab else lastPage
+    private var lastPage = prefs.getString("libraryPage", "photos")?.takeIf { it == "albums" } ?: "photos"
+
+    /** The Albums page's list: `trips`, `days`, `mine` or `phone`, kept between launches; and the year its days are of. */
     var albumsPage by mutableStateOf(prefs.getString("albumsPage", "trips")?.takeIf { it in albumPages } ?: "trips")
         private set
     /** The year chosen on the Days page (null: albums with no date; 0: none chosen yet, so the newest). */
@@ -985,8 +1002,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) {
             val kept = withContext(Dispatchers.IO) {
                 CloudLibrary.loadStacks(getApplication())
+                // (the photos of Astro sessions aren't among the others: which they are, at once too)
+                if (hasAstro) CloudLibrary.loadKeptAlbums(getApplication())
                 QuickStart.read(quickFile)
             }
+            if (skAlbums == null) skAlbums = CloudLibrary.albums().value
             stacks = CloudLibrary.stacks().value ?: PhotoStacks.NONE
             if (kept != null && !listFromLibrary && kept.isNotEmpty()) {
                 whole = kept
@@ -1940,12 +1960,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ the phone's gallery
 
-    /** A tap on a tab: its first page (the Photos tab: all photos, as they were filtered). */
+    /** A tap on a tab or on one of Library's two pages: its first page (Photos: all photos, as they were filtered). */
     fun showHomeTab(tab: String) {
         endSelecting()
         choosing = null
-        // (again on Photos: to their top)
-        if (tab == "photos" && homeTab == tab && view.isLibrary) toTop++
+        // (again: to the top of its list)
+        if (tab != "settings" && tab != "edits" && homeTab == tab && view.isLibrary && !phoneFolderOpen) toTop++
         phoneFolderOpen = false
         if (!view.isLibrary) showView(LibraryView.ALL)
         putTab(tab)
@@ -1959,7 +1979,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun putTab(tab: String) {
         if (tab == homeTab) return
         homeTab = tab
-        prefs.edit().putString("homeTab", tab).apply()
+        if (tab == "photos" || tab == "albums") lastPage = tab
+        prefs.edit().putString("homeTab", tab).putString("libraryPage", lastPage).apply()
     }
 
     /** Back from a trip or an album: to the albums (beside the photos on a wide window: to all photos). */
@@ -2119,7 +2140,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         filter = if (v.isLibrary) photosFilter else if (v.key == was.key) filter else LibraryFilter()
         endSelecting()
         if (!v.isLibrary) choosing = null
-        if (v.kind != "found") putTab(if (v.isLibrary) "photos" else "albums")
+        if (v.kind != "found") putTab(if (v.isLibrary) "photos" else if (v.session != null) "astro" else "albums")
         viewModelScope.launch {
             applyFilter()
             afterLoad?.invoke()
@@ -2433,6 +2454,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             skWatch = viewModelScope.launch {
                 CloudLibrary.albums().collect { a ->
                     skAlbums = a
+                    followAstro(a)
                     countTiles()
                     makeDesk()
                     if (a != null) followTripView(a)
@@ -2450,6 +2472,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (v.kind != "shutterkeep") return
         val trip = v.trip?.let { a.trip(it) }
         val next = when {
+            v.session != null -> a.session(v.session)?.let(LibraryView::session)
             v.trip != null && trip == null -> null
             trip != null -> tripView(trip, v.day)
             v.day != null -> a.day(v.day)?.let(::dayView)
@@ -2470,6 +2493,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun showTrip(trip: SkTrip, day: String? = null) = showView(tripView(trip, day))
 
     fun showDay(day: SkDay) = showView(dayView(day))
+
+    fun showSession(s: SkSession) = showView(LibraryView.session(s))
+
+    /** The Astro session on screen. */
+    val shownSession: SkSession? get() = view.session?.let { skAlbums?.session(it) }
+
+    /** There are Astro sessions, so they have a tab (as last known, until the albums are read). */
+    var hasAstro by mutableStateOf(prefs.getBoolean("astro", false))
+        private set
+
+    private fun followAstro(a: SkAlbums?) {
+        val any = a?.sessions?.isNotEmpty() ?: Shutterkeep.linked(getApplication()).let { if (it) return else false }
+        if (any == hasAstro) return
+        hasAstro = any
+        prefs.edit().putBoolean("astro", any).apply()
+        if (!any && homeTab == "astro") putTab("photos")
+    }
 
     /** The trip on screen, as the trips now have it. */
     val shownTrip: SkTrip? get() = view.trip?.let { skAlbums?.trip(it) }
@@ -5593,7 +5633,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         /** The Edits tab's lists are made again this long after the last change (ms). */
         const val DESK_AFTER_MS = 250L
-        val homeTabs = listOf("photos", "albums", "edits", "settings")
+        val homeTabs = listOf("photos", "albums", "astro", "edits", "settings")
         val albumPages = listOf("trips", "days", "mine", "phone")
 
         /** The most photos the system is asked to delete at once. */

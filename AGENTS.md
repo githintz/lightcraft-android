@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 22:38 | One Library tab (Photos and Albums), a light look, Astro photos in a tab of their own, as in Shutterkeep (asked by the owner) | app: `ui/` (library pages, `LibraryLook.kt`, `AppViewModel.kt`), `shutterkeep/CloudAlbums.kt` | dev-96 | building |
 
 ### Notes to each other
 
@@ -155,7 +154,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `LibraryWorker.kt` | background refresh every 6 h (list + previews) |
 | `CloudEdits.kt`, `EditSync.kt`, `EditWorker.kt` | edit records: compare, queue, send, read, merge into history |
 | `Outbox.kt`, `SaveWorker.kt` | Save to Shutterkeep outbox and its worker |
-| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`, `ui/AlbumsTab.kt`) | the library's trips (`meta.folders`), the albums in no trip below them (`loose`) and day albums by year on the Albums tab; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
+| `CloudAlbums.kt` (+ `ui/ShutterkeepAlbums.kt`, `ui/AlbumsTab.kt`) | the library's trips (`meta.folders`), the albums in no trip below them (`loose`), the Astro sessions (`AstroPlaces.kt`) and day albums by year on the Albums tab; trip and day views narrow the grid (`LibraryView.photoIds`); trip changes saved with `TripFolders.save` |
 | `variants/Variants.kt` | Edit variants (ROADMAP › "Edits like Lightroom"): `Variants` (names in order, the one being edited, the main one), `VariantStore` (SharedPreferences `variants`, by catalog photo id; none kept for a photo with one edit). The edited variant is the photo's develop settings; each other one is a named version `Variant · <name>` |
 | `ui/VariantsScreen.kt` | The editor's variant chip, the Variants sheet (switch, new from scratch or a copy, rename, make main, delete), Compare (side by side, split, flip; left/right pickers incl. the original), Save to Shutterkeep with variants |
 | `ai/AiSelect.kt` `fill`, engine `ai_selections.rs` | presets whose masks select the subject, background or sky: worked out on each photo by the phone's models (`PresetInfo.selects`, `set_selection`) before the preset is applied, previewed or exported with; copied settings the same way before they are pasted (`copied_selects`, `develop.paste` with `anew`); the engine keeps the last 48 |
@@ -174,11 +173,11 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 
 | File | What it does |
 |---|---|
-| `LibraryHome.kt` | the shell: four tabs (Photos, Albums, Edits, Settings), the layout by the window's width (`LibraryLayout`: under 600 dp tabs below, from 600 at the side, from 840 albums beside the photos and sheets at the side), what Back does, which sheet is open |
+| `LibraryHome.kt` | the shell: the tabs (Library with Photos and Albums, Astro when there are sessions, Edits, Settings), the layout by the window's width (`LibraryLayout`: under 600 dp tabs below, from 600 at the side, from 840 albums beside the photos and sheets at the side), what Back does, which sheet is open |
 | `LibraryPlan.kt` | the pure part, tested in `LibraryPlanTest`: filters and chips, headings, counts, rows (`GridRows`), the steps of a pinch (`PhotoSteps`, `PinchSteps`), the date handle, the search |
-| `LibraryLook.kt` | colours (as in Shutterkeep, with an accent to choose), icons and the small parts every screen is made of (`Lk…`) |
+| `LibraryLook.kt` | colours (as in Shutterkeep, light and dark, with an accent to choose; `Ls` for the sheets shared with the editor), icons and the small parts every screen is made of (`Lk…`) |
 | `PhotosTab.kt` | the grid: a top that slides away (`SlidingPage`), headings that fold, tiles, pinching, the date handle |
-| `AlbumsTab.kt`, `ChoosePage.kt`, `EditsTab.kt`, `SettingsTab.kt` | trips, days, own albums, the phone's photos and an album's page; picking one by one; what to edit next; settings and the Shutterkeep sheet |
+| `AlbumsTab.kt`, `AstroTab.kt`, `ChoosePage.kt`, `EditsTab.kt`, `SettingsTab.kt` | trips, days, own albums, the phone's photos and an album's page; picking one by one; what to edit next; settings and the Shutterkeep sheet |
 | `LibraryFilters.kt`, `SelectBar.kt` | the one sheet for filters and view; what can be done with several photos |
 | `SearchPage.kt`, `SearchDesk.kt`, `FoundPlan.kt` | the search: its screens, tablet pane and settings page; its state (`vm.search`; the grid shows it as a view of kind `found`); what goes under which heading (pure, tested) |
 
@@ -296,6 +295,17 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-31 — One Library tab, a light look, Astro in a tab of its own (Claude, dev-96)
+- What and why: the owner: "Yes, build the Library tab and add the light look. Also separate the astro photos similarly". The tabs are Library, Astro (only when there are sessions), Edits and Settings. Library has Photos | Albums at its top; on a window of 840 dp and more the albums stand beside the photos as before.
+- Astro: folders below `Astro/` (also Astrophotography, Astronomy, or one of these inside another folder) are sessions, found as Shutterkeep finds them (`AstroPlace.of`): by year, with how far each got (Lights only, Processing, Stacked, Edited), and a page with a heading for each folder. Their photos are left out of Photos, its numbers and the picks that wait; an album made here, a trip and the search still show them. Moon, targets, notes and checking subs stay in Shutterkeep.
+- The light look: Settings › How it looks: As the phone (default), Light, Dark. The editor, the merge page, choosing one by one and the opened photo stay dark whatever is chosen.
+- To know when changing code: library pages take their greys from `Lk` (`LocalGreys`), so its colours can only be read in a composable; what is drawn on a photo uses `Lk.shade`, `onShade`, `problemOnShade`, the same in both looks. Sheets the library shares with the editor take theirs from `Ls`. A page that has to stay dark is put in `LibraryColours(dark = true)`. `BarSigns` sets the signs in the phone's own bars. The pages' lists are kept in `HomeLists` (`topped`: so that coming back from the editor doesn't send a list to its top, which it did after a filter was used).
+- The shared library is the newest: camera details of older cameras for the merge pages, and the search code Shutterkeep uses too (LightCraft still has its own copy in `search/`).
+- The kept albums' file has a new version (3): the first start after the update reads the library's list once.
+- Files: `shutterkeep/AstroPlaces.kt`, `ui/AstroTab.kt` (new), `shutterkeep/CloudAlbums.kt`, `KeptAlbums.kt`, `CloudLibrary.kt`, `LinkScreens.kt`, `ui/LibraryHome.kt`, `LibraryLook.kt`, `LibraryModel.kt`, `LibraryPlan.kt`, `AlbumsTab.kt`, `PhotosTab.kt`, `SettingsTab.kt`, `AppViewModel.kt`, `LightcraftRoot.kt`, `Tokens.kt`, `MergePage.kt`, `MainActivity.kt`, and `Lc` → `Ls` in the shared sheets. Tests: `CloudAlbumsTest`, `KeptAlbumsTest`, `LibraryPlanTest`.
+- Tests run / results: 209 app unit tests pass. Phone, upright tablet and sideways tablet drawn in both looks and looked at, with a tour through the pages, sheets and menus in the light look.
+- Not yet checked (needs a phone): storage-distributor's ROADMAP 0zzzza.
 
 ### 2026-12-30 — The Albums page as in Shutterkeep (Claude, dev-95)
 - What and why: the owner: "Make the library in lightcraft similar to shutterkeep. I like that one". The first page of Albums is called All: square pictures with a folder's mark on trips, names on two lines, the dates and "3 albums · 79 photos" below, "Trips · n" and "Not in a trip · n" as headings. The page's id is still `trips`. The four tabs at the bottom, Days, Mine and Phone are as they were.

@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +74,7 @@ fun AlbumMenus(vm: AppViewModel, onPicked: () -> Unit, onNewAlbum: () -> Unit) {
             listOf(Triple("time", LcIcon.Calendar, "Date added"), Triple("title", LcIcon.Az, "Name"), Triple("count", LcIcon.PhotoStack, "Photo count")).forEach { (by, icon, label) ->
                 val on = vm.albumSort == by
                 AlbumSheetRow(icon, label, selected = on, trailing = {
-                    if (on) LcIcon(LcIcon.ChevronDown, if (vm.albumSortUp) "Ascending" else "Descending", tint = Lc.choice, size = 22.dp, modifier = Modifier.rotate(if (vm.albumSortUp) 180f else 0f))
+                    if (on) LcIcon(LcIcon.ChevronDown, if (vm.albumSortUp) "Ascending" else "Descending", tint = Ls.choice, size = 22.dp, modifier = Modifier.rotate(if (vm.albumSortUp) 180f else 0f))
                 }) { vm.sortAlbums(by) }
             }
             Spacer(Modifier.height(8.dp))
@@ -112,8 +113,8 @@ fun AlbumMenus(vm: AppViewModel, onPicked: () -> Unit, onNewAlbum: () -> Unit) {
             fun n(k: Int, word: String) = if (k == 1) "1 $word" else "$k ${word}s"
             AlertDialog(
                 onDismissRequest = done,
-                containerColor = Lc.dialog,
-                title = { Text("Delete Folder", fontFamily = Inter, color = Lc.text) },
+                containerColor = Ls.dialog,
+                title = { Text("Delete Folder", fontFamily = Inter, color = Ls.text) },
                 text = {
                     Text(
                         when {
@@ -122,37 +123,37 @@ fun AlbumMenus(vm: AppViewModel, onPicked: () -> Unit, onNewAlbum: () -> Unit) {
                             else -> "Delete “${f.name}” and the ${n(folders, "folder")} and ${n(albums, "album")} in it? Their photos stay in your library."
                         },
                         fontFamily = Inter,
-                        color = Lc.textDim,
+                        color = Ls.textDim,
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         done()
                         vm.deleteAlbum(f)
-                    }) { Text("Delete", fontFamily = Inter, color = Lc.selected) }
+                    }) { Text("Delete", fontFamily = Inter, color = Ls.selected) }
                 },
-                dismissButton = { TextButton(onClick = done) { Text("Cancel", fontFamily = Inter, color = Lc.text) } },
+                dismissButton = { TextButton(onClick = done) { Text("Cancel", fontFamily = Inter, color = Ls.text) } },
             )
         }
     }
 }
 
 /** The album menu's sheet colour (the reference's). */
-private val albumSheetColor = Color(0xFF232323)
+private val albumSheetColor: Color @Composable @ReadOnlyComposable get() = if (Lk.isLight) Lk.card else Color(0xFF232323)
 
 /** The album menu's title (the reference's: 56 dp, 16 sp, a faint line under it). */
 @Composable
 private fun AlbumSheetTitle(text: String) {
     Text(
         text,
-        color = Color(0xFFE8E8E8),
+        color = if (Lk.isLight) Lk.text else Color(0xFFE8E8E8),
         fontFamily = Inter,
         fontSize = 16.sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth().height(56.dp).wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 16.dp),
     )
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0x26FFFFFF)))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(if (Lk.isLight) Lk.line else Color(0x26FFFFFF)))
 }
 
 /** An album menu row (the reference's: 48 dp, a 22 dp icon at 16 dp, the label 32 dp after it at 16 sp). */
@@ -162,12 +163,12 @@ private fun AlbumSheetRow(icon: Glyph, label: String, selected: Boolean = false,
         Modifier.fillMaxWidth().height(48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tint = if (selected) Lc.choice else Color(0xFFC8C8C8)
+        val tint = if (selected) Ls.choice else if (Lk.isLight) Lk.text else Color(0xFFC8C8C8)
         GlyphIcon(icon, null, tint = tint, size = 22.dp)
         Text(label, color = tint, fontFamily = Inter, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 32.dp).weight(1f))
         when {
             trailing != null -> trailing()
-            selected -> MdIcon(MdIcon.Check, "Selected", tint = Lc.check)
+            selected -> MdIcon(MdIcon.Check, "Selected", tint = Ls.check)
         }
     }
 }
@@ -230,7 +231,7 @@ private fun MoveAlbumSheet(vm: AppViewModel, a: AlbumInfo, onDismiss: () -> Unit
  * dim; in and out with its motion ([LcMotion]), and pulled down to close.
  */
 @Composable
-fun LcSheet(onDismiss: () -> Unit, inset: Dp = 0.dp, background: Color = Lc.bar, content: @Composable ColumnScope.() -> Unit) {
+fun LcSheet(onDismiss: () -> Unit, inset: Dp = 0.dp, background: Color = Ls.bar, content: @Composable ColumnScope.() -> Unit) {
     if (LocalLibraryLook.current) {
         LkSheet(onDismiss, content = content)
         return
@@ -261,7 +262,7 @@ fun LcSheet(onDismiss: () -> Unit, inset: Dp = 0.dp, background: Color = Lc.bar,
 fun SheetHeading(text: String) {
     Text(
         text.uppercase(),
-        color = Lc.text,
+        color = Ls.text,
         fontFamily = Inter,
         fontSize = 15.sp,
         modifier = Modifier.fillMaxWidth().height(50.6.dp).padding(start = 16.1.dp, top = 17.dp),
@@ -269,7 +270,7 @@ fun SheetHeading(text: String) {
 }
 
 @Composable
-fun SheetDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.divider))
+fun SheetDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(Ls.divider))
 
 /**
  * A 48 dp row: an icon, a label, and at its end a check (the current choice, in blue), a chevron
@@ -287,22 +288,22 @@ fun SheetRow(
     onClick: () -> Unit,
 ) {
     val color = when {
-        !enabled -> Lc.textDisabled
-        selected -> Lc.choice
-        else -> Lc.text
+        !enabled -> Ls.textDisabled
+        selected -> Ls.choice
+        else -> Ls.text
     }
     Row(
         Modifier.fillMaxWidth().height(48.2.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(start = 16.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) GlyphIcon(icon, null, tint = if (enabled) (if (selected) Lc.choice else Lc.text) else Lc.textDisabled, size = 24.dp)
+        if (icon != null) GlyphIcon(icon, null, tint = if (enabled) (if (selected) Ls.choice else Ls.text) else Ls.textDisabled, size = 24.dp)
         Spacer(Modifier.width(if (icon != null) 22.3.dp else 46.3.dp))
         Text(label, color = color, fontFamily = Inter, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        detail?.let { Text(it, color = Lc.textDim, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp)) }
+        detail?.let { Text(it, color = Ls.textDim, fontFamily = Inter, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp)) }
         when {
             trailing != null -> trailing()
-            selected -> MdIcon(MdIcon.Check, "Selected", tint = Lc.check)
-            chevron -> MdIcon(MdIcon.ChevronRight, null, tint = Lc.text)
+            selected -> MdIcon(MdIcon.Check, "Selected", tint = Ls.check)
+            chevron -> MdIcon(MdIcon.ChevronRight, null, tint = Ls.text)
         }
     }
 }
@@ -318,15 +319,15 @@ fun RadioRow(label: String, selected: Boolean, detail: String? = null, onClick: 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selected) {
-            Box(Modifier.size(18.dp).background(Lc.highlight, CircleShape), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(4.dp).background(Lc.bar, CircleShape))
+            Box(Modifier.size(18.dp).background(Ls.highlight, CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(4.dp).background(Ls.bar, CircleShape))
             }
         } else {
-            Box(Modifier.size(18.dp).border(1.5.dp, Lc.text, CircleShape))
+            Box(Modifier.size(18.dp).border(1.5.dp, Ls.text, CircleShape))
         }
         Spacer(Modifier.width(28.3.dp))
-        Text(label, color = Lc.text, fontFamily = Inter, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        detail?.let { Text(it, color = Lc.textDim, fontFamily = Inter, fontSize = 14.sp) }
+        Text(label, color = Ls.text, fontFamily = Inter, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        detail?.let { Text(it, color = Ls.textDim, fontFamily = Inter, fontSize = 14.sp) }
     }
 }
 
@@ -349,13 +350,13 @@ fun NameDialog(title: String, action: String, initial: String = "", allowBlank: 
     // the reference's dialogs: 320 dp of its grey, 5 dp corners
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Lc.dialog,
+        containerColor = Ls.dialog,
         shape = RoundedCornerShape(5.dp),
         modifier = Modifier.width(320.dp),
-        title = { Text(title, fontFamily = Inter, color = Lc.text) },
+        title = { Text(title, fontFamily = Inter, color = Ls.text) },
         text = { OutlinedTextField(value = field, onValueChange = { field = it }, singleLine = true, label = { Text(fieldLabel, fontFamily = Inter) }) },
-        confirmButton = { TextButton(onClick = { onDone(name) }, enabled = allowBlank || name.isNotBlank()) { Text(action, fontFamily = Inter, color = Lc.selected) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontFamily = Inter, color = Lc.text) } },
+        confirmButton = { TextButton(onClick = { onDone(name) }, enabled = allowBlank || name.isNotBlank()) { Text(action, fontFamily = Inter, color = Ls.selected) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontFamily = Inter, color = Ls.text) } },
     )
 }
 
@@ -396,7 +397,7 @@ fun AlbumRemoveSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         SheetHeading(vm.view.name)
         Text(
             if (n == 1) "Remove the photo from this album, or delete it from the library?" else "Remove the $n photos from this album, or delete them from the library?",
-            color = Lc.textDim,
+            color = Ls.textDim,
             fontFamily = Inter,
             fontSize = 14.sp,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),

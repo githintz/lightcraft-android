@@ -68,8 +68,7 @@ class ArchiveCopy(
     /** Copy until there is a reason not to; what was said last. [CloudException.Transient] when the library itself, or the account to copy to, can't be reached. */
     fun run(): ArchiveWork {
         val before = book.own()
-        work = (before ?: ArchiveWork(ArchiveState.READY, 0)).copy(error = null, until = 0, left = 0, job = job)
-        for (t in work.troubles) troubles[t.id] = t
+        begin(before)
         var status = book.status()
         val plan = status.plan
         if (plan == null || !plan.asks(by, fleet.device)) return say(ArchiveState.READY)
@@ -403,6 +402,18 @@ class ArchiveCopy(
     }
 
     private fun speed(began: Long, bytes: Long) = (now() - began).let { ms -> if (ms < 5_000) work.speed else bytes * 1000 / ms }
+
+    private fun begin(before: ArchiveWork?) {
+        work = (before ?: ArchiveWork(ArchiveState.READY, 0)).copy(error = null, until = 0, left = 0, job = job)
+        for (t in work.troubles) troubles[t.id] = t
+    }
+
+    /** [run] ended with [why] instead of an answer: said in the library, so that the owner's phone can show it (if that can be reached). */
+    fun failed(why: String) {
+        if (!::work.isInitialized) begin(book.own())
+        dirty = true
+        say(ArchiveState.STOPPED, why)
+    }
 
     private fun say(state: ArchiveState, error: String? = null): ArchiveWork {
         val had = book.own()

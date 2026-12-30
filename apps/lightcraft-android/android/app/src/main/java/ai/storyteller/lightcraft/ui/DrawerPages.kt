@@ -38,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -66,8 +67,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** A page's row text and its notes under it, sampled from the reference's preferences. */
-private val pageText get() = Lk.text
-private val pageNote get() = Lk.dim
+private val pageText: Color @Composable @ReadOnlyComposable get() = Lk.text
+private val pageNote: Color @Composable @ReadOnlyComposable get() = Lk.dim
 
 /**
  * A page from the menu drawer, as the reference's (Preferences, Local storage, About): over the
@@ -92,9 +93,9 @@ fun DrawerPage(title: String, onBack: () -> Unit, content: @Composable ColumnSco
         Column(Modifier.fillMaxWidth().background(Lk.card)) {
             StatusStrip()
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                BarButton(MdIcon.ArrowBack, "Back", size = 55.9.dp, tint = Lc.text, onClick = onBack)
+                BarButton(MdIcon.ArrowBack, "Back", size = 55.9.dp, tint = Ls.text, onClick = onBack)
                 Spacer(Modifier.width(20.dp))
-                Text(title, color = Lc.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.semantics { heading() })
+                Text(title, color = Ls.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.semantics { heading() })
             }
         }
         Column(
@@ -127,9 +128,9 @@ private fun PageDialog(title: String, onBack: () -> Unit, content: @Composable C
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
             Box(Modifier.fillMaxWidth().height(56.dp)) {
-                Text(title, color = Lc.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 68.dp).semantics { heading() })
+                Text(title, color = Ls.text, fontFamily = Inter, fontSize = 18.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 68.dp).semantics { heading() })
                 Box(Modifier.align(Alignment.CenterStart).offset(x = 406.4.dp)) {
-                    BarButton(MdIcon.Close, "Close", size = 48.dp, iconSize = 22.5.dp, tint = Lc.text, onClick = onBack)
+                    BarButton(MdIcon.Close, "Close", size = 48.dp, iconSize = 22.5.dp, tint = Ls.text, onClick = onBack)
                 }
             }
             Box(Modifier.fillMaxWidth().height(2.dp).background(Lk.line))
@@ -184,7 +185,7 @@ private fun PageRow(label: String, value: String?, onClick: () -> Unit) {
     }
 }
 
-private val pageValue get() = Lk.dim
+private val pageValue: Color @Composable @ReadOnlyComposable get() = Lk.dim
 
 /** A row of the raw defaults sheet, as the reference's: 48 dp, the label 16 dp in (17 sp), a tick or a chevron at the end. */
 @Composable
@@ -193,9 +194,9 @@ private fun OptionRow(label: String, selected: Boolean = false, chevron: Boolean
         Modifier.fillMaxWidth().height(48.dp).clickable(role = Role.Button, onClick = onClick).padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = if (selected) Lc.choice else pageText, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, modifier = Modifier.weight(1f))
+        Text(label, color = if (selected) Ls.choice else pageText, fontFamily = Inter, fontSize = 17.sp, maxLines = 1, modifier = Modifier.weight(1f))
         when {
-            selected -> MdIcon(MdIcon.Check, "Selected", tint = Lc.check)
+            selected -> MdIcon(MdIcon.Check, "Selected", tint = Ls.check)
             chevron -> MdIcon(MdIcon.ChevronRight, null, tint = pageText)
         }
     }
@@ -287,7 +288,7 @@ fun StoragePage(vm: AppViewModel, onBack: () -> Unit) {
             val total = s?.deviceTotal?.coerceAtLeast(1L) ?: 1L
             Box(Modifier.fillMaxWidth().height(7.8.dp).background(Lk.line)) {
                 if (s != null) {
-                    Box(Modifier.fillMaxWidth(((s.deviceTotal - s.deviceFree).toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Lc.textDim))
+                    Box(Modifier.fillMaxWidth(((s.deviceTotal - s.deviceFree).toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Ls.textDim))
                     Box(Modifier.fillMaxWidth((s.libraryBytes.toFloat() / total).coerceIn(0f, 1f)).height(7.8.dp).background(Lk.main))
                 }
             }
@@ -308,7 +309,7 @@ fun StoragePage(vm: AppViewModel, onBack: () -> Unit) {
             }
             if (details && s != null) {
                 DetailRow(Lk.main, "LightCraft's library (${s.photos} photos)", gb(s.libraryBytes))
-                DetailRow(Lc.textDim, "Everything else", gb((s.deviceTotal - s.deviceFree - s.libraryBytes).coerceAtLeast(0L)))
+                DetailRow(Ls.textDim, "Everything else", gb((s.deviceTotal - s.deviceFree - s.libraryBytes).coerceAtLeast(0L)))
                 DetailRow(Lk.line, "Free", gb(s.deviceFree))
                 Spacer(Modifier.height(12.dp))
                 Text(s.libraryPath, color = pageNote, fontFamily = Inter, fontSize = 13.sp, lineHeight = 16.sp)

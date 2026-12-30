@@ -480,6 +480,11 @@ object CloudLibrary {
         filed.value = null
     }
 
+    /** The trips and albums as they were kept: there at once, before the index is read. */
+    fun loadKeptAlbums(context: Context) {
+        if (albums.value == null && Shutterkeep.linked(context)) KeptAlbums.read(albumsFile(context))?.let { albums.compareAndSet(null, it) }
+    }
+
     /** The trips and day albums, made from the index on the phone and the trips as last read (the menu opens at once). */
     suspend fun loadAlbums(context: Context) = withContext(Dispatchers.IO) {
         val app = context.applicationContext

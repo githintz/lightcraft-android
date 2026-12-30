@@ -2,9 +2,12 @@ package ai.storyteller.lightcraft.ui
 
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
+import ai.storyteller.lightcraft.shutterkeep.AstroState
 import ai.storyteller.lightcraft.shutterkeep.PhotoStacks
 import ai.storyteller.lightcraft.shutterkeep.SkAlbums
 import ai.storyteller.lightcraft.shutterkeep.SkDay
+import ai.storyteller.lightcraft.shutterkeep.SkGroup
+import ai.storyteller.lightcraft.shutterkeep.SkSession
 import ai.storyteller.lightcraft.shutterkeep.SkTrip
 import ai.storyteller.lightcraft.shutterkeep.SkYear
 import ai.storyteller.lightcraft.shutterkeep.StackMerge
@@ -54,6 +57,26 @@ class LibraryPlanTest {
         assertEquals("Aran Islands" to "2 photos", LibraryPlan.looseTitle(undated, today) to LibraryPlan.looseLine(undated, 2, today))
         val now = LocalDate.of(2026, 12, 18)
         assertEquals("18 Dec", LibraryPlan.looseTitle(SkDay("d", SkAlbums.dayText(now), now, emptyList()), today))
+    }
+
+    @Test
+    fun `the photos of Astro sessions are on their own pages only`() {
+        val s = SkSession("Astro/Orion", "Orion", LocalDate.of(2026, 11, 30), AstroState.STACKED, listOf(SkGroup("Stacked", listOf(3L)), SkGroup("Lights", listOf(4L, 1L))))
+        val a = SkAlbums(emptyList(), emptyList(), 0, listOf(s))
+        fun grid(v: LibraryView) = LibraryPlan.make(v, list, PhotoStacks.NONE, LibraryFilter(), GridOrder(), a, today)
+        val all = grid(LibraryView.ALL)
+        assertEquals(listOf(2, 5, 6), all.photos.map { it.id.toInt() })
+        assertEquals(3, all.counts.all)
+        val own = grid(LibraryView.session(s))
+        assertEquals(listOf("Stacked" to listOf(3), "Lights" to listOf(1, 4)), own.sections.map { x -> x.title to x.photos.map { it.id.toInt() } })
+        // an album made here may hold any photo
+        assertEquals(6, grid(LibraryView.album(9u, "Best")).photos.size)
+        // their picks aren't counted as waiting, their edits are among the latest
+        val d = LibraryPlan.desk(list, PhotoStacks.NONE, emptySet(), null, a.astro)
+        assertEquals(listOf(3, 0, 1), listOf(d.counts.all, d.counts.toEdit, d.counts.edited))
+        assertEquals(listOf(3, 2), d.lately.map { it.id.toInt() })
+        assertEquals("30 Nov" to "Stacked 1 · Lights 2", LibraryPlan.sessionDay(s, today) to LibraryPlan.sessionLine(s, listOf(1, 2)))
+        assertEquals("1 trip · 2 other albums", LibraryPlan.albumsLine(SkAlbums(listOf(SkTrip("t", "T", emptyList(), false)), listOf(SkYear(2026, listOf(SkDay("a", "A", today, emptyList()), SkDay("b", "B", today, emptyList())))), 0)))
     }
 
     @Test

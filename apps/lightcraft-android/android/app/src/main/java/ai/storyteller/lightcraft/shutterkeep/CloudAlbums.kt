@@ -22,8 +22,6 @@ data class SkDay(
     val day: LocalDate?,
     /** LightCraft's ids of the album's photos. */
     val photos: List<Long>,
-    /** Part of an Astro session (Shutterkeep shows those in a tab of their own, not among the albums). */
-    val astro: Boolean = false,
 ) {
     /** What it is called besides its date: "Venice", "London 27112023"; empty: only its date. */
     val name: String get() {
@@ -63,17 +61,24 @@ data class SkAlbums(
     val years: List<SkYear>,
     /** When it was made (ms). */
     val made: Long,
+    /** The astrophotography sessions, newest first; what is in them is in no year and not [loose]. */
+    val sessions: List<SkSession> = emptyList(),
 ) {
+    fun session(id: String): SkSession? = sessions.firstOrNull { it.id == id }
+
+    /** The photos of all sessions: they stay out of the Photos page, as in Shutterkeep. */
+    val astro: Set<Long> by lazy { sessions.flatMapTo(HashSet()) { s -> s.groups.flatMap { it.photos } } }
+
     fun trip(id: String): SkTrip? = trips.firstOrNull { it.id == id }
     fun day(album: String): SkDay? = years.firstNotNullOfOrNull { y -> y.days.firstOrNull { it.album == album } }
 
     /** The trips [album] is in. */
     fun tripsOf(album: String): List<SkTrip> = trips.filter { t -> t.days.any { it.album == album } }
 
-    /** The albums that are in no trip, newest first, undated ones last by name (Astro sessions left out, as in Shutterkeep). */
+    /** The albums that are in no trip, newest first, undated ones last by name. */
     val loose: List<SkDay> by lazy {
         val inTrips = trips.flatMapTo(HashSet()) { t -> t.days.map { it.album } }
-        years.flatMap { it.days }.filter { !it.astro && it.album !in inTrips }
+        years.flatMap { it.days }.filter { it.album !in inTrips }
             .sortedWith(compareByDescending<SkDay> { it.day ?: LocalDate.MIN }.thenBy { it.label.lowercase() })
     }
 
@@ -84,9 +89,6 @@ data class SkAlbums(
         val EMPTY = SkAlbums(emptyList(), emptyList(), 0)
 
         private val dayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-
-        /** Shutterkeep's names for the top folder of Astro sessions. */
-        private val ASTRO = setOf("astro", "astrophotography", "astronomy")
 
         /** Folders that say nothing about what is in them: the archive's top folder, and its photos with no date. */
         private val PLAIN = setOf("photos", "undated")
@@ -108,16 +110,38 @@ data class SkAlbums(
                 val photos = items.sortedWith(compareBy<MediaItem> { it.date ?: Long.MAX_VALUE }.thenBy { it.name }).mapNotNull { photoOf(it.id) }
                 if (photos.isEmpty()) continue
                 val day = TripGrowth.dayOf(a, items)
-                days[a.id] = SkDay(a.id, label(a, day), day, photos, astro = a.path.substringBefore('/').trim().lowercase() in ASTRO)
+                days[a.id] = SkDay(a.id, label(a, day), day, photos)
             }
             val growing = folders.growing()?.id
             val trips = folders.live().map { f ->
                 SkTrip(f.id, f.name, f.albums.mapNotNull { days[it] }.sortedWith(compareBy<SkDay> { it.day ?: LocalDate.MAX }.thenBy { it.label }), f.id == growing)
             }.sortedWith(compareByDescending<SkTrip> { it.growing }.thenByDescending { it.last ?: LocalDate.MIN }.thenBy { it.name.lowercase() })
-            val years = days.values.groupBy { it.day?.year }.map { (y, list) ->
+            // (a trip that was given a folder of a session keeps it)
+            val places = media.albums.mapNotNull { a -> AstroPlace.of(a)?.let { a.id to it } }.toMap()
+            val years = days.values.filter { it.album !in places }.groupBy { it.day?.year }.map { (y, list) ->
                 SkYear(y, list.sortedWith(compareByDescending<SkDay> { it.day ?: LocalDate.MIN }.thenBy { it.label }))
             }.sortedWith(compareBy<SkYear> { it.year == null }.thenByDescending { it.year ?: 0 })
-            return SkAlbums(trips, years, now)
+            return SkAlbums(trips, years, now, sessions(media, places, days))
+        }
+
+        private fun sessions(media: MediaLibrary, places: Map<String, AstroPlace>, days: Map<String, SkDay>): List<SkSession> {
+            class Acc(val name: String) {
+                val groups = LinkedHashMap<String, MutableList<Long>>()
+                var state = AstroState.TAKEN
+            }
+            val found = LinkedHashMap<String, Acc>()
+            for (a in media.albums) {
+                val p = places[a.id] ?: continue
+                val s = found.getOrPut(p.session) { Acc(p.name) }
+                // (finished pictures count, though LightCraft shows no `Edited` files)
+                p.state?.let { if (a.count > 0 && it > s.state) s.state = it }
+                days[a.id]?.let { d -> s.groups.getOrPut(p.group) { ArrayList() } += d.photos }
+            }
+            return found.mapNotNull { (id, s) ->
+                if (s.groups.isEmpty()) return@mapNotNull null
+                val groups = s.groups.map { (name, photos) -> SkGroup(name, photos) }.sortedWith(compareBy<SkGroup> { AstroPlace.rank(it.name) }.thenBy { it.name.lowercase() })
+                SkSession(id, AstroPlace.title(s.name), TripGrowth.dayOfName(s.name), s.state, groups)
+            }.sortedWith(compareByDescending<SkSession> { it.day ?: LocalDate.MIN }.thenBy { it.name.lowercase() })
         }
 
         /** "13 Jun · Venice" for a day folder `2025-06-13 Venice`; else "Andromeda 3 › Lights" from its folders. */

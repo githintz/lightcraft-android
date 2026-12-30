@@ -77,6 +77,14 @@ const val HELP_URL = "https://github.com/storytold/lightcraft"
 class HomeLists {
     val photos = LazyListState()
     val device = LazyListState()
+    val astro = LazyListState()
+
+    /** The Albums page's lists, by page (and, for the days, by year). */
+    private val albums = HashMap<String, LazyListState>()
+    fun albums(page: String): LazyListState = albums.getOrPut(page) { LazyListState() }
+
+    /** How many times a list had been sent to its top ([AppViewModel.toTop]) when that was last done. */
+    internal var topped = 0
     private var album = LazyListState()
     private var albumOf = ""
 
@@ -97,7 +105,7 @@ private val edges: WindowInsets
     @Composable get() = WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
 
 /**
- * The library: Photos, Albums, Edits and Settings. On a phone the tabs are along the bottom; from
+ * The library: Library (its photos, or its albums), Astro when there are sessions, Edits and Settings, as in Shutterkeep. On a phone the tabs are along the bottom; from
  * 600 dp of width they are at the side; from 840 dp the trips and albums stay open beside the photos
  * and sheets open at the side. It goes by the window, so half a tablet's screen gets the phone's layout.
  */
@@ -179,11 +187,12 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     error != null -> LkEmpty("LightCraft couldn't start", error, Modifier.align(Alignment.Center))
                     vm.phoneFolderOpen -> PhoneFolderPage(vm, lists.device, panes, refused, actions.onAllowPhotos, openSettings, browse, onGrid = { sheet = "device" })
                     vm.search.open -> FoundPage(vm, lists.album(vm.view.key), panes)
-                    !vm.view.isLibrary -> AlbumPage(vm, lists.album(vm.view.key), panes, onFilters = { sheet = "filters" }, onShutterkeep = { vm.openShutterkeep(context) })
+                    !vm.view.isLibrary -> AlbumPage(vm, lists.album(vm.view.key), panes && vm.view.session == null, onFilters = { sheet = "filters" }, onShutterkeep = { vm.openShutterkeep(context) })
+                    vm.homeTab == "astro" -> AstroTab(vm, lists.astro, actions.onSearch)
                     vm.homeTab == "edits" -> EditsTab(vm, actions.onSearch)
                     vm.homeTab == "settings" -> SettingsTab(vm, setting, { setting = it })
-                    vm.homeTab == "albums" && !panes -> AlbumsTab(vm, actions)
-                    else -> PhotosPage(vm, lists.photos, low && layout != LibraryLayout.PHONE, actions, onSheet = { sheet = it })
+                    vm.homeTab == "albums" && !panes -> AlbumsPage(vm, lists, low && layout != LibraryLayout.PHONE, actions)
+                    else -> PhotosPage(vm, lists.photos, low && layout != LibraryLayout.PHONE, panes, actions, onSheet = { sheet = it })
                 }
                 if (vm.importing) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter), color = Lk.main, trackColor = Lk.bar)
             }
@@ -195,7 +204,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                     if (layout != LibraryLayout.PHONE) SideTabs(vm, panes, low) { setting = null; vm.showHomeTab(it) }
                     if (panes && vm.search.open) NarrowPane(vm, Modifier.width(268.dp))
                     else if (panes && vm.homeTab in setOf("photos", "albums")) {
-                        AlbumsTab(vm, actions, Modifier.width(268.dp).fillMaxHeight().background(Lk.bar), pane = true) { vm.showHomeTab("photos") }
+                        AlbumsPane(vm, lists, actions, Modifier.width(268.dp).fillMaxHeight().background(Lk.bar)) { vm.showHomeTab("photos") }
                     }
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -218,7 +227,7 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
                 Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(if (tabs || vm.selecting && !panes) Lk.bar else Lk.back))
             }
 
-            vm.choosing?.let { ChoosePage(vm, it) }
+            vm.choosing?.let { LibraryColours(dark = true) { ChoosePage(vm, it) } }
 
             AlbumMenus(vm, onPicked = {}, onNewAlbum = { naming = true })
             OverlayHost(sheet) { shown ->
@@ -253,14 +262,32 @@ fun LibraryHome(vm: AppViewModel, snackbar: SnackbarHostState, lists: HomeLists,
     DuplicateDialog(vm)
     DeviceDeletionHost(vm, askingDelete) { askingDelete = false }
     // a tap on the Photos tab while it shows, another filter or another order: from the top
-    LaunchedEffect(vm.toTop) { if (vm.toTop > 0) (if (vm.view.isLibrary) lists.photos else lists.album(vm.view.key)).requestScrollToItem(0) }
+    // (not again when the library comes back from the editor)
+    LaunchedEffect(vm.toTop) {
+        if (vm.toTop == lists.topped) return@LaunchedEffect
+        lists.topped = vm.toTop
+        when {
+            !vm.view.isLibrary -> lists.album(vm.view.key)
+            vm.homeTab == "albums" -> lists.albums(vm.albumsPage)
+            vm.homeTab == "astro" -> lists.astro
+            else -> lists.photos
+        }.requestScrollToItem(0)
+    }
 }
 
 private class HomeTab(val id: String, val label: String, val icon: LkIcon)
 
+/** The tabs: Astro only when the library has sessions, as in Shutterkeep. */
+private fun tabs(vm: AppViewModel) = tabList.filter { it.id != "astro" || vm.hasAstro }
+
+private fun isOn(vm: AppViewModel, t: HomeTab) = if (t.id == "library") vm.homeTab == "photos" || vm.homeTab == "albums" else vm.homeTab == t.id
+
+/** A tap on [t]: Library opens the page it was on. */
+private fun target(vm: AppViewModel, t: HomeTab) = if (t.id == "library") vm.libraryPage else t.id
+
 private val tabList = listOf(
-    HomeTab("photos", "Photos", LkIcon.Photos),
-    HomeTab("albums", "Albums", LkIcon.Albums),
+    HomeTab("library", "Library", LkIcon.Photos),
+    HomeTab("astro", "Astro", LkIcon.Moon),
     HomeTab("edits", "Edits", LkIcon.Edits),
     HomeTab("settings", "Settings", LkIcon.Gear),
 )
@@ -290,7 +317,7 @@ private fun TabButton(t: HomeTab, on: Boolean, badge: Int, modifier: Modifier, o
 @Composable
 private fun BottomTabs(vm: AppViewModel, onTab: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().background(Lk.bar).windowInsetsPadding(edges).height(62.dp)) {
-        tabList.forEach { t -> TabButton(t, vm.homeTab == t.id, if (t.id == "edits") vm.desk.counts.toEdit else 0, Modifier.weight(1f).fillMaxHeight()) { onTab(t.id) } }
+        tabs(vm).forEach { t -> TabButton(t, isOn(vm, t), if (t.id == "edits") vm.desk.counts.toEdit else 0, Modifier.weight(1f).fillMaxHeight()) { onTab(target(vm, t)) } }
     }
 }
 
@@ -298,9 +325,9 @@ private fun BottomTabs(vm: AppViewModel, onTab: (String) -> Unit) {
 private fun SideTabs(vm: AppViewModel, panes: Boolean, low: Boolean, onTab: (String) -> Unit) {
     Column(Modifier.width(76.dp).fillMaxHeight().background(Lk.bar), verticalArrangement = if (low) Arrangement.SpaceEvenly else Arrangement.spacedBy(6.dp)) {
         if (!low) Spacer(Modifier.height(10.dp))
-        // (with the albums beside the photos the two are one)
-        tabList.filter { !panes || it.id != "albums" }.forEach { t ->
-            TabButton(t, vm.homeTab == t.id || panes && t.id == "photos" && vm.homeTab == "albums", if (t.id == "edits") vm.desk.counts.toEdit else 0, Modifier.fillMaxWidth().height(62.dp)) { onTab(t.id) }
+        tabs(vm).forEach { t ->
+            // (with the albums beside the photos: all photos)
+            TabButton(t, isOn(vm, t), if (t.id == "edits") vm.desk.counts.toEdit else 0, Modifier.fillMaxWidth().height(62.dp)) { onTab(if (panes && t.id == "library") "photos" else target(vm, t)) }
         }
     }
 }
@@ -346,9 +373,45 @@ private fun QuickChips(vm: AppViewModel, onFilters: () -> Unit) {
     QuickFilter.entries.forEach { q -> LkChip(q.label, quick == q) { vm.updateFilter(f.with(if (quick == q) null else q)) } }
 }
 
-/** All photos. [oneLine]: title, chips and buttons share a line (a phone held sideways). */
+/** Library's two pages, side by side in one outline, as in Shutterkeep. */
 @Composable
-private fun PhotosPage(vm: AppViewModel, list: LazyListState, oneLine: Boolean, actions: AlbumActions, onSheet: (String) -> Unit) {
+private fun PageSwitch(vm: AppViewModel, modifier: Modifier) =
+    LkSegments(listOf("photos" to "Photos", "albums" to "Albums"), vm.homeTab, modifier) { if (it != vm.homeTab) vm.showHomeTab(it) }
+
+/** The top of Library's pages: its name with a [line], the switch between them, and the page's [chips]; [oneLine]: all on one line. [alone]: the albums are beside the photos. */
+@Composable
+private fun LibraryTop(vm: AppViewModel, line: String, oneLine: Boolean, alone: Boolean, onLine: (() -> Unit)?, chips: @Composable RowScope.() -> Unit, buttons: @Composable RowScope.() -> Unit) {
+    Column(Modifier.background(Lk.back)) {
+        if (oneLine) Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (alone) LkText("Photos", size = 18, weight = FontWeight.SemiBold) else PageSwitch(vm, Modifier.width(184.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), content = chips)
+            buttons()
+        } else {
+            LkHeader(if (alone) "Photos" else "Library", line, onLine = onLine, actions = buttons)
+            if (!alone) PageSwitch(vm, Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 6.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), content = chips)
+        }
+    }
+}
+
+/** The albums: trips and the others, days, those made here, and the phone's own. */
+@Composable
+private fun AlbumsPage(vm: AppViewModel, lists: HomeLists, oneLine: Boolean, actions: AlbumActions) {
+    val slide = remember { SlideAway() }
+    LaunchedEffect(vm.albumsPage, vm.toTop) { slide.show() }
+    SlidingPage(slide, top = {
+        LibraryTop(vm, LibraryPlan.albumsLine(vm.skAlbums), oneLine, alone = false, onLine = null, chips = {
+            albumPageNames.forEach { (id, name) -> LkChip(name, vm.albumsPage == id) { vm.showAlbumsPage(id) } }
+        }) {
+            BarButton(LkIcon.Search, "Search", size = 48.dp, tint = Lk.text, onClick = actions.onSearch)
+            NewAlbumButton(vm, actions)
+        }
+    }) { AlbumLists(vm, lists, false, actions) }
+}
+
+/** All photos. [oneLine]: title, chips and buttons share a line (a phone held sideways); [alone]: the albums are beside them. */
+@Composable
+private fun PhotosPage(vm: AppViewModel, list: LazyListState, oneLine: Boolean, alone: Boolean, actions: AlbumActions, onSheet: (String) -> Unit) {
     val slide = remember { SlideAway() }
     val scope = rememberCoroutineScope()
     val empty = vm.gridReady && vm.photos.isEmpty()
@@ -364,16 +427,7 @@ private fun PhotosPage(vm: AppViewModel, list: LazyListState, oneLine: Boolean, 
         pin = if (vm.selecting) SELECT_BAR else 0.dp,
         over = { if (vm.selecting) SelectTop(vm) },
         top = {
-            Column(Modifier.background(Lk.back)) {
-                if (oneLine) Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    LkText("Photos", size = 18, weight = FontWeight.SemiBold)
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { QuickChips(vm) { onSheet("filters") } }
-                    buttons()
-                } else {
-                    LkHeader("Photos", photosLine(vm), onLine = if (vm.linkedLibrary) ({ onSheet("status") }) else null, actions = buttons)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { QuickChips(vm) { onSheet("filters") } }
-                }
-            }
+            LibraryTop(vm, photosLine(vm), oneLine, alone, onLine = if (vm.linkedLibrary) ({ onSheet("status") }) else null, chips = { QuickChips(vm) { onSheet("filters") } }, buttons = buttons)
         },
     ) {
         when {
