@@ -78,7 +78,7 @@ class AiSelect(private val context: Context) {
         missing[AiFeature.PARTS]?.let { parts -> AiParts.find(context, input(partsEdge()), on).use { session.setParts(photo, it, parts) } }
     }
 
-    /** Select Subject: U²-Netp's salient object, 320 × 320. */
+    /** Select Subject: U²-Netp's salient object, 320 × 320; [NOTHING] when nothing stands out (an empty landscape, the night sky). */
     fun subject(img: SegInput): String {
         val size = 320
         val input = planes(img, size, maxDivide = true)
@@ -89,6 +89,7 @@ class AiSelect(private val context: Context) {
                     val a = FloatArray(size * size) { p.get(it) }
                     val lo = a.min()
                     val hi = a.max()
+                    if (!standsOut(a)) return NOTHING
                     val span = max(hi - lo, 1e-6f)
                     for (i in a.indices) a[i] = SegMaskCodec.logit((a[i] - lo) / span)
                     return SegMaskCodec.encode(size, a)
@@ -253,6 +254,19 @@ class AiSelect(private val context: Context) {
 
     companion object {
         const val SKY_SIDE = 512
+
+        /** How sure U²-Netp is of a subject: far more than this; of an empty scene it is below 0.2. */
+        private const val SURE = 0.4f
+
+        /** And its least share of the photo: a stalk in a hedge is sure, too, and a 700th. */
+        private const val LEAST = 1f / 400
+
+        /** Whether [found], the model's answer (0–1), has a subject. Its faintest guess, stretched to its own range, would look like one. */
+        internal fun standsOut(found: FloatArray): Boolean = found.count { it >= SURE } >= found.size * LEAST
+
+        /** The answer that there is no subject. */
+        val NOTHING: String by lazy { SegMaskCodec.encode(8, FloatArray(64) { -15f }) }
+
         private const val INPUT_EDGE = 512u
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)

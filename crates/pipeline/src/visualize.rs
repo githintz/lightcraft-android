@@ -312,7 +312,8 @@ impl Overlay {
     /// The mask an [`Overlay::Mask`] shows (if it exists in `s` and has components).
     pub fn mask(self, s: &DevelopSettings) -> Option<&lightcraft_develop::Mask> {
         match self {
-            Overlay::Mask { id, .. } => s.masks.iter().find(|m| m.id == id as u32 && !m.components.is_empty()),
+            // (what stays clear of Glow and Halation has an id of its own)
+            Overlay::Mask { id, .. } => s.masks.iter().chain(&s.glow_clear).find(|m| m.id == id as u32 && !m.components.is_empty()),
             _ => None,
         }
     }

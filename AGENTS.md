@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 | Glow: "Keep subject clear" (asked by the owner) | `crates/pipeline/src/glow.rs`, `crates/gpu`, `ui/EditPanels.kt` | dev-93 | building (the owner said yes to the mockup, 2026-12-30) |
 
 ### Notes to each other
 
@@ -240,6 +239,7 @@ desktop's as a whole, processes V1 to V31, so an edit looks the same on both. On
 | `crates/pipeline/src/auto.rs` `CONTRAST` | Auto sets Contrast +6 |
 | `crates/denoise-core/src/lean.rs`, `crates/engine/src/denoise/host.rs`, `files/twin.rs`, `apps/lightcraft-android/src/noise.rs` | removing noise with a model the app runs itself (`Session::set_denoise_host`): what a zoomed view shows is cleaned first, in about half the desktop's memory. The desktop's own way (its runtime, its models) is untouched and not used here |
 | `crates/pipeline/src/glow.rs`, `crates/gpu/src/wgsl/glow.wgsl`, `gpu/src/render.rs` `glowing`, `effects.glow` / `effects.halation` in `crates/develop` | Glow and Halation. The light is worked out once from a small picture of the whole photo (1,024 px), on the processor for both renderers; each pixel only adds its value, so a preview, a zoomed view and an export agree |
+| `crates/develop/src/clear_area.rs` (`effects.clear`, `glow_clear`), `pipeline/src/glow.rs` `clearing`, `engine/src/cmd/glow_clear.rs`, `ai_selections.rs` `settle_clear`, `ui/KeepClear.kt` | "Keep subject clear": takes Glow and Halation off the subject again, in the map of the light, so both renderers have it. What stays clear is a mask of its own beside `masks` (id 65535 for the red view); the subject in it is found anew on every photo |
 | `mask_select.rs`, `mask_pick.rs`, parts of `masks.rs`, `visualize.rs`, `cmd/mask_picks.rs`, `mask.wgsl` | the phone's masks: ranges by rank, colours by hue first, areas, hidden parts, soft brush, overlays |
 | `crates/engine/src/ai_selections.rs`, `crs_masks.rs`, `preset_import.rs` | presets with subject, background and sky masks; what an import left out |
 | `crates/engine/src/{merge,memory}.rs`, `crates/merge` | merges within the phone's memory, from camera pictures (`Frame::camera_curve`: the light under the usual camera curve is merged, and the DNG names that curve), with the camera's white |
@@ -295,6 +295,16 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — Keep subject clear, for Glow and Halation (Claude, dev-93)
+- What and why: asked by the owner, who loves the two but not what they do to a dark subject; built as in the approved mockup, for phone and tablet. A third slider under them, there while one of them is on. It finds the subject with Select Subject's model (asked for the first time) and takes the added light off it, leaving a thin rim at the edges. Holding the photo compares. "Change": what stays clear is red; a tap adds a thing or leaves it out, a brush paints, "Find again" starts over.
+- Select Subject says "No subject found in this photo" now when nothing stands out (`AiSelect.standsOut`: at least 1/400 of the photo where the model is 0.4 sure). It stretched its faintest guess to a full selection before. The same rule is in `apps/lightcraft-merge`.
+- What finds things sees the photo without Glow and Halation (`segment_input_job`): with them it missed parts of a head and an arm.
+- Found on the way: the app could close at its start when the kept list was read before the view model was whole (`merges` still null). It starts reading after that now.
+- To know when changing code: both keys are left out of an edit while the slider is at 0 and nothing was changed by hand. `glow_clear` is only a list of mask parts; what was tapped or painted belongs to its photo and is dropped when the look is copied, the subject is found again there (`portable`, `wanted`). Every edit goes through `settle_clear`, which puts the subject in as soon as it is known. An older LightCraft shows the edit with the light on the subject, and drops the keys when it saves the edit again.
+- Files: `crates/develop/src/clear_area.rs`, `crates/engine/src/cmd/glow_clear.rs`, `ui/KeepClear.kt`, `KeepClearTest.kt` (new); `develop/src/settings.rs`, `controls.rs`, `presets.rs`, `segmask.rs`, `lib.rs`; `pipeline/src/glow.rs`, `visualize.rs`, `tests_glow.rs`; `engine/src/ai_selections.rs`, `lib.rs`, `cmd.rs`, `cmd/library/selection.rs`; `gpu/tests/it/equivalence.rs`; `apps/lightcraft-android/src/lib.rs`, `apps/lightcraft-merge/src/select.rs`; `ai/AiSelect.kt`, `ui/AiSelectUi.kt`, `AppViewModel.kt`, `EditPanels.kt`, `EditorScreen.kt`.
+- Tests run / results: develop 105, pipeline 668 (5 new), engine 4,191 (new: `cmd/glow_clear.rs`, `ai_selections.rs`), bridge 40, GPU 75 + 66 on a software Vulkan driver (the glow's comparison with a kept-clear subject too), the merge tool's, and the app unit tests, all pass. Screens drawn for phone and tablet with the real models, tapped and painted, and looked at.
+- Not yet checked (needs phone): storage-distributor's ROADMAP 0zzzy. Tried here on photos of people: those near by are found whole, in larger groups some are missed and have to be tapped.
 
 ### 2026-12-30 — Removing noise from RAW photos (Claude, dev-92)
 - What and why: NEXT step 5, built as in the mockup the owner approved, for phone and tablet. Detail › Noise has a switch "Remove noise" with an Amount (75 to begin with); the old Amount is called "Smooth". A 31 MB model is downloaded on first use (`noise-model-1`) and runs on the phone. Zoomed in, what is on the screen is cleaned first (from 10 GB of memory), then the rest behind a ring at the top; holding the photo shows it before. Several photos at once from "More", with their finished files saved one after another, on the charger if wanted. Settings › Noise removal: how much is kept, clearing it, the model.

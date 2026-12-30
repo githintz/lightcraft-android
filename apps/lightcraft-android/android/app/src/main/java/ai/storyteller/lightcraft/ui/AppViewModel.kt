@@ -28,6 +28,7 @@ import ai.storyteller.lightcraft.core.SpotInfo
 import ai.storyteller.lightcraft.core.ToneCurveInfo
 import ai.storyteller.lightcraft.core.ViewGeometry
 import ai.storyteller.lightcraft.core.engineVersion
+import ai.storyteller.lightcraft.core.glowClearMask
 import ai.storyteller.lightcraft.core.whiteBalanceModes
 import ai.storyteller.lightcraft.engine.AppLog
 import ai.storyteller.lightcraft.engine.DeviceAccess
@@ -312,6 +313,13 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
 
     /** The photo is held to see it with its noise. */
     var withNoise by mutableStateOf(false)
+
+    /** The photo is held to see Glow and Halation over the subject too. */
+    var withoutClear by mutableStateOf(false)
+
+    /** What Glow and Halation leave clear (null: nobody looked yet), and its page while it is open. */
+    var clear by mutableStateOf<ai.storyteller.lightcraft.core.GlowClear?>(null)
+    var clearPage by mutableStateOf<ClearPage?>(null)
 
     /** Detail › Noise › Remove noise: how it stands (null: not looked yet, or not a RAW). */
     var noise by mutableStateOf<ai.storyteller.lightcraft.core.NoiseInfo?>(null)
@@ -971,8 +979,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var waitingToOpen: Job? = null
 
     init {
-        // the grid as last shown, at once, while the library opens (seconds for a large one)
-        viewModelScope.launch {
+        // the grid as last shown, at once, while the library opens (seconds for a large one); not before the rest of
+        // this is made, which a quick read would be otherwise
+        viewModelScope.launch(Dispatchers.Main) {
             val kept = withContext(Dispatchers.IO) {
                 CloudLibrary.loadStacks(getApplication())
                 QuickStart.read(quickFile)
@@ -3264,7 +3273,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         state = s.state
         history = s.history
         s.info?.let { info = it }
-        if (editor === this) this@AppViewModel.noise.poke(this)
+        if (editor === this) {
+            this@AppViewModel.noise.poke(this)
+            this@AppViewModel.clear.poke(this)
+        }
     }
 
     /** Back: out of Profiles, a range picker or Masking (as Cancel), out of a sub-panel, off the white balance selector, then out of the editor. */
@@ -3275,6 +3287,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ed.tool == MainTool.CROP -> cancelCrop()
             ed.rangePicker != null -> cancelRangePicker()
             ed.partsPage != null -> parts.close()
+            ed.clearPage?.painting == true -> ed.clearPage?.painting = false
+            ed.clearPage != null -> clear.close()
             ed.maskingMode -> cancelMasking()
             ed.section == EditSection.PROFILES && ed.tool == MainTool.EDIT -> cancelProfiles()
             ed.targeting != null -> ed.targeting = null
@@ -3374,10 +3388,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (ed.showingBefore || (ed.aidControl == null && leftOut(ed).isEmpty())) null else ViewAid(ed.aidControl, leftOut(ed))
 
     /** What the photo is shown without while something is held. */
-    private fun leftOut(ed: EditorState): List<String> = ed.without?.sections.orEmpty() + if (ed.withNoise) listOf("noise") else emptyList()
+    private fun leftOut(ed: EditorState): List<String> = ed.without?.sections.orEmpty() + (if (ed.withNoise) listOf("noise") else emptyList()) + if (ed.withoutClear) listOf("glowClear") else emptyList()
 
     /** The mask the view shows over the photo, as the masking options ask (none outside Masking). */
-    private fun viewMask(ed: EditorState): MaskOverlay? = ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay && !ed.showingBefore }
+    private fun viewMask(ed: EditorState): MaskOverlay? = if (ed.clearPage != null && !ed.showingBefore) MaskOverlay(glowClearMask(), "tint", 0xFF2D2Du, 38u) else ed.selectedMask.takeIf { ed.tool == MainTool.MASKING && ed.showMaskOverlay && !ed.showingBefore }
         // Color Overlay draws as the reference's does (the engine's `tint`)
         ?.let { MaskOverlay(it, if (maskOverlayMode == "color") "tint" else maskOverlayMode, maskOverlayColor.toUInt(), maskOverlayOpacity.toUByte()) }
 
@@ -3830,7 +3844,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun aiCancel() {
         aiDownloading?.cancel()
+        val p = aiPrompt
         aiPrompt = null
+        p?.refused?.invoke()
     }
 
     private fun aiProblem(t: Throwable): String = when (t) {
@@ -3858,6 +3874,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             aiBusy = null
             if (editor !== ed) return@launch
             r.onFailure { say(aiProblem(it)) }.onSuccess { seg ->
+                if (seg == AiSelect.NOTHING) return@onSuccess say("No subject found in this photo")
                 val name = if (feature == AiFeature.SUBJECT) "Subject" else "Sky"
                 val params = JSONObject().put("kind", "prompt").put("text", name.lowercase()).put("seg", JSONObject(seg)).put("name", name)
                 if (op != null) params.put("id", (ed.selectedMask ?: return@onSuccess).toLong()).put("op", op)
@@ -4629,11 +4646,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The photo held with Detail › Noise open: only its noise comes back, else it is as it was before every edit. */
     fun hold(on: Boolean) {
         val ed = editor ?: return
+        if (ed.withoutClear || (on && !ed.showingBefore && clear.compares(ed))) {
+            ed.withoutClear = on
+            return requestView()
+        }
         val noisy = ed.tool == MainTool.EDIT && ed.section == EditSection.DETAIL && ed.detailTab == "noise" && ed.noise?.let { it.stage == NoiseStage.READY || it.shown } == true
         if (on && !noisy || ed.showingBefore) return showBefore(on)
         if (ed.withNoise == on) return
         ed.withNoise = on
         requestView(keepSharp = true)
+    }
+
+    /** Effects › Keep subject clear. */
+    val clear by lazy { KeepClear(this) }
+
+    /** What stays clear of Glow and Halation changed by hand, as one step. */
+    internal fun clearChanged(command: String, params: JSONObject) = edit { it.execute(command, params.toString()) }
+
+    /** The photo drawn again, with or without the red of what stays clear. */
+    internal fun viewAgain() {
+        requestView()
+        requestDetail(again = true)
+    }
+
+    /** The open photo's settings changed without a slider: its panels and its picture follow. */
+    internal fun readAgain() = edit {}
+
+    /** The thing tapped last needn't be ready for another tap. */
+    internal fun forgetTapped() {
+        viewModelScope.launch { finding { it.forgetObject() } }
     }
 
     /** Masks for parts of a person. */

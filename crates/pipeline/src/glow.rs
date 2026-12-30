@@ -10,6 +10,10 @@
 //! from lamps outside the window. Each pixel then adds what the smooth map holds at its place. The
 //! map is made on the CPU for both renderers, which add it in the same way (`wgsl/glow.wgsl`).
 //!
+//! "Keep subject clear" takes the light off the subject again ([`clearing`]): in the map, so that both renderers have
+//! it, and softly, so that a rim of light stays around it. What the map holds is all that is added, so nothing else
+//! of the photo changes there.
+//!
 //! It is added to the scene-linear picture (white-balanced, retouched and denoised, before
 //! exposure), so the tone curve rolls the light off as it does the lamp itself. How bright a part
 //! is counts after Exposure, as it is seen.
@@ -17,12 +21,12 @@
 use std::sync::{Arc, Mutex};
 
 use lightcraft_color::luminance_2020;
-use lightcraft_develop::DevelopSettings;
-use lightcraft_raster::{Image, Rgb32f, blur, resample::Filter};
+use lightcraft_develop::{DevelopSettings, Mask, clear_area};
+use lightcraft_raster::{Image, Plane, Rgb32f, blur, resample::Filter};
 use rayon::prelude::*;
 
 use crate::geometry::Frame;
-use crate::{Plan, SourceInfo};
+use crate::{Plan, SourceInfo, masks};
 
 /// Long edge of the picture the light is measured on.
 pub const PROXY_EDGE: usize = 1024;
@@ -53,6 +57,13 @@ const LEVEL_OFF: f32 = 0.60;
 const GLOW_FULL: f32 = 1.5;
 const HALATION_FULL: f32 = 3.0;
 
+/// How the subject's outline is softened before light is kept off it: a blur (share of the photo's long edge), where
+/// in it the clearing starts and is whole, and its weight. Both begin inside of the outline, so the light that comes
+/// round an edge stays there; the narrow one leaves a thin rim, the wide one some of the haze farther in.
+const CLEAR: [(f64, (f32, f32), f32); 2] = [(0.0055, (0.50, 0.97), 0.8), (0.016, (0.55, 1.0), 0.2)];
+/// And the outline itself, so that no step shows where it is hard.
+const CLEAR_EDGE: f64 = 0.0012;
+
 /// The two sliders as 0..1, and the exposure's gain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Amounts {
@@ -74,8 +85,19 @@ pub fn active(s: &DevelopSettings) -> bool {
 }
 
 /// What the added light depends on besides the picture before it.
-pub(crate) fn key(s: &DevelopSettings) -> Option<[u32; 3]> {
-    amounts(s).map(|a| [a.glow, a.halation, a.gain].map(f32::to_bits))
+pub(crate) fn key(s: &DevelopSettings) -> Option<([u32; 3], Option<(u32, u64)>)> {
+    let clear = || kept_clear(s).map(|(k, m)| (k.to_bits(), area_key(&m, s)));
+    amounts(s).map(|a| ([a.glow, a.halation, a.gain].map(f32::to_bits), clear()))
+}
+
+/// How much light is kept off which area; `None` where none is.
+fn kept_clear(s: &DevelopSettings) -> Option<(f32, Mask)> {
+    let k = s.clear_amount();
+    if k <= 0.0 { None } else { Some((k, clear_area::standing(s.glow_clear.as_ref()?)?)) }
+}
+
+fn area_key(m: &Mask, s: &DevelopSettings) -> u64 {
+    masks::alpha_key(m, masks::AlphaKeys { geo: 0, image: 0 }, s.light.exposure as f32)
 }
 
 /// The light to add, for the whole output frame.
@@ -166,12 +188,44 @@ pub fn map(src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>) -> Option<GlowMap> 
     let (nw, nh) = frame.native_size();
     let edge = (nw.max(nh).round() as usize).clamp(1, PROXY_EDGE);
     let (w, h) = frame.fit(edge, edge);
-    let picture = picture(src, info, plan, &frame, w, h);
-    Some(crate::timed("glow map", || GlowMap { light: measure(&picture, frame.px_per_long(w), a), gain: a.gain }))
+    let (key, picture) = picture(src, info, plan, &frame, w, h);
+    let ppl = frame.px_per_long(w);
+    let mut light = crate::timed("glow map", || measure(&picture, ppl, a));
+    if let Some((k, area)) = kept_clear(&plan.settings) {
+        let c = clearing(&area, &plan.settings, &frame, key, &picture, ppl);
+        light.data.par_iter_mut().zip(&c.data).for_each(|(l, c)| *l = l.map(|v| v * (1.0 - k * c)));
+    }
+    Some(GlowMap { light, gain: a.gain })
 }
 
-/// The whole frame in small, as the render sees it before noise reduction: what was removed gives no light.
-fn picture(src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, frame: &Frame, w: usize, h: usize) -> Arc<Rgb32f> {
+/// How much of the light is kept off each place of the small picture, 0..1, at the slider's 100: the area itself, its
+/// edge drawn in ([`CLEAR`]).
+fn clearing(area: &Mask, s: &DevelopSettings, frame: &Frame, picture: u64, img: &Rgb32f, px_per_long: f64) -> Arc<Plane> {
+    static LAST: Mutex<Option<(u64, Arc<Plane>)>> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = crate::hash_of((picture, area_key(area, s)));
+    if let Some((_, c)) = last().as_ref().filter(|l| l.0 == key) {
+        return c.clone();
+    }
+    let c = Arc::new(crate::timed("glow clearing", || {
+        let log_l = img.map(crate::local::log_lum);
+        let ev = s.light.exposure as f32;
+        let own = masks::evaluate_one(area, frame, img.width, img.height, img, &log_l, ev, None);
+        let blurred = |share: f64| blur::gaussian(&own, ((share * px_per_long) as f32).max(0.5));
+        let mut out = blurred(CLEAR_EDGE);
+        let soft = CLEAR.map(|(share, band, weight)| (blurred(share), band, weight));
+        out.data.par_iter_mut().enumerate().for_each(|(i, v)| {
+            let k: f32 = soft.iter().map(|(p, band, weight)| smooth(*band, p.data[i]) * weight).sum();
+            *v = (*v * k).clamp(0.0, 1.0);
+        });
+        out
+    }));
+    *last() = Some((key, c.clone()));
+    c
+}
+
+/// The whole frame in small, as the render sees it before noise reduction (what was removed gives no light), and its key.
+fn picture(src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, frame: &Frame, w: usize, h: usize) -> (u64, Arc<Rgb32f>) {
     /// (one photo at a time is edited; the second is its other crop or the photo before)
     const KEEP: usize = 2;
     let s = &*plan.settings;
@@ -187,7 +241,7 @@ fn picture(src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, frame: &Frame, w: u
         s.process.process(),
     ));
     if let Some(e) = cache().iter().find(|e| e.0 == key) {
-        return e.1.clone();
+        return (key, e.1.clone());
     }
     let img = Arc::new(crate::timed("glow picture", || {
         let mut img = frame.sample(src, w, h);
@@ -203,7 +257,7 @@ fn picture(src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, frame: &Frame, w: u
     if c.len() > KEEP {
         c.remove(0);
     }
-    img
+    (key, img)
 }
 
 static CACHE: Mutex<Vec<(u64, Arc<Rgb32f>)>> = Mutex::new(Vec::new());

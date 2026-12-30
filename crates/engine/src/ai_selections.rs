@@ -10,12 +10,15 @@
 //! ([`crate::parts`]) are asked for in the same way ([`Session::set_ai_found`]); a mask of something that
 //! isn't on the photo (no teeth to be seen) is left out.
 //!
+//! What Glow and Halation leave clear ([`lightcraft_develop::clear_area`]) is the subject too, unless it was chosen by
+//! hand: it is found anew in the same way.
+//!
 //! Masks saved under a name are presets that hold nothing but masks ([`only_masks`]).
 
 use std::borrow::Cow;
 
 use lightcraft_catalog::PhotoId;
-use lightcraft_develop::{Preset, SegMask};
+use lightcraft_develop::{DevelopSettings, Mask, MaskShape, Preset, SegMask, clear_area};
 use serde_json::{Map, Value, json};
 
 use crate::Session;
@@ -59,9 +62,21 @@ fn components(settings: &Value) -> impl Iterator<Item = &Value> {
     masks.iter().flat_map(|m| m.get("components").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default())
 }
 
+/// The parts of what stays clear of Glow and Halation, while its slider is on.
+fn clear_parts(settings: &Value) -> Option<&[Value]> {
+    let on = settings.pointer("/effects/clear").and_then(Value::as_f64).is_some_and(|v| v > 0.0);
+    on.then(|| settings.get("glow_clear").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default())
+}
+
 /// What the masks in a preset's `settings` select by themselves: of [`KINDS`], and parts of a person.
 pub fn wanted(settings: &Value) -> Vec<&'static str> {
-    let have: Vec<&'static str> = components(settings).filter_map(|c| c.get("shape").and_then(kind_of).map(|k| k.0)).collect();
+    let clear = clear_parts(settings);
+    let found = |c: &Value| c.get("shape").and_then(kind_of).map(|k| k.0);
+    let mut have: Vec<&'static str> = components(settings).chain(clear.unwrap_or_default()).filter_map(found).collect();
+    // (chosen by hand on another photo: elsewhere it is the subject)
+    if clear.is_some_and(|c| !c.iter().any(|c| found(c).is_some())) {
+        have.push("subject");
+    }
     let parts = Part::all().flat_map(|p| [p.kind(Who::Everyone), p.kind(Who::Main)]);
     KINDS.into_iter().chain(parts).filter(|k| have.contains(k)).collect()
 }
@@ -103,10 +118,15 @@ pub fn masks_to_save(settings: &Value, ids: &[u32], who: Option<Who>) -> Option<
 /// `settings` without the selections of the photo they were made on: to send them somewhere else,
 /// where they are worked out anew.
 pub fn portable(settings: &Value) -> Cow<'_, Value> {
-    if !components(settings).any(|c| c["shape"]["kind"] == "prompt" && kind_of(&c["shape"]).is_some()) {
+    let clear = clear_parts(settings).is_some_and(|c| !c.is_empty());
+    if !clear && !components(settings).any(|c| c["shape"]["kind"] == "prompt" && kind_of(&c["shape"]).is_some()) {
         return Cow::Borrowed(settings);
     }
     let mut out = settings.clone();
+    // what was tapped or painted to stay clear is that photo's; the subject is found anywhere
+    if clear && let Some(parts) = out.get_mut("glow_clear").and_then(Value::as_array_mut) {
+        parts.retain(|c| kind_of(&c["shape"]).is_some());
+    }
     each_component(&mut out, |c, _| {
         if c["shape"]["kind"] == "prompt" && kind_of(&c["shape"]).is_some() && let Some(shape) = c["shape"].as_object_mut() {
             shape.remove("seg");
@@ -129,6 +149,9 @@ fn each_component(settings: &mut Value, mut f: impl FnMut(&mut Value, &mut bool)
         if on_photo && let Some(m) = m.as_object_mut() {
             m.insert("on_photo".into(), json!(true));
         }
+    }
+    for c in settings.get_mut("glow_clear").and_then(Value::as_array_mut).into_iter().flatten() {
+        f(c, &mut false);
     }
 }
 
@@ -190,6 +213,9 @@ impl Session {
         if let Some(masks) = out.get_mut("masks").and_then(Value::as_array_mut) {
             masks.retain(|m| !self.nothing_of(id, m));
         }
+        if clear_parts(settings).is_some_and(<[Value]>::is_empty) && let Some(o) = out.as_object_mut() {
+            o.insert("glow_clear".into(), json!([{"shape": {"kind": "subject"}}]));
+        }
         each_component(&mut out, |c, on_photo| {
             let Some((kind, others)) = kind_of(&c["shape"]) else { return };
             let Some(found) = self.ai_selections.get(id, kind) else { return };
@@ -239,10 +265,47 @@ impl Session {
         }
         let mut out = self.with_ai_selections(id, &out).into_owned();
         let left = count(&out);
-        if left == 0 && let Some(o) = out.as_object_mut() {
+        if left == 0 && had > 0 && let Some(o) = out.as_object_mut() {
             o.remove("masks");
         }
         (Cow::Owned(out), left < had)
+    }
+
+    /// What Glow and Halation leave clear in settings `d` of photo `id`: the photo's own subject as soon as it is
+    /// known, and nothing kept that only says so while the slider is at 0. Every edit goes through here.
+    pub(crate) fn settle_clear(&self, id: PhotoId, d: &mut DevelopSettings) {
+        if d.clear_amount() <= 0.0 {
+            if d.glow_clear.as_ref().is_some_and(clear_area::is_plain) {
+                d.glow_clear = None;
+            }
+            return;
+        }
+        let Some(found) = self.ai_selections.get(id, "subject").filter(|f| f.seg.shows()) else { return };
+        match &mut d.glow_clear {
+            None => d.glow_clear = clear_area::area(vec![clear_area::subject(Some(found.seg.clone()))]),
+            Some(area) => {
+                for c in area.components.iter_mut().filter(|c| clear_area::is_subject(c)) {
+                    if let MaskShape::Prompt { seg: seg @ None, .. } = &mut c.shape {
+                        *seg = Some(found.seg.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// What stays clear of Glow and Halation on photo `id`, or would with the slider up: the edit's own, or the subject
+    /// found in this session. `None` while nobody looked.
+    pub fn clear_area_of(&self, id: PhotoId) -> Option<Mask> {
+        let found = || self.ai_selections.get(id, "subject").map(|f| f.seg.clone());
+        let Some(mut own) = self.develop_of(id).and_then(|d| d.glow_clear.clone()) else {
+            return clear_area::area(vec![clear_area::subject(Some(found()?))]);
+        };
+        for c in own.components.iter_mut().filter(|c| clear_area::is_subject(c)) {
+            if let MaskShape::Prompt { seg: seg @ None, .. } = &mut c.shape {
+                *seg = Some(found()?);
+            }
+        }
+        Some(own)
     }
 
     /// [`Self::with_ai_selections`] of a whole preset.
@@ -257,7 +320,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lightcraft_develop::MaskShape;
 
     fn seg(v: f32) -> SegMask {
         SegMask::from_logits(4, &[v; 16])

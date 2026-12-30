@@ -1,6 +1,6 @@
 //! Glow and Halation: light around lamps, the same whatever part or size of the photo is drawn.
 
-use lightcraft_develop::{DevelopSettings, Spot, SpotMode, apply_partial, extract_groups, SettingsGroup, controls};
+use lightcraft_develop::{BrushStroke, DevelopSettings, MaskComponent, MaskOp, MaskShape, SegMask, Spot, SpotMode, apply_partial, clear_area, extract_groups, SettingsGroup, controls};
 use lightcraft_geom::Point;
 use lightcraft_raster::{Rgb32f, Rgba8};
 
@@ -125,6 +125,7 @@ fn broken_pixels_and_values_stay_where_they_are() {
 fn an_edit_without_them_is_stored_as_before_and_a_paste_switches_them_off() {
     let json = with(0.0, 0.0).to_json();
     assert_eq!(json["effects"].as_object().unwrap().keys().collect::<Vec<_>>().len(), 3, "{}", json["effects"]);
+    assert!(json.get("glow_clear").is_none());
     let kept = DevelopSettings::from_json(&with(35.0, 20.0).to_json()).unwrap();
     assert_eq!((kept.effects.glow, kept.effects.halation), (35.0, 20.0));
     let copied = extract_groups(&with(0.0, 0.0), &[SettingsGroup::Effects]);
@@ -133,4 +134,110 @@ fn an_edit_without_them_is_stored_as_before_and_a_paste_switches_them_off() {
     let mut s = DevelopSettings::default();
     assert!(controls::set(&mut s, "effects.glow", 140.0) && controls::set(&mut s, "effects.halation", 12.0));
     assert_eq!((s.effects.glow, s.effects.halation), (100.0, 12.0));
+}
+
+/// Somebody standing beside the lamp: a square of 0.32..0.52 by 0.25..0.75 of the photo.
+fn somebody() -> SegMask {
+    let n = 128;
+    let on = |i: usize, a: f64, b: f64| (a..b).contains(&((i as f64 + 0.5) / n as f64));
+    let logits: Vec<f32> = (0..n * n).map(|i| if on(i % n, 0.32, 0.52) && on(i / n, 0.25, 0.75) { 9.0 } else { -9.0 }).collect();
+    SegMask::from_logits(n, &logits)
+}
+
+fn cleared(clear: f64) -> DevelopSettings {
+    let mut s = with(70.0, 60.0);
+    s.effects.clear = clear;
+    s.glow_clear = clear_area::area(vec![clear_area::subject(Some(somebody()))]);
+    s
+}
+
+const INSIDE: (usize, usize) = (400, 260);
+
+#[test]
+fn the_subject_is_kept_clear_and_the_light_around_it_stays() {
+    let src = street();
+    let full = RenderRequest::fit(W, H);
+    let [off, lit, half, clear] = [with(0.0, 0.0), with(70.0, 60.0), cleared(50.0), cleared(100.0)].map(|s| draw(&src, &s, &full));
+    let sum = |i: &Rgba8, (x, y): (usize, usize)| at(i, x, y).iter().sum::<i32>();
+    assert!(sum(&lit, INSIDE) > sum(&off, INSIDE) + 30, "there is a haze to take away");
+    assert!((sum(&clear, INSIDE) - sum(&off, INSIDE)).abs() <= 3, "{} {}", sum(&clear, INSIDE), sum(&off, INSIDE));
+    assert!(sum(&half, INSIDE) > sum(&clear, INSIDE) && sum(&half, INSIDE) < sum(&lit, INSIDE));
+    for p in [(LAMP.0 - 40, LAMP.1), (560, 260), (400, 60)] {
+        assert_eq!(at(&lit, p.0, p.1), at(&clear, p.0, p.1), "outside, {p:?}");
+    }
+    // no step along the edge: the light comes back over a band, not from one pixel to the next
+    let row: Vec<i32> = (300..360).map(|x| sum(&clear, (x, 300)) - sum(&off, (x, 300))).collect();
+    let step = row.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+    assert!(step < row[0] / 3, "{step} of {row:?}");
+    // a rim of light stays inside the outline (x 307)
+    assert!(row[9] > row[0] / 3, "{row:?}");
+}
+
+#[test]
+fn what_stays_clear_is_the_same_in_a_window_and_a_small_preview() {
+    let src = street();
+    let s = cleared(100.0);
+    let full = draw(&src, &s, &RenderRequest::fit(W, H));
+    let win = PixelWindow { x: 280, y: 200, w: 200, h: 130 };
+    let zoom = draw(&src, &s, &RenderRequest { window: Some(win), ..RenderRequest::fit(W, H) });
+    for y in 0..win.h {
+        for x in 0..win.w {
+            let (a, b) = (at(&full, win.x + x, win.y + y), at(&zoom, x, y));
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1), "{x},{y}: {a:?} {b:?}");
+        }
+    }
+    let small = draw(&src, &s, &RenderRequest::fit(W / 4, H / 4));
+    for x in [360, 400, 460, 500, 560] {
+        let (a, b) = (at(&full, x, 260), at(&small, x / 4, 65));
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 6), "{x}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn parts_are_added_and_left_out_and_nothing_clear_changes_nothing() {
+    let src = street();
+    let full = RenderRequest::fit(W, H);
+    let lit = draw(&src, &with(70.0, 60.0), &full);
+    let part = |op, shape| MaskComponent { name: None, op, invert: false, hidden: false, shape };
+    let stroke = |x: f64, y: f64| MaskShape::Brush { strokes: vec![BrushStroke { points: vec![Point::new(x, y)], size: 0.08, feather: 0.0, flow: 100.0, density: 100.0, spread: true, ..Default::default() }] };
+    // painted out of the subject, and something else added
+    let mut s = cleared(100.0);
+    s.glow_clear.as_mut().unwrap().components.extend([part(MaskOp::Subtract, stroke(0.42, 0.40)), part(MaskOp::Add, stroke(0.20, 0.40))]);
+    let i = draw(&src, &s, &full);
+    assert_eq!(at(&i, 403, 256), at(&lit, 403, 256));
+    assert!(at(&i, 192, 256)[0] < at(&lit, 192, 256)[0]);
+    // the subject taken away: what is only left out of nothing is nothing
+    let mut s = cleared(100.0);
+    let area = s.glow_clear.as_mut().unwrap();
+    area.components[0].hidden = true;
+    area.components.push(part(MaskOp::Subtract, stroke(0.42, 0.40)));
+    assert_eq!(draw(&src, &s, &full).data, lit.data);
+    // nobody was found, or nobody looked
+    for area in [None, clear_area::area(vec![clear_area::subject(None)])] {
+        let s = DevelopSettings { glow_clear: area, ..cleared(100.0) };
+        assert_eq!(draw(&src, &s, &full).data, lit.data);
+    }
+    // and without the two sliders there is no light to take away
+    let mut s = cleared(100.0);
+    (s.effects.glow, s.effects.halation) = (0.0, 0.0);
+    assert_eq!(draw(&src, &s, &full).data, draw(&src, &with(0.0, 0.0), &full).data);
+}
+
+#[test]
+fn what_stays_clear_is_kept_as_a_list_and_copied_with_the_effects() {
+    let s = cleared(80.0);
+    let json = s.to_json();
+    assert_eq!((json["effects"]["clear"].as_f64(), json["glow_clear"].as_array().map(Vec::len)), (Some(80.0), Some(1)));
+    assert!(json["glow_clear"][0]["shape"]["seg"]["data"].is_string());
+    assert_eq!(DevelopSettings::from_json(&json).unwrap(), s);
+    let mut grids = 0;
+    s.visit_seg_masks(&mut |_| grids += 1);
+    assert_eq!(grids, 1);
+    let plain = DevelopSettings::default();
+    let on = apply_partial(&plain, &extract_groups(&s, &[SettingsGroup::Effects]), 1.0);
+    assert_eq!((on.effects, &on.glow_clear), (s.effects, &s.glow_clear));
+    assert_eq!(apply_partial(&s, &extract_groups(&plain, &[SettingsGroup::Effects]), 1.0).glow_clear, None);
+    assert_eq!(apply_partial(&s, &extract_groups(&plain, &[SettingsGroup::Light]), 1.0).glow_clear, s.glow_clear);
+    // chosen, then the slider back to 0: nothing to copy
+    assert_eq!(extract_groups(&cleared(0.0), &[SettingsGroup::Effects])["glow_clear"], serde_json::json!([]));
 }

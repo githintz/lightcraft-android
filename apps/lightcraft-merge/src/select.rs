@@ -78,13 +78,21 @@ fn planes(picture: &Picture, size: usize, max_divide: bool) -> Vec<f32> {
     out
 }
 
-/// U²-Net's answer, stretched to 0 to 1, as logits.
+/// How sure the model is of a subject at least, and its least share of the photo (`AiSelect.standsOut` on the phone).
+const SURE: f32 = 0.4;
+const LEAST: f32 = 1.0 / 400.0;
+
+/// U²-Net's answer, stretched to 0 to 1, as logits; nothing when nothing stands out.
 fn subject(side: usize, p: &[f32]) -> Result<SegMask, String> {
     if p.len() < side * side {
         return Err("the subject's model answered too little".into());
     }
     let p = &p[..side * side];
     let (lo, hi) = p.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    // (stretched to its own range, faint guesses would look like a subject)
+    if (p.iter().filter(|v| **v >= SURE).count() as f32) < p.len() as f32 * LEAST {
+        return Ok(SegMask::from_logits(8, &[-15.0; 64]));
+    }
     let span = (hi - lo).max(1e-6);
     let logits: Vec<f32> = p
         .iter()
@@ -145,6 +153,7 @@ mod tests {
         p[SKY] = 8.0;
         let l = sky(1, &p).unwrap().logits().unwrap();
         assert!((l[0] - (8.0 - 149.0f32.ln())).abs() < 0.07, "{l:?}");
+        assert!(!subject(2, &[0.0, 0.1, 0.02, 0.2]).unwrap().shows(), "an empty scene has no subject");
         assert!(subject(2, &[0.0]).is_err() && sky(1, &[0.0]).is_err());
     }
 

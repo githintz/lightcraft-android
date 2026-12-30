@@ -384,7 +384,7 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
         val mode = ed.tool == MainTool.CROP || (ed.section == EditSection.PROFILES && ed.tool == MainTool.EDIT)
         // Curve, Mix and Grading take the columns' room as well, as the reference's
         val aside = ed.tool == MainTool.EDIT && ed.sub != null
-        val parts = ed.partsPage != null
+        val parts = ed.partsPage != null || ed.clearPage != null
         val columns = with(density) { (if (mode || aside || parts) 0f else sideColumnsWidth(ed)).dp.roundToPx() }
         val photoEnd = (width - end - side).coerceAtLeast(0)
         val fit = if (ed.immersive) {
@@ -423,7 +423,7 @@ private fun SidewaysEditor(vm: AppViewModel, ed: EditorState, createPreset: () -
                     StackChips(vm, ed, Modifier.align(Alignment.BottomCenter))
                 }
             }
-            if (ed.without != null) {
+            if (ed.without != null || ed.withoutClear) {
                 Box(Modifier.width(with(density) { photoEnd.toDp() }).windowInsetsPadding(WindowInsets.statusBars).padding(top = 64.dp)) {
                     heldPill(ed)?.let { Pill(it, Modifier.align(Alignment.TopCenter)) }
                 }
@@ -528,6 +528,13 @@ private fun BottomArea(vm: AppViewModel, ed: EditorState, onRows: (Int) -> Unit)
         }
         return
     }
+    ed.clearPage?.let { page ->
+        Column(Modifier.fillMaxWidth().onSizeChanged { onRows(it.height) }) {
+            ClearPanel(vm, ed, page, (LocalConfiguration.current.screenHeightDp * 0.42f).dp.coerceAtLeast(240.dp), Modifier.fillMaxWidth())
+            NavStrip(Lc.panel.copy(alpha = 1f))
+        }
+        return
+    }
     val cap = sheetCap(ed)
     val sheet = Modifier.fillMaxWidth().heightIn(max = cap).background(panelColor())
     val section = ed.section
@@ -596,6 +603,10 @@ private fun SideArea(vm: AppViewModel, ed: EditorState) {
         }
         ed.partsPage?.let {
             PartsPanel(vm, it, null, Modifier.width(if (LocalConfiguration.current.screenWidthDp >= 900) 376.dp else 320.dp).fillMaxHeight())
+            return@Row
+        }
+        ed.clearPage?.let {
+            ClearPanel(vm, ed, it, null, panel)
             return@Row
         }
         when {
@@ -1195,7 +1206,7 @@ private fun SectionButton(vm: AppViewModel, ed: EditorState, s: EditSection, mod
 }
 
 /** What the pill under the bar says while something is held or moved there (null: nothing). */
-private fun heldPill(ed: EditorState): String? = ed.without?.let { "Without ${it.label}" } ?: if (ed.showingBefore || ed.withNoise) "Before" else ed.barPill
+private fun heldPill(ed: EditorState): String? = if (ed.withoutClear) "Without Keep subject clear" else ed.without?.let { "Without ${it.label}" } ?: if (ed.showingBefore || ed.withNoise) "Before" else ed.barPill
 
 /** The line that sets Auto (and Rate) apart, as the reference's: 32 × 1 dp with 3 dp each side, across a column or down a row. */
 @Composable
@@ -1392,17 +1403,17 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     // the crop tool and targeting show the whole photo, unzoomed
     val fixed = ed.tool == MainTool.CROP || targeting
     // one finger is the tool's
-    val cropping = fixed || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && ed.partsPage == null && (ed.selectedMask != null || ed.placing != null)) || curving
+    val cropping = fixed || ed.tool == MainTool.REMOVE || (ed.tool == MainTool.MASKING && ed.partsPage == null && (ed.selectedMask != null || ed.placing != null)) || curving || ed.clearPage != null
     // a sideways swipe opens the next photo only where the reference allows it: not in Presets,
     // Profiles, Masking, Remove or Crop (there a slip of the finger shouldn't leave the photo)
     val swipeable = when (ed.tool) {
         MainTool.PRESETS, MainTool.MASKING, MainTool.REMOVE, MainTool.CROP -> false
-        MainTool.EDIT -> ed.section != EditSection.PROFILES
+        MainTool.EDIT -> ed.section != EditSection.PROFILES && ed.clearPage == null
         else -> true
     }
     // Masking and Remove keep the reference's "free scroll": one finger is the tool's, two move and
     // zoom the photo, which may then be dragged well past its edges (even unzoomed, from under a panel)
-    val freeScroll = ed.tool == MainTool.MASKING || ed.tool == MainTool.REMOVE
+    val freeScroll = ed.tool == MainTool.MASKING || ed.tool == MainTool.REMOVE || ed.clearPage != null
     // over the curve too, two fingers are the photo's (which stays within its edges)
     val twoFingers = freeScroll || (curving && !targeting)
     // a mask's double-tap: a gradient and a selection leave it to the photo, a brush paints with it
@@ -1819,8 +1830,11 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
         val picker = ed.rangePicker
         val objectTap = ed.objectTap
         val parts = ed.partsPage
+        val clearing = ed.clearPage
         if (parts != null && image != null) {
             PartsOverlay(vm, parts, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
+        } else if (clearing != null && geometry != null && image != null && !ed.showingCropView) {
+            ClearOverlay(vm, ed, clearing, geometry, IntSize(image.width, image.height), overlayZoom, Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && objectTap != null && geometry != null && image != null && !ed.showingCropView) {
             ObjectTapOverlay(vm, IntSize(image.width, image.height), Modifier.fillMaxSize().then(onPhoto))
         } else if (ed.tool == MainTool.MASKING && ed.placing != null && geometry != null && image != null && !ed.showingCropView) {

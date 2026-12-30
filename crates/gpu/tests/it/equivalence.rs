@@ -3064,9 +3064,13 @@ fn glow_and_halation_match_in_full_render_zoom_and_export() {
     let win = PixelWindow { x: 230, y: 120, w: 211, h: 97 };
     let zoom = RenderRequest { window: Some(win), ..full };
     let export = RenderRequest { depth: OutputDepth::F32Hdr, ..full };
-    for (name, glow, halation) in [("glow", 70.0, 0.0), ("halation", 0.0, 90.0), ("both", 45.0, 45.0)] {
+    for (name, glow, halation, clear) in [("glow", 70.0, 0.0, 0.0), ("halation", 0.0, 90.0, 0.0), ("both", 45.0, 45.0, 0.0), ("kept clear", 80.0, 80.0, 90.0)] {
         let mut s = DevelopSettings::default();
-        (s.effects.glow, s.effects.halation, s.light.exposure) = (glow, halation, 0.4);
+        (s.effects.glow, s.effects.halation, s.effects.clear, s.light.exposure) = (glow, halation, clear, 0.4);
+        // (somebody between the two lamps)
+        let logits: Vec<f32> = (0..32 * 32).map(|i| if (9..19).contains(&(i % 32)) && i / 32 > 6 { 9.0 } else { -9.0 }).collect();
+        let seg = lightcraft_develop::SegMask::from_logits(32, &logits);
+        s.glow_clear = lightcraft_develop::clear_area::area(vec![lightcraft_develop::clear_area::subject(Some(seg))]);
         let cache = StageCache::default();
         let whole = lightcraft_gpu::try_render(&src, &info, &s, &full, Some(&cache)).expect("glow render").image;
         assert_lens_blur_parity(name, &render(&src, &info, &s, &full).image, &whole);

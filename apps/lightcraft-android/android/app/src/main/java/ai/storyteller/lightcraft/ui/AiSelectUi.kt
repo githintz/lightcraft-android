@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 /** Asking to download a model the first time an AI selection is used: -1 asking, else bytes done. */
-class AiPrompt(val feature: AiFeature, val op: String?, val preset: PresetInfo? = null, val then: (() -> Unit)? = null) {
+class AiPrompt(val feature: AiFeature, val op: String?, val preset: PresetInfo? = null, val then: (() -> Unit)? = null, /** Its own words, and what happens on Not now. */ val title: String? = null, val text: String? = null, val refused: (() -> Unit)? = null) {
     var done by mutableLongStateOf(-1L)
     var error by mutableStateOf<String?>(null)
 }
@@ -89,11 +89,11 @@ fun AiModelDialog(vm: AppViewModel) {
     AlertDialog(
         onDismissRequest = { if (p.done < 0) vm.aiCancel() },
         containerColor = Lc.dialog,
-        title = { Text(p.feature.title, fontFamily = Inter, color = Lc.text, fontSize = 18.sp) },
+        title = { Text(p.title ?: p.feature.title, fontFamily = Inter, color = Lc.text, fontSize = 18.sp) },
         text = {
             Column {
                 Text(
-                    "$what It needs a small model (${mb(need)}), downloaded once and kept on this phone. " +
+                    p.text ?: "$what It needs a small model (${mb(need)}), downloaded once and kept on this phone. " +
                         "Your photos stay on the phone.",
                     fontFamily = Inter, color = Lc.text, fontSize = 14.sp,
                 )

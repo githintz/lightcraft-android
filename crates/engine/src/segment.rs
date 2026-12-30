@@ -558,6 +558,11 @@ impl Session {
         d.optics.remove_ca = false;
         d.optics.ca_red = 0.0;
         d.optics.ca_blue = 0.0;
+        // (light laid over things hides their outlines)
+        d.effects.glow = 0.0;
+        d.effects.halation = 0.0;
+        d.effects.clear = 0.0;
+        d.glow_clear = None;
         let content = crate::media::content_key(p);
         let mut h = mix(0xcbf2_9ce4_8422_2325, d.hash64());
         h = mix(h, id.0);

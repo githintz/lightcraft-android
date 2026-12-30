@@ -267,6 +267,9 @@ pub struct DevelopSettings {
     pub bw_mix: BwMix,
     pub grading: ColorGrading,
     pub effects: Effects,
+    /// What Glow and Halation leave clear ([`crate::clear_area`]).
+    #[serde(with = "crate::clear_area", skip_serializing_if = "Option::is_none")]
+    pub glow_clear: Option<Mask>,
     pub vignette: Vignette,
     pub grain: Grain,
     pub detail: Detail,
@@ -309,6 +312,7 @@ impl Default for DevelopSettings {
             bw_mix: BwMix::default(),
             grading: ColorGrading::default(),
             effects: Effects::default(),
+            glow_clear: None,
             vignette: Vignette::default(),
             grain: Grain::default(),
             detail: Detail::default(),
@@ -1068,6 +1072,9 @@ pub struct Effects {
     /// The red edge of light on film (0..100), left out at 0 too.
     #[serde(skip_serializing_if = "is_zero")]
     pub halation: f64,
+    /// How much of both is kept off the subject ([`DevelopSettings::glow_clear`], 0..100), left out at 0 too.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub clear: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1899,7 +1906,7 @@ impl DevelopSettings {
     /// Calls `f` for every segmentation grid stored in these settings (the `seg` and `detail`
     /// of Object and Prompt mask shapes).
     pub fn visit_seg_masks(&self, f: &mut impl FnMut(&crate::SegMask)) {
-        for mask in &self.masks {
+        for mask in self.masks.iter().chain(&self.glow_clear) {
             for component in &mask.components {
                 visit_shape(&component.shape, f);
             }
@@ -1909,7 +1916,7 @@ impl DevelopSettings {
     /// [`DevelopSettings::visit_seg_masks`] with mutable access (resolving references into a
     /// snapshot's grid table).
     pub fn visit_seg_masks_mut(&mut self, f: &mut impl FnMut(&mut crate::SegMask)) {
-        for mask in &mut self.masks {
+        for mask in self.masks.iter_mut().chain(&mut self.glow_clear) {
             for component in &mut mask.components {
                 visit_shape_mut(&mut component.shape, f);
             }

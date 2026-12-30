@@ -153,7 +153,7 @@ impl SettingsGroup {
             SettingsGroup::Color => &["color"],
             SettingsGroup::ColorMixer => &["mixer", "bw_mix", "point_colors"],
             SettingsGroup::ColorGrading => &["grading"],
-            SettingsGroup::Effects => &["effects"],
+            SettingsGroup::Effects => &["effects", "glow_clear"],
             SettingsGroup::Vignette => &["vignette"],
             SettingsGroup::Grain => &["grain"],
             SettingsGroup::Detail => &["detail", "enhance"],
@@ -182,7 +182,9 @@ pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
             if *k != "negative"
                 && let Some(v) = full.get(*k)
             {
-                out.insert((*k).to_string(), if *k == "spots" { without_removed(v) } else { v.clone() });
+                // (what stays clear of Glow counts only with its slider: a choice made before it went back to 0 stays here)
+                let idle = *k == "glow_clear" && s.effects.clear <= 0.0;
+                out.insert((*k).to_string(), if idle { Value::Array(Vec::new()) } else if *k == "spots" { without_removed(v) } else { v.clone() });
             }
             // (default HDR is left out of the JSON: stated here, so a copy from a photo without HDR switches it off)
             if *k == "hdr"

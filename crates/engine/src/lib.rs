@@ -2601,6 +2601,7 @@ impl Session {
             self.end_interaction()?;
         }
         self.pin_denoiser(id, &mut settings);
+        self.settle_clear(id, &mut settings);
         let now = (self.clock)();
         // Auto Sync carries the edit as asked; each photo then fits its own crop (review of #1990)
         let mut requested = settings;
@@ -2815,7 +2816,8 @@ impl Session {
         let mut delta = json_delta(&old_json, &new_json)?;
         if let Some(o) = delta.as_object_mut() {
             // A selection can mix converted and ordinary cameras, even of the same model.
-            for k in ["spots", "red_eye", "version", "process", "infrared"] {
+            // (nor does the shape of what stays clear of Glow: each photo has its own subject)
+            for k in ["spots", "red_eye", "version", "process", "infrared", "glow_clear"] {
                 o.remove(k);
             }
             // Automatic assignment follows each photo's own choice. Explicit Detail copy/paste can carry it.
@@ -2998,6 +3000,7 @@ impl Session {
             self.note_kept_own_profile(id);
         }
         self.pin_denoiser(id, &mut settings);
+        self.settle_clear(id, &mut settings);
         // old masks (on the corrected frame) go onto the photo, from the frame they were drawn on:
         // masks this edit kept, under the photo's settings before it (a geometry edit then moves
         // the photo, not them); masks it brought in (paste, sync, a preset, a history step, a
@@ -3021,6 +3024,12 @@ impl Session {
                 if let (true, Some(t)) = (kept, turn) {
                     lightcraft_pipeline::mask_space::turn(m, t);
                 }
+            }
+            // what stays clear of Glow turns like a mask the photo kept
+            if let (Some(t), Some(b), Some(area)) = (turn, &before, &mut settings.glow_clear)
+                && b.glow_clear.as_ref() == Some(&*area)
+            {
+                lightcraft_pipeline::mask_space::turn(area, t);
             }
         }
         // Spots, red eyes and the Lens Blur area and strokes turn from the photo's current

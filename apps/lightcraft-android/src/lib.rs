@@ -170,6 +170,31 @@ pub struct Facet {
     pub count: u32,
 }
 
+/// What Glow and Halation leave clear ([`MobileSession::glow_clear`]).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct GlowClear {
+    /// Something stays clear.
+    pub any: bool,
+    /// What can be taken away or put back by its mark (`glow.clearToggle`).
+    pub parts: Vec<GlowClearPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct GlowClearPart {
+    pub part: u32,
+    /// Where its mark goes, on the photo (0..1).
+    pub x: f64,
+    pub y: f64,
+    /// Whether it stays clear.
+    pub clear: bool,
+}
+
+/// The mask a [`MaskOverlay`] shows for what Glow and Halation leave clear.
+#[uniffi::export]
+pub fn glow_clear_mask() -> u32 {
+    lightcraft_engine::develop::clear_area::CLEAR_MASK
+}
+
 /// How the editor's view shows the mask being edited (the masking options' mask overlay).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct MaskOverlay {
@@ -635,10 +660,27 @@ impl MobileSession {
                 look.enhance.denoise_on = Some(false);
                 continue;
             }
+            // (Glow and Halation over the subject too)
+            if name == "glowClear" {
+                look.effects.clear = 0.0;
+                continue;
+            }
             let section = serde_json::from_value(json!(name)).map_err(|e| MobileError::Command(format!("section: {e}")))?;
             look.reset_section(section);
         }
         s.with_develop(PhotoId(id), look, make).map_err(|e| MobileError::Command(e.to_string()))
+    }
+
+    /// `job` with what stays clear of Glow in it as it counts, when `overlay` shows that ([`glow_clear_mask`]): also
+    /// while its slider is at 0 and the edit doesn't have it.
+    fn with_clear_area(&self, mut job: RenderJob, overlay: &Option<MaskOverlay>) -> RenderJob {
+        if overlay.as_ref().is_some_and(|o| o.id == glow_clear_mask()) {
+            let area = self.lock().clear_area_of(job.photo).and_then(|a| lightcraft_engine::develop::clear_area::standing(&a));
+            let settings = Arc::make_mut(&mut job.settings);
+            settings.glow_clear = area;
+            job.key ^= settings.hash64().rotate_left(7);
+        }
+        job
     }
 
     fn stages_for(&self, photo: PhotoId, before: bool) -> Arc<StageCache> {
@@ -934,6 +976,19 @@ impl MobileSession {
     /// Whether photo `id`'s `kind` ("subject", "sky") has been worked out in this session.
     pub fn has_selection(&self, id: u64, kind: String) -> bool {
         self.lock().has_ai_selection(PhotoId(id), &kind)
+    }
+
+    /// What Glow and Halation leave clear on photo `id` ("Keep subject clear"), or would with that slider up. `None`
+    /// while nobody looked for the subject ([`Self::set_selection`], `glow.clearFound`).
+    pub fn glow_clear(&self, id: u64) -> Option<GlowClear> {
+        let (parts, any) = self.lock().clear_parts_of(PhotoId(id))?;
+        let parts = parts.into_iter().map(|p| GlowClearPart { part: p.part as u32, x: p.at.x, y: p.at.y, clear: p.clear }).collect();
+        Some(GlowClear { any, parts })
+    }
+
+    /// Whether the place (`x`, `y`) of photo `id` (its own 0..1) stays clear of Glow and Halation.
+    pub fn glow_clear_at(&self, id: u64, x: f64, y: f64) -> bool {
+        self.lock().stays_clear(PhotoId(id), lightcraft_geom::Point::new(x, y))
     }
 
     /// What the masks among the copied settings (`develop.copy`) select by themselves: to be found on each photo
@@ -1588,7 +1643,7 @@ impl MobileSession {
         }
         .ok_or(MobileError::NoPhoto(id))?
         .with_stages(self.stages_for(photo, before));
-        let job = with_mask_overlay(job, mask_overlay);
+        let job = with_mask_overlay(self.with_clear_area(job, &mask_overlay), mask_overlay);
         let job = if draft { job.draft() } else { job };
         let r = job.run();
         self.lock().accept(&r);
@@ -1668,7 +1723,7 @@ impl MobileSession {
             if before { s.region_job_before(photo, fw, fh, window, true) } else { s.region_job(photo, fw, fh, window, true) }
         };
         let Some(job) = job else { return Ok(None) };
-        let r = with_mask_overlay(job, mask_overlay).run();
+        let r = with_mask_overlay(self.with_clear_area(job, &mask_overlay), mask_overlay).run();
         self.lock().accept(&r);
         Ok(Some(rendered_image(id, r.rendered.map_err(MobileError::Render)?, false)))
     }

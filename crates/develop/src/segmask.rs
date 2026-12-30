@@ -53,6 +53,11 @@ impl SegMask {
         SegMask { rect: Some(rect), ..SegMask::from_logits(side, logits) }
     }
 
+    /// Whether it selects anything worth a name: a thousandth of its grid or more.
+    pub fn shows(&self) -> bool {
+        self.logits().is_some_and(|l| l.iter().filter(|v| **v > 0.0).count() * 1000 >= l.len().max(1))
+    }
+
     /// The covered part, normalized (the whole image without a `rect`); `None` when damaged.
     pub fn bounds(&self) -> Option<[f64; 4]> {
         let r = self.rect.unwrap_or([0.0, 0.0, 1.0, 1.0]);

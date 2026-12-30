@@ -311,6 +311,7 @@ controls! {
     "effects.dehaze" => effects.dehaze, "Dehaze", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.glow" => effects.glow, "Glow", Effects, 0, 100, 0, 1, 0, Plain;
     "effects.halation" => effects.halation, "Halation", Effects, 0, 100, 0, 1, 0, Plain;
+    "effects.clear" => effects.clear, "Keep subject clear", Effects, 0, 100, 0, 1, 0, Plain;
     "vignette.amount" => vignette.amount, "Vignette", Vignette, -100, 100, 0, 1, 0, Gradient { from: "#101010", to: "#f0f0f0" };
     "vignette.midpoint" => vignette.midpoint, "Midpoint", Vignette, 0, 100, 50, 1, 0, Plain;
     "vignette.roundness" => vignette.roundness, "Roundness", Vignette, -100, 100, 0, 1, 0, Centered;

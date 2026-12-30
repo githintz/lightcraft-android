@@ -276,7 +276,7 @@ pub(super) fn rotate(s: &mut Session, p: &Value, cw: bool) -> Result<Value> {
             d.crop.geometry = d.crop.geometry.quarter_turned(cw);
             // and so do the masks: on the photo first (an old one), then turned with it
             s.attach_masks(id, &before, &mut d);
-            for m in &mut d.masks {
+            for m in d.masks.iter_mut().chain(&mut d.glow_clear) {
                 lightcraft_pipeline::mask_space::turn(m, turn);
             }
             d.crop.aspect = d.crop.aspect.map(|(x, y)| (y, x));

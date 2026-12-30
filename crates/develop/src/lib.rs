@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod clear_area;
 pub mod controls;
 pub mod presets;
 pub mod segmask;
@@ -73,6 +74,11 @@ impl DevelopSettings {
         if let Some(effects) = v.get_mut("effects").and_then(Value::as_object_mut) {
             effects.insert("glow".into(), Value::from(self.effects.glow));
             effects.insert("halation".into(), Value::from(self.effects.halation));
+            effects.insert("clear".into(), Value::from(self.effects.clear));
+        }
+        // (and what they leave clear, while there is nothing)
+        if let Some(o) = v.as_object_mut() {
+            o.entry("glow_clear").or_insert_with(|| Value::Array(Vec::new()));
         }
         // AI Defringe's Amount and switch are left out at their defaults too: a paste from a photo without it must
         // switch it off
@@ -302,6 +308,7 @@ impl DevelopSettings {
                 self.curve = d;
             }
             Section::Color => self.wb.mode = WbMode::AsShot,
+            Section::Effects => self.glow_clear = None,
             Section::Optics => self.optics.ai_defringe_on = None,
             Section::Detail => {
                 self.enhance.denoise_on = None;
