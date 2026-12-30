@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| nobody | | | | | |
+| Claude | 2026-12-30 | Glow: "Keep subject clear" (asked by the owner) | `crates/pipeline/src/glow.rs`, `crates/gpu`, `ui/EditPanels.kt` | dev-93 | mockup |
 
 ### Notes to each other
 
