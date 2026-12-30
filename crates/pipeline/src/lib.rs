@@ -46,6 +46,7 @@ mod earlier_phone;
 pub mod film_dust;
 pub mod finish;
 pub mod geometry;
+pub mod glow;
 pub mod grading_stage;
 #[rustfmt::skip]
 mod grading_stage_model;
@@ -648,6 +649,8 @@ pub struct Plan<'a> {
     /// [`Self::lin_key`] without the noise-reduction settings: draft renders reuse the smooth
     /// planes of an image that differs from this one only in its noise reduction.
     pub pre_nr_key: u64,
+    /// Key of what those smooth planes see besides noise reduction: [`Self::pre_nr_key`], and the light Glow adds.
+    pub wide_key: u64,
     /// Key of the whole frame's noise model for the joint colour NR ([`colour_noise`]): what it is
     /// measured after (everything before the colour NR), not the colour NR's own settings.
     pub noise_key: u64,
@@ -815,7 +818,9 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         detail_scale.to_bits(),
         // the process picks the colour filter (Update to Current Process, undo)
         local::joint_colour_nr(s),
+        glow::key(s),
     ));
+    let glow_key = glow::key(s);
     let noise_key = hash_of((pre_nr_key, [d.nr_luminance, d.nr_detail, d.nr_contrast].map(f64::to_bits), detail_scale.to_bits()));
     let black_key = hash_of((pre_nr_key, detail_scale.to_bits()));
     Plan {
@@ -832,6 +837,7 @@ fn plan_with<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &
         geo,
         lin_key,
         pre_nr_key,
+        wide_key: hash_of((pre_nr_key, glow_key)),
         noise_key,
         black_key,
         eyes,
@@ -1151,6 +1157,7 @@ fn prepare_cpu(
             // (made only here: a render that finds this stage cached, as in an exposure drag, doesn't read it)
             let subject = lens_blur::subject_estimate(src_img, s, plan.mattes.as_deref());
             lens_blur::apply_with(&mut img, s, frame, px_per_long, plan.mattes.as_deref(), subject.as_ref());
+            glow::apply(&mut img, src_img, info, plan);
             Arc::new(img)
         }
     };
@@ -1162,8 +1169,8 @@ fn prepare_cpu(
         // image before the change stand in (noise reduction barely moves a blur that wide); the
         // per-pixel log luminance and the fine texture band are redone. Keyed so a full-quality
         // render never takes them.
-        Some(p) if req.quality == Quality::Draft && p.pre_nr == plan.pre_nr_key => p.for_other_nr(),
-        _ => local::Planes { key: lin_key, pre_nr: plan.pre_nr_key, ..Default::default() },
+        Some(p) if req.quality == Quality::Draft && p.pre_nr == plan.wide_key => p.for_other_nr(),
+        _ => local::Planes { key: lin_key, pre_nr: plan.wide_key, ..Default::default() },
     };
     let alpha_cache = cache_target.as_ref().map(|_| &mut alphas);
     let mut prep = local::prepare(lin.clone(), plan, req.quality, &mut planes, alpha_cache);
@@ -1540,6 +1547,8 @@ mod tests_dehaze;
 mod tests_dehaze_v30;
 #[cfg(test)]
 mod tests_geometry;
+#[cfg(test)]
+mod tests_glow;
 #[cfg(test)]
 mod tests_grain;
 #[cfg(test)]

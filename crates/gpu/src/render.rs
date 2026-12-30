@@ -1022,7 +1022,8 @@ pub(crate) fn render(
             }
             let (_, black) = *black_noise.get_or_insert_with(|| (plan.black_key, lightcraft_pipeline::black_noise(src, info, &plan)));
             let img = linear(&mut cx, &sampled, info, &plan, &mut host, colour_noise.as_ref().map(|c| &c.1), black);
-            Arc::new(lens_blurred(&mut cx, img, src, &plan))
+            let img = lens_blurred(&mut cx, img, src, &plan);
+            Arc::new(glowing(&mut cx, img, src, info, &plan))
         }
     };
     lap("wb/nr", &mut t, &mut cx);
@@ -1657,6 +1658,27 @@ fn lens_blurred(cx: &mut Cx<'_>, img: Buf, src: &Rgb32f, plan: &Plan<'_>) -> Buf
     }
     let subject = lens_blur::subject_estimate(src, &plan.settings, plan.mattes.as_deref());
     device_lens_blur(cx, img, plan, subject.as_ref()).unwrap_or_else(|original| host_lens_blur(cx, &original, plan, subject.as_ref()))
+}
+
+/// `img` with the light Glow and Halation add; the smooth map of it is the CPU's.
+fn glowing(cx: &mut Cx<'_>, img: Buf, src: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>) -> Buf {
+    use lightcraft_pipeline::glow;
+    const THREADS: usize = 256;
+    let Some(map) = glow::map(src, info, plan).filter(|m| !m.light.data.is_empty()) else { return img };
+    let light = cx.gpu.upload(&map.light.data);
+    let at = map.place(plan);
+    let f = f32::to_bits;
+    let n = plan.w * plan.h;
+    let batch = THREADS * cx.gpu.device.limits().max_compute_workgroups_per_dimension.max(1) as usize;
+    for start in (0..n).step_by(batch) {
+        let end = (start + batch).min(n);
+        let mut p = vec![start as u32, end as u32, plan.w as u32, map.light.width as u32, map.light.height as u32];
+        p.extend([at.offset[0], at.offset[1], at.scale[0], at.scale[1], map.gain, glow::HALATION_EDGE.0, glow::HALATION_EDGE.1].map(f));
+        p.extend(glow::HALATION_TINT.map(f));
+        p.extend([glow::GLOW_HOLD.0, glow::GLOW_HOLD.1, glow::GLOW_LEFT].map(f));
+        cx.run("glow_add", &p, &[Some(&img), Some(&light)], [(end - start).div_ceil(THREADS) as u32, 1, 1]);
+    }
+    img
 }
 
 /// The linear image is private until it enters the cache. A single pass can overwrite it

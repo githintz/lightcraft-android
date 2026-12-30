@@ -38,6 +38,7 @@ const MODULES: &[Module] = &[
         bindings: &[("src", true, "f32"), ("coc", false, "f32"), ("cells", true, "vec4<f32>"), ("blurred", true, "f32")],
         entries: &["lens_gather", "lens_gather_group", "lens_disc", "lens_compose"],
     },
+    Module { src: include_str!("wgsl/glow.wgsl"), bindings: &[("img", true, "f32"), ("light", false, "vec4<f32>")], entries: &["glow_add"] },
     Module {
         src: include_str!("wgsl/gauss.wgsl"),
         bindings: &[("src", false, "f32"), ("taps", false, "f32"), ("dst", true, "f32")],

@@ -69,6 +69,11 @@ impl DevelopSettings {
             enhance.entry("denoise_on").or_insert(Value::Null);
             enhance.entry("denoise_model").or_insert(Value::Null);
         }
+        // (Glow and Halation are left out at 0: a paste from a photo without them switches them off)
+        if let Some(effects) = v.get_mut("effects").and_then(Value::as_object_mut) {
+            effects.insert("glow".into(), Value::from(self.effects.glow));
+            effects.insert("halation".into(), Value::from(self.effects.halation));
+        }
         // AI Defringe's Amount and switch are left out at their defaults too: a paste from a photo without it must
         // switch it off
         if let Some(optics) = v.get_mut("optics").and_then(Value::as_object_mut) {

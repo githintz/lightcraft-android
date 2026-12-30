@@ -3046,3 +3046,34 @@ fn lens_blur_follows_mask_order_in_a_cached_window() {
     s.masks.insert(0, Mask { id: limit as u32 + 2, ..plain });
     assert!(draw(&s) == sharp);
 }
+
+/// Glow and Halation: the same light from both renderers, in a whole render, a zoomed window and a float export.
+#[test]
+fn glow_and_halation_match_in_full_render_zoom_and_export() {
+    if !gpu() {
+        return;
+    }
+    use lightcraft_pipeline::{OutputDepth, PixelWindow};
+
+    let src = Arc::new(Rgb32f::from_fn(720, 480, |x, y| {
+        let lamp = |cx: f32, cy: f32, r: f32| (x as f32 - cx).hypot(y as f32 - cy) < r;
+        if lamp(200.0, 180.0, 11.0) { [1.0, 0.9, 0.7] } else if lamp(520.0, 90.0, 5.0) { [0.7, 0.9, 1.0] } else { [0.03, 0.03 + y as f32 * 1e-4, 0.05] }
+    }));
+    let info = SourceInfo::default();
+    let full = RenderRequest::exact(720, 480);
+    let win = PixelWindow { x: 230, y: 120, w: 211, h: 97 };
+    let zoom = RenderRequest { window: Some(win), ..full };
+    let export = RenderRequest { depth: OutputDepth::F32Hdr, ..full };
+    for (name, glow, halation) in [("glow", 70.0, 0.0), ("halation", 0.0, 90.0), ("both", 45.0, 45.0)] {
+        let mut s = DevelopSettings::default();
+        (s.effects.glow, s.effects.halation, s.light.exposure) = (glow, halation, 0.4);
+        let cache = StageCache::default();
+        let whole = lightcraft_gpu::try_render(&src, &info, &s, &full, Some(&cache)).expect("glow render").image;
+        assert_lens_blur_parity(name, &render(&src, &info, &s, &full).image, &whole);
+        assert_ne!(whole, lightcraft_gpu::try_render(&src, &info, &DevelopSettings { effects: Default::default(), ..s.clone() }, &full, Some(&cache)).expect("plain").image);
+        let zoomed = lightcraft_gpu::try_render(&src, &info, &s, &zoom, Some(&cache)).expect("glow zoom").image;
+        assert_lens_blur_parity(name, &whole.crop(win.x, win.y, win.w, win.h), &zoomed);
+        let deep = lightcraft_gpu::try_render(&src, &info, &s, &export, None).expect("glow export");
+        assert_lens_blur_parity(name, &render(&src, &info, &s, &export).image, &deep.image);
+    }
+}

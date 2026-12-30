@@ -1,0 +1,136 @@
+//! Glow and Halation: light around lamps, the same whatever part or size of the photo is drawn.
+
+use lightcraft_develop::{DevelopSettings, Spot, SpotMode, apply_partial, extract_groups, SettingsGroup, controls};
+use lightcraft_geom::Point;
+use lightcraft_raster::{Rgb32f, Rgba8};
+
+use crate::{PixelWindow, RenderRequest, SourceInfo, render};
+
+const W: usize = 960;
+const H: usize = 640;
+const LAMP: (usize, usize) = (300, 260);
+
+/// A dark street with one lamp and a white wall on the right.
+fn street() -> Rgb32f {
+    Rgb32f::from_fn(W, H, |x, y| {
+        let d = (x as f32 - LAMP.0 as f32).hypot(y as f32 - LAMP.1 as f32);
+        if d < 14.0 {
+            [1.0, 0.95, 0.8]
+        } else if x > 700 {
+            [0.62, 0.62, 0.62]
+        } else {
+            [0.02, 0.02, 0.03]
+        }
+    })
+}
+
+fn with(glow: f64, halation: f64) -> DevelopSettings {
+    let mut s = DevelopSettings::default();
+    (s.effects.glow, s.effects.halation) = (glow, halation);
+    s
+}
+
+fn draw(src: &Rgb32f, s: &DevelopSettings, req: &RenderRequest) -> Rgba8 {
+    render(src, &SourceInfo::default(), s, req).image
+}
+
+fn at(i: &Rgba8, x: usize, y: usize) -> [i32; 3] {
+    let p = i.get(x, y);
+    [p[0] as i32, p[1] as i32, p[2] as i32]
+}
+
+#[test]
+fn glow_spreads_a_lamps_light_and_fades_with_the_distance() {
+    let src = street();
+    let full = RenderRequest::fit(W, H);
+    let (off, on) = (draw(&src, &with(0.0, 0.0), &full), draw(&src, &with(60.0, 0.0), &full));
+    let gain = |x: usize| at(&on, x, LAMP.1)[1] - at(&off, x, LAMP.1)[1];
+    let (near, far) = (gain(LAMP.0 + 24), gain(LAMP.0 + 120));
+    assert!(near > 30, "next to the lamp: {near}");
+    assert!(far > 0 && far < near / 2, "farther away: {far} of {near}");
+    // the lamp's own warm colour, not a grey haze
+    let p = at(&on, LAMP.0 + 24, LAMP.1);
+    assert!(p[0] > p[2] + 4, "{p:?}");
+    assert_eq!(draw(&src, &with(0.0, 0.0), &full).data, draw(&src, &DevelopSettings::default(), &full).data);
+}
+
+#[test]
+fn halation_turns_the_edge_red_and_leaves_lamps_and_walls_alone() {
+    let src = street();
+    let full = RenderRequest::fit(W, H);
+    let (off, on) = (draw(&src, &with(0.0, 0.0), &full), draw(&src, &with(0.0, 80.0), &full));
+    let p = at(&on, LAMP.0 + 18, LAMP.1);
+    assert!(p[0] > p[1] + 30 && p[1] > p[2], "beside the lamp: {p:?}");
+    for (name, x) in [("lamp", LAMP.0), ("wall", 860)] {
+        let (a, b) = (at(&off, x, LAMP.1), at(&on, x, LAMP.1));
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 2), "{name}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_zoomed_view_and_a_small_preview_show_the_same_light() {
+    let src = street();
+    let s = with(70.0, 60.0);
+    let full = draw(&src, &s, &RenderRequest::fit(W, H));
+    // the lamp itself lies outside this window
+    let win = PixelWindow { x: 330, y: 200, w: 200, h: 130 };
+    let zoom = draw(&src, &s, &RenderRequest { window: Some(win), ..RenderRequest::fit(W, H) });
+    for y in 0..win.h {
+        for x in 0..win.w {
+            let (a, b) = (at(&full, win.x + x, win.y + y), at(&zoom, x, y));
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1), "{x},{y}: {a:?} {b:?}");
+        }
+    }
+    let small = draw(&src, &s, &RenderRequest::fit(W / 4, H / 4));
+    for dx in [48, 96, 200] {
+        let (a, b) = (at(&full, LAMP.0 + dx, LAMP.1), at(&small, (LAMP.0 + dx) / 4, LAMP.1 / 4));
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 4), "{dx}: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_lamp_taken_out_of_the_photo_gives_no_light() {
+    let src = street();
+    let mut s = with(80.0, 80.0);
+    let lit = draw(&src, &s, &RenderRequest::fit(W, H));
+    s.spots.push(Spot {
+        mode: SpotMode::Clone,
+        points: vec![Point::new(LAMP.0 as f64 / W as f64, LAMP.1 as f64 / H as f64)],
+        size: 0.06,
+        feather: 0.0,
+        opacity: 100.0,
+        source_offset: Some(Point::new(0.0, 0.25)),
+        patch: None,
+    });
+    let dark = draw(&src, &s, &RenderRequest::fit(W, H));
+    let plain = draw(&src, &with(0.0, 0.0), &RenderRequest::fit(W, H));
+    let p = (LAMP.0 + 70, LAMP.1);
+    assert!(at(&lit, p.0, p.1)[0] > at(&plain, p.0, p.1)[0] + 5);
+    assert!((at(&dark, p.0, p.1)[0] - at(&plain, p.0, p.1)[0]).abs() <= 1);
+}
+
+#[test]
+fn broken_pixels_and_values_stay_where_they_are() {
+    let mut src = street();
+    src.data[LAMP.1 * W + 500] = [f32::NAN, f32::INFINITY, 0.1];
+    let on = draw(&src, &with(100.0, 100.0), &RenderRequest::fit(W, H));
+    let clean = draw(&street(), &with(100.0, 100.0), &RenderRequest::fit(W, H));
+    let far = |i: &Rgba8| at(i, 500, 600);
+    assert!(far(&on).iter().zip(&far(&clean)).all(|(a, b)| (a - b).abs() <= 1), "{:?} {:?}", far(&on), far(&clean));
+    let full = RenderRequest::fit(W, H);
+    assert_eq!(draw(&street(), &with(f64::NAN, f64::NAN), &full).data, draw(&street(), &with(0.0, 0.0), &full).data);
+}
+
+#[test]
+fn an_edit_without_them_is_stored_as_before_and_a_paste_switches_them_off() {
+    let json = with(0.0, 0.0).to_json();
+    assert_eq!(json["effects"].as_object().unwrap().keys().collect::<Vec<_>>().len(), 3, "{}", json["effects"]);
+    let kept = DevelopSettings::from_json(&with(35.0, 20.0).to_json()).unwrap();
+    assert_eq!((kept.effects.glow, kept.effects.halation), (35.0, 20.0));
+    let copied = extract_groups(&with(0.0, 0.0), &[SettingsGroup::Effects]);
+    let pasted = apply_partial(&kept, &copied, 1.0);
+    assert_eq!((pasted.effects.glow, pasted.effects.halation), (0.0, 0.0));
+    let mut s = DevelopSettings::default();
+    assert!(controls::set(&mut s, "effects.glow", 140.0) && controls::set(&mut s, "effects.halation", 12.0));
+    assert_eq!((s.effects.glow, s.effects.halation), (100.0, 12.0));
+}

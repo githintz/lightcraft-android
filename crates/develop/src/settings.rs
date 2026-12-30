@@ -1062,6 +1062,12 @@ pub struct Effects {
     pub texture: f64,
     pub clarity: f64,
     pub dehaze: f64,
+    /// Soft light around the bright parts (0..100), left out of the JSON at 0: older apps read the rest.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub glow: f64,
+    /// The red edge of light on film (0..100), left out at 0 too.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub halation: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

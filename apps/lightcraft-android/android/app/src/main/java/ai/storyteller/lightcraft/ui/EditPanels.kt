@@ -896,7 +896,7 @@ private fun EffectsPanel(vm: AppViewModel, ed: EditorState) {
             val on = { e: EditorState -> e.value("grain.amount") != 0.0 }
             PanelList(vm, ed, listOf(SliderRow("grain.amount", "Amount")) + listOf("grain.size", "grain.roughness").map { SliderRow(it, shown = on) })
         }
-        else -> PanelList(vm, ed, listOf("effects.texture", "effects.clarity", "effects.dehaze").map { SliderRow(it) })
+        else -> PanelList(vm, ed, listOf("effects.texture", "effects.clarity", "effects.dehaze", "effects.glow", "effects.halation").map { SliderRow(it) })
     }
 }
 

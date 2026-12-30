@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-29 | NEXT step 13: Glow around lights (Effects); then looking for a noise model (step 5) | `crates/develop`, `crates/pipeline`, `crates/gpu`, `ui/EditPanels.kt`, `ui/DevelopSlider.kt` | dev-91 | started |
+| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | started: comparing models |
 
 ### Notes to each other
 
@@ -238,6 +238,7 @@ desktop's as a whole, processes V1 to V31, so an edit looks the same on both. On
 | `crates/pipeline/src/earlier_phone.rs` | edits from before V31 (V7 and V13 as this app wrote them) keep about the look they had: Whites, Shadows, Dehaze |
 | `crates/color/src/camera_curve.rs`, `crates/pipeline/src/stand_in.rs`, `camera_white.rs`, `SourceInfo::stands_for_raw`, `crates/raw/src/white.rs`, `smart::encode_stand_in` | a camera's picture standing in for its raw (a preview, a High Efficiency NEF): a usual camera curve is taken out when it is loaded, so every slider, preset and Kelvin value acts as on the raw |
 | `crates/pipeline/src/auto.rs` `CONTRAST` | Auto sets Contrast +6 |
+| `crates/pipeline/src/glow.rs`, `crates/gpu/src/wgsl/glow.wgsl`, `gpu/src/render.rs` `glowing`, `effects.glow` / `effects.halation` in `crates/develop` | Glow and Halation. The light is worked out once from a small picture of the whole photo (1,024 px), on the processor for both renderers; each pixel only adds its value, so a preview, a zoomed view and an export agree |
 | `mask_select.rs`, `mask_pick.rs`, parts of `masks.rs`, `visualize.rs`, `cmd/mask_picks.rs`, `mask.wgsl` | the phone's masks: ranges by rank, colours by hue first, areas, hidden parts, soft brush, overlays |
 | `crates/engine/src/ai_selections.rs`, `crs_masks.rs`, `preset_import.rs` | presets with subject, background and sky masks; what an import left out |
 | `crates/engine/src/{merge,memory}.rs`, `crates/merge` | merges within the phone's memory, from camera pictures (`Frame::camera_curve`: the light under the usual camera curve is merged, and the DNG names that curve), with the camera's white |
@@ -293,6 +294,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-30 — Glow and Halation (Claude, dev-91)
+- What and why: NEXT step 13, started at the owner's word. Two sliders under Dehaze in Effects, 0 to 100. Glow: a soft light around lamps and bright windows, in their colour. Halation: the red edge of old film where bright meets dark. Bright places themselves keep their look, and an evenly bright photo hardly changes. An object that was removed gives no light.
+- To know when changing code: both keys are left out of an edit while they are 0, so older edits stay as they are, byte for byte. An older LightCraft (or the desktop's) shows an edit without the glow, and drops it when it saves that edit again. Anything new that draws in bands must use `prepare_for_finish`, which has the glow in it.
+- **GPU tests skip without a word when no driver is taken**: run them with `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1` and look for the driver's name (`--nocapture`); 64 tests in 0.02 s have drawn nothing.
+- Files: `crates/pipeline/src/glow.rs`, `tests_glow.rs`, `crates/gpu/src/wgsl/glow.wgsl` (new), `pipeline/src/lib.rs`, `bridge.rs`, `gpu/src/ctx.rs`, `render.rs`, `gpu/tests/it/equivalence.rs`, `develop/src/settings.rs`, `controls.rs`, `lib.rs`; `ui/EditPanels.kt`.
+- Tests run / results: develop 105, pipeline 664 (6 new, `tests_glow.rs`), engine 4,182, bridge 39, GPU 75 + 64 (one new: full view, zoom and export) on a software Vulkan driver, and the app unit tests, all pass. Night and day photos were drawn and looked at.
+- Not yet checked (needs phone): storage-distributor's ROADMAP 0zzzu; the speed on the phone's own graphics chip.
 
 ### 2026-12-29 — The next features, open to every agent (Claude, no build)
 - What and why: the owner chose ten features for LightCraft and wants several agents to work on them. The steps are listed in section 1b; the plan is in storage-distributor.
