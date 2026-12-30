@@ -8,6 +8,7 @@ pub mod bm3d;
 pub mod builtin;
 pub mod hash;
 pub mod known;
+pub mod lean;
 pub mod licence;
 pub mod manifest;
 pub mod nlm;

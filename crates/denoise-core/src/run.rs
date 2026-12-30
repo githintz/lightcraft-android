@@ -32,7 +32,7 @@ pub enum Error {
     Cancelled,
 }
 
-fn allocate<T: Clone>(n: usize, value: T) -> Result<Vec<T>, Error> {
+pub(crate) fn allocate<T: Clone>(n: usize, value: T) -> Result<Vec<T>, Error> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| Error::Input("not enough memory for denoise".into()))?;
     v.resize(n, value);
@@ -77,17 +77,8 @@ pub fn tile_count(width: usize, height: usize, layout: Layout, tile: usize, over
     sx.len().saturating_mul(sy.len())
 }
 
-/// Denoise (and demosaic) the normalised mosaic `mosaic` of `width × height` samples, laid out as `layout`.
-/// Gives camera RGB at the mosaic's resolution.
-pub fn denoise_bayer(
-    mosaic: &[f32],
-    width: usize,
-    height: usize,
-    layout: Layout,
-    runner: &dyn TileRunner,
-    p: &Params,
-    ctl: &Control<'_>,
-) -> Result<Rgb32f, Error> {
+/// Whether a picture and the way to run it can be worked with: its number of pixels, or why not.
+pub(crate) fn check(mosaic: &[f32], width: usize, height: usize, layout: Layout, p: &Params) -> Result<usize, Error> {
     let pixels = width
         .checked_mul(height)
         .filter(|&n| n > 0 && n <= MAX_PIXELS)
@@ -109,6 +100,21 @@ pub fn denoise_bayer(
     if p.clip.is_some_and(|v| !v.is_finite() || v <= 0.0) {
         return Err(Error::Input("the highlight clip must be finite and positive".into()));
     }
+    Ok(pixels)
+}
+
+/// Denoise (and demosaic) the normalised mosaic `mosaic` of `width × height` samples, laid out as `layout`.
+/// Gives camera RGB at the mosaic's resolution.
+pub fn denoise_bayer(
+    mosaic: &[f32],
+    width: usize,
+    height: usize,
+    layout: Layout,
+    runner: &dyn TileRunner,
+    p: &Params,
+    ctl: &Control<'_>,
+) -> Result<Rgb32f, Error> {
+    let pixels = check(mosaic, width, height, layout, p)?;
     let (nx, ny) = layout.cells(width, height);
     let (sx, sy) = (starts(nx, p.tile, p.overlap), starts(ny, p.tile, p.overlap));
     let (cols, rows) = (sx.len(), sy.len());
@@ -228,7 +234,7 @@ pub fn denoise_bayer(
 }
 
 /// Bring a tile's output to the input's scale and keep clipped highlights as they were (in place).
-fn finish_tile(input: &[f32], out: &mut [f32], p: &Params, edges: (bool, bool, bool, bool)) {
+pub(crate) fn finish_tile(input: &[f32], out: &mut [f32], p: &Params, edges: (bool, bool, bool, bool)) {
     let t = p.tile;
     let side = 2 * t;
     if let Gain::MatchMean { nominal, max_deviation } = p.gain {

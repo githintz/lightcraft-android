@@ -120,6 +120,8 @@ pub(crate) struct JobSpec {
     pub run_on: RunOn,
     /// Replace the raw's single outlier photosites first, with this Hot Pixel Limit ([`hot_pixel_share`]).
     pub hot_pixels: Option<f64>,
+    /// How the photo's source is decoded, for showing a part of the picture before the rest is done ([`super::host`]).
+    pub show: Option<super::host::ShowDecode>,
 }
 
 /// Why a product was not made.
@@ -146,6 +148,13 @@ pub(crate) struct Progress {
     pub(super) done: AtomicUsize,
     pub(super) total: AtomicUsize,
     cancel: AtomicBool,
+    /// What the zoomed view shows of the photo ([`super::host`]).
+    pub(super) at: Mutex<Option<[f64; 4]>>,
+    /// The cleaned part it can show, and how many there have been.
+    pub(super) part: Mutex<Option<Arc<crate::media::ShownPart>>>,
+    pub(super) shown: AtomicUsize,
+    /// The whole photo as its source is, when a zoomed view waits for it.
+    pub(super) whole: Mutex<Option<Arc<lightcraft_raster::Rgb32f>>>,
 }
 
 impl Progress {
@@ -203,7 +212,7 @@ pub(crate) fn make_product(spec: &JobSpec, progress: Option<&Progress>) -> Resul
         }
     };
     // the decode and the normalised mosaic wait their turn at the process-wide memory gate, as every decode does
-    let (mosaic, layout) = {
+    let (mosaic, layout, shown) = {
         let _held = crate::memory::work_gate().acquire(bytes.len().saturating_mul(4));
         if lightcraft_raw::probe(&bytes).is_none() {
             return Err(MakeError::Unsupported("not a raw file".into()));
@@ -213,7 +222,8 @@ pub(crate) fn make_product(spec: &JobSpec, progress: Option<&Progress>) -> Resul
             Err(lightcraft_raw::RawError::Unsupported(why)) => return Err(MakeError::Unsupported(why)),
             Err(e) => return Err(MakeError::Failed(e.to_string())),
         };
-        drop(bytes);
+        let shown = spec.show.as_ref().filter(|_| progress.is_some()).and_then(|_| crate::files::plain_crop(&raw)).map(|c| (raw.orientation, c));
+        let shown = shown.map(|(orientation, crop)| (bytes, orientation, crop));
         // the photosites the plain development replaces (`files::load`) are replaced here too, or the model keeps them
         if let Some(share) = spec.hot_pixels {
             raw.suppress_hot_pixels_with(share);
@@ -227,7 +237,7 @@ pub(crate) fn make_product(spec: &JobSpec, progress: Option<&Progress>) -> Resul
         drop(raw);
         let layout =
             n.cfa.as_ref().and_then(layout_of).ok_or_else(|| MakeError::Unsupported("the colour filter layout is not a Bayer pattern".into()))?;
-        (n, layout)
+        (n, layout, shown)
     };
     if cancelled() {
         return Err(MakeError::Cancelled);
@@ -239,7 +249,9 @@ pub(crate) fn make_product(spec: &JobSpec, progress: Option<&Progress>) -> Resul
         model.bytes_per_tile().saturating_add(128usize.saturating_mul(spec.manifest.tile as usize).saturating_mul(spec.manifest.tile as usize));
     let (_, budget) = crate::memory::work_gate().usage();
     let parallel = spec.parallel.clamp(1, 4).min((budget / scratch.max(1)).max(1));
-    let _held = crate::memory::work_gate().acquire(mosaic.data.len().saturating_mul(20).saturating_add(scratch.saturating_mul(parallel)));
+    // (a lean model works for half a minute in memory of its own: thumbnails and other loads don't wait for it)
+    let _held = (!model.lean())
+        .then(|| crate::memory::work_gate().acquire(mosaic.data.len().saturating_mul(20).saturating_add(scratch.saturating_mul(parallel))));
     model.prepare(&mosaic.data, mosaic.width, mosaic.height);
     if cancelled() {
         return Err(MakeError::Cancelled);
@@ -259,6 +271,19 @@ pub(crate) fn make_product(spec: &JobSpec, progress: Option<&Progress>) -> Resul
         }
     };
     let ctl = Control { cancel: progress.map(|p| &p.cancel), progress: Some(&report) };
+    if model.lean() {
+        let lean = super::host::Lean { mosaic: &mosaic.data, size: (mosaic.width, mosaic.height), layout, shown };
+        let (picture, colour) = super::host::run_lean(spec, progress, lean, runner, &params, &ctl)?;
+        drop(mosaic);
+        if cancelled() {
+            return Err(MakeError::Cancelled);
+        }
+        product::write_half(&spec.product, &picture, &spec.key).map_err(|e| MakeError::Failed(format!("could not save the denoised picture: {e}")))?;
+        if let (Some(p), Some(colour)) = (progress, colour) {
+            *p.whole.lock().unwrap_or_else(PoisonError::into_inner) = colour.whole(picture).map(Arc::new);
+        }
+        return Ok(true);
+    }
     // the tiles run on threads of their own, so a busy window's renders keep theirs
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(params.parallel)

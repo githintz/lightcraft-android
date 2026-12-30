@@ -81,7 +81,8 @@ pub(super) struct Failure {
 }
 
 pub(super) enum Outcome {
-    Done,
+    /// With the whole cleaned picture when a zoomed view is waiting for it.
+    Done(Option<Arc<lightcraft_raster::Rgb32f>>),
     Failed(String, bool),
     Cancelled,
 }
@@ -134,6 +135,12 @@ pub(crate) struct State {
     pub(super) made: u64,
     /// AI Denoise's row in the activity stack, while a photo is being made or waits its turn.
     pub(super) task: Option<crate::activity::TaskGuard>,
+    /// Show what is on the screen before the whole photo is done ([`super::host`]).
+    pub(super) show_parts: bool,
+    /// What the zoomed view shows (0..1 of the photo turned upright).
+    pub(super) looking: Option<(PhotoId, [f64; 4])>,
+    /// Parts shown when the pump last looked.
+    pub(super) shown: usize,
 }
 
 impl Default for State {
@@ -160,6 +167,9 @@ impl Default for State {
             generation: 0,
             made: 0,
             task: None,
+            show_parts: false,
+            looking: None,
+            shown: 0,
         }
     }
 }
@@ -186,6 +196,7 @@ impl State {
             r.progress.cancel_now();
         }
         self.queue.clear();
+        self.looking = None;
         self.products.clear();
         self.failed.clear();
         self.dirty = true;

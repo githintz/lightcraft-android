@@ -266,6 +266,22 @@ impl MediaCache {
         }
     }
 
+    /// The full-size source of photo `id` in memory, if any.
+    pub(crate) fn full_source(&self, id: PhotoId) -> Option<DecodedSource> {
+        self.full.iter().find(|e| e.0 == id).map(|e| e.1.clone())
+    }
+
+    /// How photo `p`'s raw file is decoded for its full-size source ([`crate::denoise`] develops the cleaned picture
+    /// the same way).
+    pub(crate) fn full_decode(&mut self, p: &Photo) -> Option<crate::denoise::ShowDecode> {
+        match self.source_ref_uncached(p, SourceLevel::Full) {
+            SourceRef::File { camera_profile, infrared, lens, .. } => {
+                Some(crate::denoise::ShowDecode { camera_profile: camera_profile.map(|(_, p)| p), infrared, lens: lens.map(|l| *l) })
+            }
+            _ => None,
+        }
+    }
+
     /// The facts of photo `id`'s cached sources: the decoder's when one has them, else `header`
     /// (with a smart preview's stored camera tone curve). Only sources developed with `profile` (the photo's imported
     /// camera profile tag, [`Self::camera_profile_of`], or none), the photo's infrared mode and its chosen lens

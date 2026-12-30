@@ -20,6 +20,7 @@ mod fs;
 mod load;
 mod preview;
 mod probe;
+mod twin;
 
 pub use colour::bin_factor;
 pub(crate) use colour::clipped_white;
@@ -31,6 +32,7 @@ pub use load::{camera_white, load_bytes, load_bytes_decoded, load_bytes_with, lo
 #[cfg(test)]
 use preview::PLAN_PREFIX;
 pub(crate) use preview::decode_raw_preview;
+pub(crate) use twin::{TwinColour, plain_crop, twin_colour};
 pub use preview::{PreviewRead, embedded_preview_srgb, fs_preview_loader, load_embedded_preview, preview_window};
 pub(crate) use probe::embedded_packet;
 pub use probe::{embedded_lens, preview_only_damage, preview_only_damaged, probe_bytes};

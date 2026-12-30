@@ -20,13 +20,13 @@ pub fn load_bytes_with(bytes: &[u8], max_edge: usize, dcp: Option<&DcpProfile>) 
 
 /// [`load_bytes`] decoding a raw file as `with` says.
 pub fn load_bytes_decoded(bytes: &[u8], max_edge: usize, with: RawDecode<'_>) -> Result<(Rgb32f, SourceInfo), String> {
-    rayon::scope(|_| load_bytes_now(std::borrow::Cow::Borrowed(bytes), max_edge, None, false, with).map(|(img, _, info, _)| (img, info)))
+    rayon::scope(|_| load_bytes_now(std::borrow::Cow::Borrowed(bytes), max_edge, None, false, with, None).map(|(img, _, info, _)| (img, info)))
 }
 
 /// [`load_bytes`] taking the file's bytes: a raw file's bytes are freed as soon as it is decoded
 /// (less memory held while it is developed).
 pub fn load_vec(bytes: Vec<u8>, max_edge: usize, with: RawDecode<'_>) -> Result<(Rgb32f, SourceInfo), String> {
-    rayon::scope(move |_| load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, None, false, with).map(|(img, _, info, _)| (img, info)))
+    rayon::scope(move |_| load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, None, false, with, None).map(|(img, _, info, _)| (img, info)))
 }
 
 /// [`load_vec`] for a thumbnail: a DNG that keeps reduced-resolution copies of its raw image (Lightroom's HDR and
@@ -34,7 +34,7 @@ pub fn load_vec(bytes: Vec<u8>, max_edge: usize, with: RawDecode<'_>) -> Result<
 /// it did: such a picture is not the full image, and an export never renders from it.
 pub fn load_vec_reduced(bytes: Vec<u8>, max_edge: usize, with: RawDecode<'_>) -> Result<(Rgb32f, SourceInfo, bool), String> {
     rayon::scope(move |_| {
-        load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, None, true, with).map(|(img, _, info, reduced)| (img, info, reduced))
+        load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, None, true, with, None).map(|(img, _, info, reduced)| (img, info, reduced))
     })
 }
 
@@ -48,7 +48,7 @@ pub fn load_vec_pair(
     with: RawDecode<'_>,
 ) -> Result<(Rgb32f, Option<Rgb32f>, SourceInfo), String> {
     rayon::scope(move |_| {
-        load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, Some(spec), false, with).map(|(img, twin, info, _)| (img, twin, info))
+        load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, Some(spec), false, with, None).map(|(img, twin, info, _)| (img, twin, info))
     })
 }
 
@@ -75,12 +75,14 @@ fn denoised_camera_rgb(raw: &lightcraft_raw::RawImage, spec: &DenoiseSpec, facto
     }
 }
 
-fn load_bytes_now(
+pub(super) fn load_bytes_now(
     bytes: std::borrow::Cow<'_, [u8]>,
     max_edge: usize,
     denoise: Option<&DenoiseSpec>,
     allow_reduced: bool,
     with: RawDecode<'_>,
+    // only how the colour is made: no picture (the one given back is empty)
+    colour_only: Option<&mut Option<super::TwinColour>>,
 ) -> Result<(Rgb32f, Option<Rgb32f>, SourceInfo, bool), String> {
     let dcp = with.dcp;
     if lightcraft_raw::probe(&bytes).is_some() {
@@ -178,6 +180,23 @@ fn load_bytes_now(
             || dng_mattes(&bytes, &info),
         );
         drop(bytes);
+        if let Some(out) = colour_only {
+            let a = raw.active_area;
+            *out = super::plain_crop(&raw).map(|crop| super::TwinColour {
+                wb: t.wb,
+                matrix: t.matrix,
+                gain: 2f32.powf(t.baseline_exposure as f32),
+                tables: lightcraft_raw::profile::ProfileTables::new(
+                    &raw.color.profile,
+                    lightcraft_raw::color::illuminant_weight(&raw.color, xy),
+                ),
+                hue_sat: camera_look.and_then(|p| p.hue_sat),
+                orientation: raw.orientation,
+                crop,
+                active: (a.width, a.height),
+            });
+            return Ok((Rgb32f::new(0, 0), None, SourceInfo::default(), false));
+        }
         // Previews and thumbnails bin the mosaic straight to (about) the size they need; only
         // larger levels (exports, 1:1) demosaic the whole sensor.
         let t0 = web_time::Instant::now();

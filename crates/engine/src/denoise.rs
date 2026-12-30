@@ -38,6 +38,7 @@ use crate::{Selection, Session};
 
 mod builtin;
 mod gpu;
+mod host;
 mod model;
 mod products;
 mod session;
@@ -48,6 +49,8 @@ mod state;
 pub(crate) use gpu::GPU_SETUP_MARKER;
 #[cfg(all(feature = "denoise", test))]
 use gpu::{GPU_CRASHED, GPU_MAX_FALLBACKS, GPU_PARALLEL, SETTING_UP, card_is_faster, set_up_card};
+pub use host::HostTile;
+pub(crate) use host::ShowDecode;
 pub use model::RunOn;
 #[cfg(all(feature = "denoise", test))]
 pub(crate) use model::default_loader;

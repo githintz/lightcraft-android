@@ -596,6 +596,14 @@ impl crate::Session {
         let ppl = frame.px_per_long(full_w);
         lightcraft_pipeline::spots::window_for_reads_checked(&job.settings, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
         job.request.window = Some(window);
+        if !before && job.level == SourceLevel::Full && job.settings.denoise_amount() > 0.0 && self.media.denoise.spec(id).is_none() {
+            // what the screen shows is cleaned first, and laid over the photo as soon as it is done
+            let at = frame.source_area(full_w, full_h, window.clamped(full_w, full_h));
+            let part = self.denoise_look(id, at);
+            if let (SourceRef::Loaded(src), Some(_)) = (&mut job.source, &part) {
+                src.part = part;
+            }
+        }
         job.key = Hasher128::new()
             .u64(job.key)
             .str("window")
@@ -817,8 +825,19 @@ impl crate::Session {
         if src.denoised.as_ref().map(|t| &t.product_key) != self.media.denoise.spec(id).map(|s| &s.key) {
             return false;
         }
-        self.media.insert_source(id, level, src);
+        self.media.insert_source(id, level, super::source::DecodedSource { part: None, ..src });
+        if level == SourceLevel::Full {
+            self.denoise_full_source_arrived(id);
+        }
         true
+    }
+
+    /// Put the whole cleaned picture beside photo `id`'s full-size source `src`, so that the view has it at once.
+    pub(crate) fn denoise_put_beside(&mut self, id: PhotoId, src: super::source::DecodedSource, key: &str, whole: Arc<Rgb32f>) {
+        if (whole.width, whole.height) == (src.image.width, src.image.height) {
+            let denoised = Some(Arc::new(super::source::Twin::of(key, whole)));
+            self.keep_source(id, SourceLevel::Full, super::source::DecodedSource { denoised, ..src });
+        }
     }
 
     /// What photo `p` renders `src` against, as its decoder saw it.

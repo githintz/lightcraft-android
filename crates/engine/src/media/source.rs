@@ -182,9 +182,65 @@ impl Twin {
         Twin { image, product_key: String::new(), mix: std::sync::Mutex::new(None) }
     }
 
+    /// The picture of the product `key`.
+    pub(crate) fn of(key: &str, image: Arc<Rgb32f>) -> Twin {
+        Twin { product_key: key.to_owned(), ..Twin::new(image) }
+    }
+
     /// Bytes reserved for the twin and its lazy mix, before either cache cost can grow.
     fn bytes(&self) -> usize {
         self.image.data.len().saturating_mul(24)
+    }
+}
+
+/// A part of a photo that is cleaned already, over the photo's full-size source while the rest is being made: for the
+/// zoomed view alone ([`crate::denoise`]).
+pub struct ShownPart {
+    /// Which cleaned picture it is a part of.
+    pub(crate) product_key: String,
+    /// Its top left pixel in the source, and the source's size.
+    pub(crate) at: (usize, usize),
+    size: (usize, usize),
+    pub(crate) image: Arc<Rgb32f>,
+    /// The amount (in thousandths), the plain picture and that picture with this part laid over it.
+    mix: std::sync::Mutex<Option<PartMix>>,
+}
+
+type PartMix = (u32, std::sync::Weak<Rgb32f>, Arc<Rgb32f>);
+
+impl ShownPart {
+    pub(crate) fn new(key: &str, at: (usize, usize), size: (usize, usize), image: Arc<Rgb32f>) -> ShownPart {
+        ShownPart { product_key: key.to_owned(), at, size, image, mix: std::sync::Mutex::new(None) }
+    }
+
+    /// `plain` with this part of it mixed in by `amount` (0 to 1).
+    fn over(&self, plain: &Arc<Rgb32f>, amount: f32) -> Arc<Rgb32f> {
+        let (x0, y0) = self.at;
+        let (w, h) = (self.image.width, self.image.height);
+        if (plain.width, plain.height) != self.size || x0 + w > plain.width || y0 + h > plain.height || w == 0 {
+            return plain.clone();
+        }
+        let thousandths = (amount * 1000.0).round().clamp(1.0, 1000.0) as u32;
+        let mut memo = self.mix.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((t, of, img)) = memo.as_ref()
+            && *t == thousandths
+            && of.as_ptr() == Arc::as_ptr(plain)
+        {
+            return img.clone();
+        }
+        let mut data = memo.take().and_then(|(_, _, old)| Arc::try_unwrap(old).ok()).map(|old| old.data).unwrap_or_default();
+        data.clone_from(&plain.data);
+        let a = thousandths as f32 / 1000.0;
+        for (row, clean) in data.chunks_mut(plain.width).skip(y0).zip(self.image.data.chunks(w)) {
+            for (p, c) in row.iter_mut().skip(x0).zip(clean) {
+                for (p, c) in p.iter_mut().zip(c) {
+                    *p += (*c - *p) * a;
+                }
+            }
+        }
+        let mixed = Arc::new(Rgb32f { width: plain.width, height: plain.height, data });
+        *memo = Some((thousandths, Arc::downgrade(plain), mixed.clone()));
+        mixed
     }
 }
 
@@ -198,6 +254,8 @@ pub struct DecodedSource {
     pub camera_tone: Option<lightcraft_pipeline::tone::CameraTone>,
     /// The same picture developed from the AI-denoised mosaic, when the photo has one cached.
     pub denoised: Option<Arc<Twin>>,
+    /// A cleaned part to show while the rest is being made: of a zoomed view's job, never of a kept source.
+    pub part: Option<Arc<ShownPart>>,
     /// The imported camera profile (`dcp:…` id) the raw file was developed with, if any: a cached source made with
     /// another one (or none) doesn't stand in for it.
     pub camera_profile: Option<String>,
@@ -223,6 +281,7 @@ impl DecodedSource {
             info,
             camera_tone: None,
             denoised: None,
+            part: None,
             camera_profile: None,
             outliers: false,
             infrared: false,
@@ -250,7 +309,12 @@ impl DecodedSource {
     /// the denoised one, or a mix of the two. A mix is made once per amount and kept, so the stages after it are
     /// reused until the amount changes.
     pub fn image_for(&self, amount: f32) -> Arc<Rgb32f> {
-        let Some(twin) = &self.denoised else { return self.image.clone() };
+        let Some(twin) = &self.denoised else {
+            return match &self.part {
+                Some(part) if amount > 0.0 => part.over(&self.image, amount),
+                _ => self.image.clone(),
+            };
+        };
         if amount.is_nan() || amount <= 0.0 || twin.image.width != self.image.width || twin.image.height != self.image.height {
             return self.image.clone();
         }
@@ -403,7 +467,7 @@ impl SourceRef {
                     }),
                     ..i
                 });
-                return Ok(DecodedSource { image: Arc::new(image), denoised: None, info, ..(**from).clone() });
+                return Ok(DecodedSource { image: Arc::new(image), denoised: None, part: None, info, ..(**from).clone() });
             }
             SourceRef::Demo { scene, max_edge } => crate::demo::scene_pixels(scene, *max_edge)?,
             SourceRef::File { path, max_edge, loader, fallback, denoise, camera_profile, outliers, infrared, lens, reduced } => {
@@ -452,7 +516,8 @@ impl SourceRef {
                                     image: Arc::new(image),
                                     info: Some(info),
                                     camera_tone: None,
-                                    denoised: twin.map(|t| Arc::new(Twin { product_key: spec.key.clone(), ..Twin::new(Arc::new(t)) })),
+                                    denoised: twin.map(|t| Arc::new(Twin::of(&spec.key, Arc::new(t)))),
+                                    part: None,
                                     camera_profile: made_with.clone(),
                                     outliers: *outliers,
                                     infrared: *infrared,

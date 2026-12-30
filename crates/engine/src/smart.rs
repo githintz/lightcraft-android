@@ -1126,6 +1126,7 @@ fn load_proxy(path: &Path, compatibility: Compatibility) -> Result<crate::media:
         info,
         camera_tone,
         denoised: None,
+        part: None,
         camera_profile: None,
         outliers: false,
         infrared: false,

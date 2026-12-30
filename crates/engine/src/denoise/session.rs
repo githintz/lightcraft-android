@@ -417,6 +417,7 @@ impl Session {
             parallel,
             run_on: self.denoise.settings.run_on(),
             hot_pixels,
+            show: None,
         })
     }
 
@@ -427,13 +428,18 @@ impl Session {
             if !eligible(&p) {
                 continue;
             }
-            let Some(spec) = self.denoise_job_spec(&p, &p.develop, parallel) else { continue };
+            let Some(mut spec) = self.denoise_job_spec(&p, &p.develop, parallel) else { continue };
+            if self.denoise.show_parts {
+                spec.show = self.media.full_decode(&p);
+            }
             // another session or an export may have made it since it was queued
             if product::is_current(&spec.product, &spec.key) {
                 self.denoise_check_photo(id);
                 continue;
             }
             let progress = Arc::new(Progress::default());
+            *progress.at.lock().unwrap_or_else(PoisonError::into_inner) = self.denoise.looking.filter(|l| l.0 == id).map(|l| l.1);
+            self.denoise.shown = 0;
             let outcome: Arc<Mutex<Option<Outcome>>> = Arc::new(Mutex::new(None));
             let (key, product) = (spec.key.clone(), spec.product.clone());
             let (worker_progress, worker_outcome) = (progress.clone(), outcome.clone());
@@ -442,7 +448,7 @@ impl Session {
             let started = std::thread::Builder::new().name("denoise".into()).stack_size(STACK).spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_product(&spec, Some(&worker_progress))));
                 let o = match result {
-                    Ok(Ok(_)) => Outcome::Done,
+                    Ok(Ok(_)) => Outcome::Done(worker_progress.whole.lock().unwrap_or_else(PoisonError::into_inner).take()),
                     Ok(Err(MakeError::Cancelled)) => Outcome::Cancelled,
                     Ok(Err(MakeError::Unsupported(why))) => Outcome::Failed(why, true),
                     Ok(Err(MakeError::Failed(why))) => Outcome::Failed(why, false),
@@ -471,6 +477,12 @@ impl Session {
     /// Take in the running job's result.
     fn denoise_poll(&mut self) {
         let Some(r) = &self.denoise.running else { return };
+        let shown = r.progress.shown.load(Ordering::Relaxed);
+        if shown != self.denoise.shown {
+            // another part of the photo can be shown
+            self.denoise.shown = shown;
+            self.denoise.generation += 1;
+        }
         let Some(outcome) = r.outcome.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
         let Some(r) = self.denoise.running.take() else { return };
         if self.catalog.photo(r.photo).and_then(|p| self.denoise_spec(p)).is_none_or(|(_, key)| key != r.key) {
@@ -480,9 +492,14 @@ impl Session {
             return;
         }
         match outcome {
-            Outcome::Done => {
+            Outcome::Done(whole) => {
                 self.denoise.made += 1;
+                // (the plain picture on the screen stays: the cleaned one is put beside it instead of loading both again)
+                let on_screen = whole.and_then(|w| Some((self.media.full_source(r.photo)?, w)));
                 self.denoise_check_photo(r.photo);
+                if let Some((source, whole)) = on_screen {
+                    self.denoise_put_beside(r.photo, source, &r.key, whole);
+                }
                 self.denoise_evict(Some(&r.product));
             }
             Outcome::Failed(why, unsupported) => {

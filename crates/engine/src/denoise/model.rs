@@ -66,6 +66,10 @@ pub(crate) trait Model: Send + Sync {
     fn device(&self, _run_on: RunOn) -> Value {
         json!({"kind": "cpu"})
     }
+    /// The model uses every core for one tile (the app's own, [`super::host`]): one tile at a time, in little memory.
+    fn lean(&self) -> bool {
+        false
+    }
 }
 
 /// Loads the model at a path as its manifest describes it.

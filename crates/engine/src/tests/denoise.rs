@@ -989,6 +989,7 @@ fn files_that_cannot_be_denoised_fail_with_a_reason_and_never_a_panic() {
         parallel: 2,
         run_on: RunOn::Auto,
         hot_pixels: None,
+        show: None,
     };
     use crate::denoise::{MakeError, make_product};
     // not a file
@@ -1061,6 +1062,7 @@ fn two_threads_making_the_same_picture_make_it_once() {
         parallel: 2,
         run_on: RunOn::Auto,
         hot_pixels: None,
+        show: None,
     };
     let made: Vec<bool> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..4).map(|_| sc.spawn(|| crate::denoise::make_product(&spec, None).unwrap())).collect();

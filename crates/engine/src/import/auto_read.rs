@@ -111,7 +111,7 @@ impl AutoRead {
             ..Default::default()
         };
         let empty = Arc::new(lightcraft_raster::Rgb32f::from_fn(0, 0, |_, _| [0.0; 3]));
-        AutoRead { src: DecodedSource { image: empty, info: Some(info), denoised: None, camera_tone: None, ..src }, measured, look: None }
+        AutoRead { src: DecodedSource { image: empty, info: Some(info), denoised: None, part: None, camera_tone: None, ..src }, measured, look: None }
     }
 
     /// Store in `d`, the settings of photo `p`, the Auto white balance of this read, when it is the source they develop

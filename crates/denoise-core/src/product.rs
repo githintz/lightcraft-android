@@ -127,13 +127,11 @@ fn crc(bytes: &[u8]) -> u32 {
 }
 
 /// One strip as bytes: for each plane (R, G, B) the low bytes of its half floats, then the high bytes.
-fn encode_strip(img: &Rgb32f, y0: usize, y1: usize) -> Result<Vec<u8>, ProductError> {
-    let n = (y1 - y0) * img.width;
+fn encode_strip<P: Copy>(rows: &[P], half: impl Fn(P) -> [u16; 3]) -> Result<Vec<u8>, ProductError> {
+    let n = rows.len();
     let mut raw = allocate(6 * n, 0u8)?;
-    let rows = img.data.get(y0 * img.width..y1 * img.width).unwrap_or(&[]);
-    for (i, px) in rows.iter().enumerate() {
-        for (c, &v) in px.iter().enumerate() {
-            let h = to_f16(v);
+    for (i, &px) in rows.iter().enumerate() {
+        for (c, &h) in half(px).iter().enumerate() {
             if let Some(lo) = raw.get_mut(2 * c * n + i) {
                 *lo = h as u8;
             }
@@ -147,13 +145,27 @@ fn encode_strip(img: &Rgb32f, y0: usize, y1: usize) -> Result<Vec<u8>, ProductEr
 
 /// Write `img` to `path` (through a temporary file next to it, so a reader never sees half a product).
 pub fn write(path: &Path, img: &Rgb32f, key: &str) -> Result<(), ProductError> {
-    let pixels = img.width.checked_mul(img.height).filter(|&n| n <= MAX_PIXELS);
-    if img.width == 0 || img.height == 0 || img.width > MAX_SIDE || img.height > MAX_SIDE || pixels != Some(img.data.len()) {
+    write_rows(path, (img.width, img.height), &img.data, |p| p.map(to_f16), key)
+}
+
+/// [`write`] of a picture that is in half floats already.
+pub fn write_half(path: &Path, img: &crate::lean::HalfRgb, key: &str) -> Result<(), ProductError> {
+    write_rows(path, (img.width, img.height), &img.data, |p| p, key)
+}
+
+fn write_rows<P: Copy + Sync>(
+    path: &Path,
+    (width, height): (usize, usize),
+    data: &[P],
+    half: impl Fn(P) -> [u16; 3] + Sync,
+    key: &str,
+) -> Result<(), ProductError> {
+    let pixels = width.checked_mul(height).filter(|&n| n <= MAX_PIXELS);
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE || pixels != Some(data.len()) {
         return Err(ProductError::Format("the picture has no usable size".into()));
     }
-    let strips: Vec<(usize, usize)> = (0..img.height).step_by(STRIP_ROWS).map(|y| (y, (y + STRIP_ROWS).min(img.height))).collect();
-    let packed: Vec<Vec<u8>> = strips.par_iter().map(|&(a, b)| encode_strip(img, a, b)).collect::<Result<_, _>>()?;
-    let header = serde_json::to_vec(&Header { width: img.width, height: img.height, strip: STRIP_ROWS, key: key.to_string() })
+    let packed: Vec<Vec<u8>> = data.par_chunks(width * STRIP_ROWS).map(|rows| encode_strip(rows, &half)).collect::<Result<_, _>>()?;
+    let header = serde_json::to_vec(&Header { width, height, strip: STRIP_ROWS, key: key.to_string() })
         .map_err(|e| ProductError::Format(e.to_string()))?;
     let tmp = path.with_extension("tmp");
     let result = (|| -> Result<(), ProductError> {

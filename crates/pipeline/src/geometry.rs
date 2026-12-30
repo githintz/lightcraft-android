@@ -414,6 +414,35 @@ impl Frame {
         Some(SourceMap { plan, warp: self.warp.clone() })
     }
 
+    /// Which part of the photo the window `win` of a `full_w × full_h` render reads, `[x0, y0, x1, y1]` in 0..1 of the
+    /// photo as it is stored (before the user's Rotate Left/Right), a little generous.
+    pub fn source_area(&self, full_w: usize, full_h: usize, win: crate::PixelWindow) -> [f64; 4] {
+        let (w, h) = (self.ow.round().max(1.0) as usize, self.oh.round().max(1.0) as usize);
+        let (sw, sh) = if self.orient.swaps_axes() { (h, w) } else { (w, h) };
+        let plan = self.sample_plan(sw, sh, full_w, full_h);
+        let (bw, bh) = plan.prefilter.unwrap_or((plan.ow, plan.oh));
+        let map = SourceMap { plan, warp: self.warp.clone() };
+        let mut r = [1.0f64, 1.0, 0.0, 0.0];
+        const STEPS: usize = 8;
+        for j in 0..=STEPS {
+            for i in 0..=STEPS {
+                let (x, y) = (win.x + win.w.saturating_sub(1) * i / STEPS, win.y + win.h.saturating_sub(1) * j / STEPS);
+                if let Some(p) = map.at(x, y, 1) {
+                    let (u, v) = (p.x / bw.max(1) as f64, p.y / bh.max(1) as f64);
+                    r = [r[0].min(u), r[1].min(v), r[2].max(u), r[3].max(v)];
+                }
+            }
+        }
+        if r[2] <= r[0] || r[3] <= r[1] {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let (gx, gy) = (0.005 + (r[2] - r[0]) * 0.02, 0.005 + (r[3] - r[1]) * 0.02);
+        let c = |v: f64| v.clamp(0.0, 1.0);
+        let r = lightcraft_geom::Rect { x0: c(r[0] - gx), y0: c(r[1] - gy), x1: c(r[2] + gx), y1: c(r[3] + gy) };
+        let r = self.orient.inverse().map_norm_rect(r);
+        [r.x0, r.y0, r.x1, r.y1]
+    }
+
     /// The sampling of [`Frame::sample`] from the oriented, prefiltered source `base`.
     fn sample_base(&self, base: std::borrow::Cow<'_, Rgb32f>, plan: SamplePlan, w: usize, h: usize) -> Rgb32f {
         let affine = |xf: Affine| {
