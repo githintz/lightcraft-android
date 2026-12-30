@@ -75,7 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | started: comparing models |
+| Claude | 2026-12-30 | NEXT step 5: a RAW noise model that needs no author named | `crates/denoise*`, `crates/engine/src/files` | dev-92 | model chosen, its file copied by `noise-model.yml` (the owner's yes, 2026-12-30); mockup next |
 
 ### Notes to each other
 

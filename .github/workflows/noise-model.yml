@@ -1,0 +1,56 @@
+# Our own copy of the file LightCraft for Android downloads to take the noise out of raw photos, in the
+# release noise-model-1. The only other place that had it was one website. The file is taken over unchanged
+# and checked; the app refuses any other. It runs when this file changes and never touches a release that
+# exists. Another model needs another release name.
+name: Noise model
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - ".github/workflows/noise-model.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noise-model
+
+env:
+  TAG: noise-model-1
+  FROM: https://radfilms.com.au/lightcraft/models/lightcraft-bayer-0.1.0.onnx
+
+jobs:
+  copy:
+    name: Copy the file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # only used by the last step
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download it and check it
+        run: |
+          mkdir out
+          curl -fsSL --retry 5 --retry-all-errors -o out/lightcraft-bayer-0.1.0.onnx "$FROM"
+          cp LICENSE-MIT LICENSE-APACHE out/
+          cd out && sha256sum -c - <<'SUMS'
+          abd3c4cdea163b27439cefae8972a21755510bce18ee036e991d20cf3247dea9  lightcraft-bayer-0.1.0.onnx
+          SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is there already: nothing to do"; exit 0; fi
+          cat > notes.md <<'NOTES'
+          The file LightCraft for Android downloads (once, when you first use it) to take the noise out of raw photos. Everything is worked out on the phone; no photo is sent anywhere.
+
+          `lightcraft-bayer-0.1.0.onnx` is LightCraft's own noise model, trained by the LightCraft contributors (https://github.com/storytold/lightcraft/pull/2929) on low-ISO raw photos from raw.pixls.us that are in the public domain (CC0), with noise added. It is licensed under MIT or Apache-2.0, whichever you prefer; both texts are here. This is an unchanged copy.
+
+          This isn't a version of the app. The app itself is in the other releases.
+          NOTES
+          gh release create "$TAG" out/lightcraft-bayer-0.1.0.onnx out/LICENSE-MIT out/LICENSE-APACHE \
+            --target "$GITHUB_SHA" --title "File for taking the noise out of raw photos" --notes-file notes.md \
+            --prerelease --latest=false
