@@ -34,6 +34,8 @@ jobs:
         run: |
           mkdir out
           curl -fsSL --retry 5 --retry-all-errors -o out/lightcraft-bayer-0.1.0.onnx "$FROM"
+          # (what came, when it isn't the file: its size, kind and first words)
+          ls -l out; file out/lightcraft-bayer-0.1.0.onnx; head -c 300 out/lightcraft-bayer-0.1.0.onnx | tr -cd '[:print:]\n'; echo
           cp LICENSE-MIT LICENSE-APACHE out/
           cd out && sha256sum -c - <<'SUMS'
           abd3c4cdea163b27439cefae8972a21755510bce18ee036e991d20cf3247dea9  lightcraft-bayer-0.1.0.onnx
