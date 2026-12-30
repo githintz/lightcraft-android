@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2026-12-30 22:38 | One Library tab (Photos and Albums), a light look, Astro photos in a tab of their own, as in Shutterkeep (asked by the owner) | app: `ui/` (library pages, `LibraryLook.kt`, `AppViewModel.kt`), `shutterkeep/CloudAlbums.kt` | dev-96 | building |
 
 ### Notes to each other
 
