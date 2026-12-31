@@ -1325,6 +1325,49 @@ class DriveSync private constructor(
     /** Store [marks] as what was said on this device, in place of what it said before. Nothing is sent when that is the same. */
     fun writeClipMarks(marks: Map<String, ClipMark>) = writeRecord(clipRecordId(fleet.device), CLIPS_NAME, ClipMarks.encode(marks))
 
+    // ---- export presets (`lcexport.*`, ExportPresets.kt): one small record per device, and the
+    // pictures their watermarks use (`lclogo.*`), by what is in them
+
+    /** The records of export presets that can be read. */
+    fun exportRecords(): List<Entry> =
+        manifest.entriesUnder(EXPORT_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }
+
+    /** The record of export presets [id], checked against its content id. */
+    fun readExportRecord(id: String): ByteArray {
+        val e = manifest.get(id)?.takeIf { id.startsWith(EXPORT_PREFIX) && !it.trashed && it.content != null } ?: throw CloudException.NotFound("no record $id")
+        if (e.size > EDIT_MAX) throw CloudException.Corrupt("record $id is ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Store [presets] (all there are, deleted ones too) as what this device knows. Nothing is sent when that is the same. */
+    fun writeExportPresets(presets: Collection<ExportPreset>) = writeRecord(exportRecordId(fleet.device), EXPORT_NAME, ExportPresets.encode(presets))
+
+    /** The watermark pictures that can be read, by their name. */
+    fun logos(): Map<String, Entry> =
+        manifest.entriesUnder(LOGO_PREFIX).filter { !it.trashed && it.content != null && it.replicas.isNotEmpty() }.associateBy { it.id.removePrefix(LOGO_PREFIX) }
+
+    /** The watermark picture [name], checked against its content id; null when the library doesn't have it. */
+    fun readLogo(name: String): ByteArray? {
+        val e = logos()[name] ?: return null
+        if (e.size > LOGO_MAX) throw CloudException.Corrupt("watermark picture of ${e.size} bytes")
+        return fleet.restore(e)
+    }
+
+    /** Keep the watermark picture [data] in the library, on up to two accounts; nothing is sent when it is there. Its name. */
+    fun storeLogo(data: ByteArray): String {
+        require(data.isNotEmpty() && data.size <= LOGO_MAX) { "a watermark picture of ${data.size} bytes" }
+        checkWritable()
+        check(pulled) { "pull() first" }
+        val name = logoName(data)
+        if (name in logos()) return name
+        val content = ContentId.of(data)
+        synchronized(edits) {
+            fleet.storeFile(Entry.file(LOGO_PREFIX + name, LOGO_NAME, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
+        }
+        changed()
+        return name
+    }
+
     /** Delete records or files that only our own apps use. */
     private fun dropHidden(gone: List<Entry>): Int {
         if (gone.isEmpty()) return 0
@@ -2128,6 +2171,23 @@ class DriveSync private constructor(
 
         /** The record device [device] keeps of best parts. */
         fun clipRecordId(device: String): String = CLIPS_PREFIX + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** Export presets: `lcexport.<device>` ([exportRecordId], ExportPresets.kt). */
+        const val EXPORT_PREFIX = "lcexport."
+        const val EXPORT_NAME = "shutterkeep export presets"
+
+        /** The record device [device] keeps of export presets. */
+        fun exportRecordId(device: String): String = EXPORT_PREFIX + hex(sha256(device.toByteArray(Charsets.UTF_8))).take(8)
+
+        /** Pictures used as watermarks: `lclogo.<name>` ([logoName]). */
+        const val LOGO_PREFIX = "lclogo."
+        private const val LOGO_NAME = "shutterkeep watermark"
+        /** The largest watermark picture (they are made small before they are kept). */
+        const val LOGO_MAX = 2 shl 20
+        private val LOGO_NAME_OK = Regex("[0-9a-f]{32}")
+
+        fun logoName(data: ByteArray): String = hex(sha256(data)).take(32)
+        fun isLogoName(name: String): Boolean = LOGO_NAME_OK.matches(name)
 
         /** Photos the owner's server developed for client albums: `lcdevelop.<album key>.<request>` ([developedId]). */
         const val DEVELOPED_PREFIX = "lcdevelop."

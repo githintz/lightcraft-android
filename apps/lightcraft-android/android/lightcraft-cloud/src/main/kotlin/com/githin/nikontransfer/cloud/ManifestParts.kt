@@ -418,12 +418,21 @@ object LocalManifest {
      * single-file copy, `manifest.enc`, if still there).
      */
     /** Run [each] over [items] on up to one thread per core (in turn when there are few). */
-    internal fun <T> parallel(items: List<T>, each: (T) -> Unit) {
-        val threads = minOf(Runtime.getRuntime().availableProcessors(), items.size / 2).coerceAtMost(8)
-        if (threads <= 1) { items.forEach(each); return }
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+    internal fun <T> parallel(items: List<T>, each: (T) -> Unit) =
+        parallel(items, minOf(Runtime.getRuntime().availableProcessors(), items.size / 2).coerceAtMost(8), each)
+
+    /** Run [each] over [items] on up to [threads] threads. After a failure no more are begun; the first is thrown once those going are done. */
+    internal fun <T> parallel(items: List<T>, threads: Int, each: (T) -> Unit) {
+        if (minOf(threads, items.size) <= 1) { items.forEach(each); return }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(threads, items.size))
+        val failed = java.util.concurrent.atomic.AtomicBoolean()
         try {
-            pool.invokeAll(items.map { item -> java.util.concurrent.Callable { each(item) } }).forEach { it.get() }
+            val all = pool.invokeAll(items.map { item ->
+                java.util.concurrent.Callable {
+                    if (!failed.get()) try { each(item) } catch (e: Throwable) { failed.set(true); throw e }
+                }
+            })
+            all.forEach { it.get() }
         } catch (e: java.util.concurrent.ExecutionException) {
             throw e.cause ?: e
         } finally {

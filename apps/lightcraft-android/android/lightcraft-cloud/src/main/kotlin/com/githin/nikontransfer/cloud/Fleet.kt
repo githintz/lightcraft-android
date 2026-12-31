@@ -699,25 +699,26 @@ class Fleet(
             val target = merged ?: (into ?: Manifest()).also { merged = it }
             target.advanceClock(clock)
             var whole = true
-            val toRead = list.count { it.id !in done && !parts.wasMerged(target, it.id) }
-            var read = 0
-            if (toRead > 0) onManifestParts?.invoke(0, toRead)
-            for (p in list) {
-                if (!done.add(p.id)) continue
-                // a part already taken in (the same records, from this or another device) is skipped
-                if (parts.wasMerged(target, p.id)) continue
-                if (toRead > 0) onManifestParts?.invoke(read++, toRead)
-                try {
-                    val cipher = parts.stored(p.id) ?: readPart(p.id, partsAt[p.id].orEmpty())
-                    parts.mergeInto(target, p.id, cipher, clock)
-                } catch (e: CloudException.Transient) {
-                    throw e
-                } catch (e: CloudException) {
-                    lastError = e
-                    whole = false
+            // a part already taken in (the same records, from this or another device) is skipped
+            val toRead = list.filter { done.add(it.id) && !parts.wasMerged(target, it.id) }
+            if (toRead.isNotEmpty()) {
+                val told = Any()
+                var read = 0
+                onManifestParts?.invoke(0, toRead.size)
+                // several at once: each is a small file whose answer takes most of a second on a
+                // phone, and after a while away a large library has hundreds of them
+                LocalManifest.parallel(toRead, PARTS_AT_ONCE) { p ->
+                    try {
+                        val cipher = parts.stored(p.id) ?: readPart(p.id, partsAt[p.id].orEmpty())
+                        parts.mergeInto(target, p.id, cipher, clock)
+                    } catch (e: CloudException.Transient) {
+                        throw e
+                    } catch (e: CloudException) {
+                        synchronized(told) { lastError = e; whole = false }
+                    }
+                    synchronized(told) { onManifestParts?.invoke(++read, toRead.size) }
                 }
             }
-            if (toRead > 0) onManifestParts?.invoke(toRead, toRead)
             if (whole) parts.noteMerged(target, listOf(ManifestParts.indexKey(clock)))
         }
         // forget keys no account lists any more, so the list doesn't grow for ever
@@ -930,6 +931,9 @@ class Fleet(
         const val PART_GRACE_MS = 60L * 60 * 1000
         /** Enough for a few accounts' newest two each. */
         const val MAX_SNAPSHOT_READS = 12
+
+        /** Manifest parts read at the same time ([loadManifest]). */
+        const val PARTS_AT_ONCE = 8
 
         /** Manifests that can't be read are passed over up to this many. */
         private const val MAX_BROKEN = 24

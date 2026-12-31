@@ -165,7 +165,8 @@ private fun LazyListScope.presets(vm: AppViewModel, photo: PhotoInfo?, enabled: 
 @Composable
 private fun PresetTile(vm: AppViewModel, photo: PhotoInfo?, p: PresetInfo, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val key = photo?.let { vm.presetKey(it, p.id) }
-    val look by produceState<ImageBitmap?>(key?.let(vm::peekLook), key) { if (photo != null && value == null) value = vm.presetPreview(photo, p.id) }
+    // (its own state for each photo: produceState keeps the old picture when only its key changes)
+    val look by androidx.compose.runtime.key(key) { produceState<ImageBitmap?>(key?.let(vm::peekLook), key) { if (photo != null && value == null) value = vm.presetPreview(photo, p.id) } }
     Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.25f).clip(RoundedCornerShape(10.dp)).background(Lk.raised)) {
             look?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }

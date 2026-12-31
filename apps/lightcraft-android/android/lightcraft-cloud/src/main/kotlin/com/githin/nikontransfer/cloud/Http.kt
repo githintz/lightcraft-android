@@ -4,6 +4,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
+import java.net.URLConnection
 import java.net.URLEncoder
 
 class HttpResponse(val status: Int, private val headers: Map<String, String>, val body: ByteArray) {
@@ -24,10 +26,15 @@ interface Http {
     ): HttpResponse
 }
 
-/** [Http] over HttpURLConnection (Android and the JVM alike). Network failures are [CloudException.Transient]. */
+/**
+ * [Http] over HttpURLConnection (Android and the JVM alike). Network failures are
+ * [CloudException.Transient]. [open]: how a connection is made (an app may choose the phone's
+ * network for it, when the usual one leads to a camera and not to the internet).
+ */
 class UrlConnectionHttp(
     private val connectTimeoutMs: Int = 30_000,
     private val readTimeoutMs: Int = 120_000,
+    private val open: (URL) -> URLConnection = URL::openConnection,
 ) : Http {
     override fun send(
         method: String,
@@ -39,7 +46,7 @@ class UrlConnectionHttp(
         onSent: (Long) -> Unit,
     ): HttpResponse {
         val conn = try {
-            URI(url).toURL().openConnection() as HttpURLConnection
+            open(URI(url).toURL()) as HttpURLConnection
         } catch (e: Exception) {
             throw CloudException.InvalidName("bad URL: ${e.message}")
         }

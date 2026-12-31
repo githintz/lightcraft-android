@@ -1,5 +1,7 @@
 package ai.storyteller.lightcraft.ui
 
+import kotlinx.coroutines.launch
+import ai.storyteller.lightcraft.shutterkeep.SharedExports
 import ai.storyteller.lightcraft.core.DevelopControl
 import ai.storyteller.lightcraft.core.ImageSize
 import ai.storyteller.lightcraft.core.SliderTrack
@@ -94,11 +96,13 @@ data class WatermarkChoice(
     val anchor: String = "bottomLeft",
     /** 0, 90, 180 or 270 (degrees, clockwise). */
     val rotation: Int = 0,
+    /** The watermark of a preset shared through Shutterkeep, as the engine takes it (JSON): drawn as it is until something here is changed. */
+    val exact: String = "",
 ) {
     /** Whether there is anything to draw. */
     val usable: Boolean get() = if (graphic) image.isNotBlank() else text.isNotBlank()
 
-    fun json(): JSONObject = JSONObject()
+    fun json(): JSONObject = exact.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
         .put("text", if (graphic) "" else text)
         .put("image", if (graphic) image else "")
         .put("imageWidth", size.coerceIn(1, 100) / 100.0)
@@ -131,13 +135,14 @@ data class WatermarkChoice(
                 offsetY = o.optInt("offsetY", d.offsetY).coerceIn(0, 100),
                 anchor = o.optString("anchor", d.anchor).takeIf { a -> watermarkAnchors.contains(a) } ?: d.anchor,
                 rotation = o.optInt("rotation", d.rotation).takeIf { it in listOf(0, 90, 180, 270) } ?: d.rotation,
+                exact = o.optString("exact", d.exact),
             )
         }
     }
 
     fun prefs(): JSONObject = JSONObject().put("graphic", graphic).put("text", text).put("image", image).put("white", white).put("shadow", shadow)
         .put("bold", bold).put("italic", italic).put("size", size).put("opacity", opacity).put("offsetX", offsetX).put("offsetY", offsetY)
-        .put("anchor", anchor).put("rotation", rotation)
+        .put("anchor", anchor).put("rotation", rotation).put("exact", exact)
 }
 
 /** The nine watermark places, row by row. */
@@ -269,6 +274,7 @@ data class ExportChoice(
                     shadow = w.optBoolean("shadow", c.wm.shadow),
                     bold = w.optBoolean("bold", c.wm.bold),
                     italic = w.optBoolean("italic", c.wm.italic),
+                    exact = "",
                     rotation = w.optInt("rotation", c.wm.rotation).takeIf { it in listOf(0, 90, 180, 270) } ?: c.wm.rotation,
                     white = w.optJSONArray("color")?.optInt(0, 255)?.let { it >= 128 } ?: c.wm.white,
                 ),
@@ -309,7 +315,7 @@ data class ExportChoice(
                 dimensions = o.optString("dimensions", if (oldEdge == 2048) "small" else if (oldEdge > 0) "custom" else "full")
                     .takeIf { v -> exportDimensions.any { it.first == v } } ?: d.dimensions,
                 customEdge = o.optInt("customEdge", if (oldEdge > 0) oldEdge else d.customEdge).coerceIn(1, 65_000),
-                quality = ((o.optInt("quality", d.quality) + 5) / 10 * 10).coerceIn(10, 100),
+                quality = o.optInt("quality", d.quality).coerceIn(1, 100),
                 includeMetadata = o.optBoolean("includeMetadata", oldMeta != "copyright" && oldMeta != "none"),
                 cameraInfo = o.optBoolean("cameraInfo", oldMeta == "all"),
                 locationInfo = o.optBoolean("locationInfo", !o.optBoolean("removeLocation", false)),
@@ -442,6 +448,7 @@ fun ExportSheet(vm: AppViewModel, ed: EditorState, share: Boolean, onDismiss: ()
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp)) {
                         // the reference's first line: Settings and which of its four the settings are
                         SettingsLine(c) { c = it }
+                        if (vm.linkedLibrary) SharedPresets(vm, c) { c = it }
                         MainOptions(c, ed, full) { c = it }
                         if (c.rendered) {
                             Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp).fillMaxWidth().height(1.dp).background(fieldEdge))
@@ -495,6 +502,63 @@ private fun PageBar(title: String, back: Boolean, onClose: () -> Unit, onApply: 
     Box(Modifier.fillMaxWidth().height(1.dp).background(lineColor))
 }
 
+/** The presets kept in the Shutterkeep library, the same on every device: choose one, or keep these settings as one. */
+@Composable
+private fun SharedPresets(vm: AppViewModel, c: ExportChoice, set: (ExportChoice) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var presets by remember { mutableStateOf<List<com.githin.nikontransfer.cloud.ExportPreset>>(emptyList()) }
+    var chosen by remember { mutableStateOf<com.githin.nikontransfer.cloud.ExportPreset?>(null) }
+    // what the chosen one set: another setting is no longer the preset
+    var asSet by remember { mutableStateOf<ExportChoice?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        presets = SharedExports.known(context)
+        SharedExports.read(context)?.let { presets = it }
+    }
+    val now = chosen?.takeIf { asSet == c }
+    val options = listOf("" to if (presets.isEmpty()) "None yet" else "None") + presets.map { it.id to it.name }
+    Field("Preset (shared with Shutterkeep)", options, now?.id.orEmpty(), Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp)) { id ->
+        val p = presets.firstOrNull { it.id == id }
+        chosen = p
+        note = null
+        if (p != null) scope.launch {
+            val n = SharedExports.choice(context, p, c)
+            if (n == null) {
+                chosen = null
+                note = "The picture of its watermark couldn't be read now. Try again with a connection."
+            } else {
+                asSet = n
+                set(n)
+                if (p.file.preview) note = "PREVIEW is only written on photos Shutterkeep sends to a client, not here."
+            }
+        }
+    }
+    val can = c.format == "jpeg" && now == null && !busy
+    Text(
+        if (busy) "Saving the preset…" else "Save these settings as a preset", color = if (can) Lc.highlight else labelColor, fontFamily = Inter, fontSize = 15.sp,
+        modifier = Modifier.padding(horizontal = 20.dp).heightIn(min = 48.dp).clickable(enabled = can, role = Role.Button) { naming = true }.padding(vertical = 13.dp),
+    )
+    note?.let { Text(it, color = Color.White, fontFamily = Inter, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp)) }
+    if (naming) NameDialog("Preset for all your devices", "Save", onDismiss = { naming = false }) { name ->
+        naming = false
+        busy = true
+        note = null
+        scope.launch {
+            val trouble = SharedExports.save(context, name, c)
+            note = trouble?.let { "Not saved: $it" } ?: "Saved: size, quality, border, watermark and location. Change or delete it in Shutterkeep, under Settings › Library."
+            presets = SharedExports.known(context)
+            if (trouble == null) {
+                chosen = presets.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+                asSet = c
+            }
+            busy = false
+        }
+    }
+}
+
 /** File type, dimensions, quality, and a TIFF's bit depth and compression. */
 @Composable
 private fun MainOptions(c: ExportChoice, ed: EditorState, full: ImageSize?, set: (ExportChoice) -> Unit) {
@@ -515,7 +579,9 @@ private fun MainOptions(c: ExportChoice, ed: EditorState, full: ImageSize?, set:
         }
     }
     if (c.lossy) {
-        Field("Quality", exportQualities, ((c.quality + 5) / 10 * 10).coerceIn(10, 100).toString(), Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp)) {
+        // (a preset from Shutterkeep may lie between two steps)
+        val steps = if (exportQualities.any { it.first == c.quality.toString() }) exportQualities else (exportQualities + (c.quality.toString() to "${c.quality}%")).sortedByDescending { it.first.toInt() }
+        Field("Quality", steps, c.quality.toString(), Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp)) {
             set(c.copy(quality = it.toInt()))
         }
     }
@@ -675,7 +741,8 @@ private fun NumberField(value: Int, modifier: Modifier = Modifier, max: Int, onC
 @Composable
 private fun WatermarkEditor(vm: AppViewModel, ed: EditorState, c: ExportChoice, set: (ExportChoice) -> Unit) {
     val wm = c.wm
-    fun put(w: WatermarkChoice) = set(c.copy(wm = w))
+    // (changed here: from now on the page's own settings are drawn)
+    fun put(w: WatermarkChoice) = set(c.copy(wm = w.copy(exact = "")))
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { vm.stageWatermark(it) { path -> put(wm.copy(image = path)) } } }
     // the preview: this photo exported small with the watermark, again a moment after each change
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }

@@ -69,10 +69,10 @@ data class ClientAlbum(
     /** How the photos of [toDevelop] are developed, by their print. */
     val recipes: Map<String, LookRecipe> get() = buildMap {
         val r = rolling ?: return@buildMap
-        r.look?.let { put(r.lookPrint!!, LookRecipe(it, r.edge, if (r.mark) 95 else r.quality ?: ClientRolling.QUALITY)) }
+        r.look?.let { put(r.lookPrint!!, LookRecipe(it, r.edge, if (r.mark || r.finish != null) 95 else r.quality ?: ClientRolling.QUALITY)) }
         r.hdr?.let { h ->
             val file = r.hdrFile!!
-            put(hdrPrint!!, LookRecipe(h.look ?: ClientLook("", "{}"), h.edge, if (r.mark) 95 else h.quality ?: ClientRolling.QUALITY, file = file, auto = true, location = settings.keepLocation || file == LookFile.JPEG))
+            put(hdrPrint!!, LookRecipe(h.look ?: ClientLook("", "{}"), h.edge, if (r.mark || r.finish != null) 95 else h.quality ?: ClientRolling.QUALITY, file = file, auto = true, location = settings.keepLocation || file == LookFile.JPEG))
         }
     }
 
@@ -115,7 +115,7 @@ data class ClientAlbum(
             made = join(made, other.made) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.entry != null }, { it.toString() })) },
             failed = join(failed, other.failed) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.toString() })) },
             // (an app from before rolling albums has none: that says nothing). Off and paused win a tie
-            rolling = listOfNotNull(rolling, other.rolling).maxWithOrNull(compareBy({ it.at }, { !it.on }, { it.paused }, { it.toString() })),
+            rolling = listOfNotNull(rolling, other.rolling).maxWithOrNull(compareBy({ it.at }, { !it.on }, { it.paused }, { it.finish != null }, { it.again ?: 0 }, { it.toString() })),
         )
     }
 
@@ -186,7 +186,7 @@ data class ClientAlbum(
  * doesn't undo it.
  */
 data class ClientRolling(
-    /** The library album (a drive folder's entry). */
+    /** The library album (a drive folder's entry), or a whole trip ([AlbumFolder.id]): new day albums of it count too. */
     val album: String,
     val on: Boolean,
     /** When it was (last) turned on. */
@@ -215,6 +215,10 @@ data class ClientRolling(
     val server: Boolean = false,
     /** Bracketed shots are merged without a question, and sent as this says; null: each goes as a photo of its own. */
     val hdr: ClientHdr? = null,
+    /** A border and a watermark, drawn by the phone that sends the copies: whoever develops a photo leaves them out. They need a JPEG ([ClientHdr.file]). */
+    val finish: CopyFinish? = null,
+    /** Copies asked for before then are made again (another size, border or watermark for all of them); null: only new ones get what was changed. */
+    val again: Long? = null,
     val at: Long = since,
 ) {
     /** What a photo developed for it is known by: another look, strength or size gives another one; null: no look. */
@@ -227,6 +231,15 @@ data class ClientRolling(
     fun hdrPrint(location: Boolean): String? = hdr?.let { h ->
         hex(sha256(listOf("hdr", h.look?.settings, h.look?.amount, hdrFile!!.tag, h.edge, h.quality, mark, location).joinToString("\n").encodeToByteArray())).take(16)
     }
+
+    /** How its copies' files are made; [keepLocation] is the album's ([ClientSettings.keepLocation]). */
+    fun file(keepLocation: Boolean) = CopyFile(edge, quality, mark, keepLocation, finish)
+
+    /** With copies made as [f] says. Merged photos follow where they were the same, and go as JPEGs where something is drawn on them. */
+    fun with(f: CopyFile): ClientRolling = copy(
+        edge = f.edge, quality = f.quality, mark = f.preview, finish = f.finish,
+        hdr = hdr?.let { h -> (if (h.edge == edge && h.quality == quality) h.copy(edge = f.edge, quality = f.quality) else h).let { if (f.finish != null) it.copy(file = LookFile.JPEG) else it } },
+    )
 
     fun offAfter(last: Long): Long = maxOf(maxOf(since, last) + days * DAY, until ?: 0)
 
@@ -246,6 +259,8 @@ data class ClientRolling(
         redo?.let { put("redo", it) }
         if (server) put("server", true)
         hdr?.let { put("hdr", it.toJson()) }
+        finish?.let { put("finish", it.toJson()) }
+        again?.let { put("again", it) }
         put("at", at)
     }
 
@@ -260,7 +275,8 @@ data class ClientRolling(
             ClientRolling(
                 o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
                 (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
-                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, (o["hdr"] as? JsonObject)?.let(ClientHdr::from), o.long("at") ?: since,
+                o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, (o["hdr"] as? JsonObject)?.let(ClientHdr::from),
+                (o["finish"] as? JsonObject)?.let(CopyFinish::from), o.long("again"), o.long("at") ?: since,
             )
         }
     }

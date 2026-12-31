@@ -19,7 +19,7 @@ class ManifestPartsTest {
     /** A folder account that counts what is stored. */
     private class Counting(val inner: FolderProvider) : Provider by inner {
         val puts = ArrayList<String>()
-        val gets = ArrayList<String>()
+        val gets: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
             gets += remote.key.substringAfterLast('/')
             return inner.get(remote, maxLen)
@@ -344,5 +344,61 @@ class ManifestPartsTest {
         assertEquals(2, ManifestParts.shardCount(401))
         assertEquals(256, ManifestParts.shardCount(85_680))
         assertEquals(ManifestParts.MAX_PARTS, ManifestParts.shardCount(Int.MAX_VALUE))
+    }
+
+    /** Answers part by part after a moment, counting how many are asked for at once; [fails]: how many fail first. */
+    private class Slow(val inner: FolderProvider, val waitMs: Long = 20, fails: Int = 0) : Provider by inner {
+        val going = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val gets = java.util.concurrent.atomic.AtomicInteger()
+        private val left = java.util.concurrent.atomic.AtomicInteger(fails)
+        override fun get(remote: RemoteRef, maxLen: Long): ByteArray {
+            if (!remote.key.substringAfterLast('/').startsWith("part-")) return inner.get(remote, maxLen)
+            val n = going.incrementAndGet()
+            most.accumulateAndGet(n, ::maxOf)
+            try {
+                gets.incrementAndGet()
+                Thread.sleep(waitMs)
+                if (left.getAndDecrement() > 0) throw CloudException.Transient("no answer")
+                return inner.get(remote, maxLen)
+            } finally {
+                going.decrementAndGet()
+            }
+        }
+    }
+
+    @Test
+    fun `parts are read several at once, and how far it is only goes up`() {
+        val a = account("acct-a")
+        val f = fleet("dev-partstest000031", listOf(a))
+        fill(f.manifest, "dev-partstest000031", days = 60, perDay = 200)
+        f.saveManifest()
+        val slow = Slow(FolderProvider(File(temp, "acct-a"), "acct-a"))
+        val g = fleet("dev-partstest000032", listOf(Account("acct-a", slow)))
+        val told = java.util.Collections.synchronizedList(ArrayList<Pair<Int, Int>>())
+        g.onManifestParts = { done, total -> told += done to total }
+        val back = assertNotNull(g.loadManifest())
+        assertEquals(names(f.manifest), names(back))
+        assertTrue(slow.most.get() in 2..Fleet.PARTS_AT_ONCE, "${slow.most.get()} at once")
+        val total = told.first().second
+        assertEquals((0..total).toList(), told.map { it.first })
+        assertEquals(total, slow.gets.get())
+    }
+
+    @Test
+    fun `a lost connection stops the reading, and the next one asks only for the rest`() {
+        val a = account("acct-a")
+        val f = fleet("dev-partstest000033", listOf(a))
+        fill(f.manifest, "dev-partstest000033", days = 60, perDay = 200)
+        f.saveManifest()
+        val parts = a.provider.list(ObjectName.PART_PREFIX).size
+        val phone = File(temp, "phone")
+        val lost = Slow(FolderProvider(File(temp, "acct-a"), "acct-a"), fails = 1)
+        assertFailsWith<CloudException.Transient> { fleet("dev-partstest000034", listOf(Account("acct-a", lost)), phone).loadManifest() }
+        assertTrue(lost.gets.get() <= Fleet.PARTS_AT_ONCE * 2, "no more are begun: ${lost.gets.get()} of $parts")
+        val again = Slow(FolderProvider(File(temp, "acct-a"), "acct-a"))
+        val back = assertNotNull(fleet("dev-partstest000034", listOf(Account("acct-a", again)), phone).loadManifest())
+        assertEquals(names(f.manifest), names(back))
+        assertEquals(parts - (lost.gets.get() - 1), again.gets.get(), "what came the first time isn't asked for again")
     }
 }

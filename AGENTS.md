@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2026-12-31 15:30 | Export presets shared with Shutterkeep on the Export page (the owner asked for them) | `ui/ExportSheet.kt`, `shutterkeep/SharedExports.kt` (new), `AppViewModel.kt`, the shared library's copy | dev-97 | building |
 
 ### Notes to each other
 
@@ -164,6 +163,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `ai/AiParts.kt`, `ai/PartWords.kt`, `ui/PartsDesk.kt`, `ui/PartsPanel.kt`; bridge `src/parts.rs`; engine `parts.rs`, `parts/`, `cmd/made_masks.rs`; server `apps/lightcraft-merge/src/parts.rs` | masks for parts of a person (Masking › + › Face, hair, clothes). The engine's `Finder` asks for one model run after the other and makes the masks; the phone and the server only run the models. `PartWords` has every word (pure, tested), `PartsDesk` the page's state, `PartsPanel` its screens. A part is a `prompt` component with the part as its text and the shape in `detail` patches |
 | `ui/MyMasks.kt` | My masks: presets of the group "My masks" that hold only masks (`PresetInfo.masksOnly`, `preset.create` with `masks` and `people`); saving one, applying it, and the run over several photos (`AppViewModel.presetOnSelected`). AI masks in any preset hold no shape (`ai_selections::portable`): they are found on each photo |
 | `ui/PresetGaps.kt` | after Import Presets: what a preset had that LightCraft can't do, in plain words |
+| `SharedExports.kt` (+ `ui/ExportSheet.kt` `SharedPresets`) | export presets kept in the Shutterkeep library, the same on every device: chosen and saved on the Export page (`exportChoiceOf`, `copyFileOf`). `WatermarkChoice.exact` draws a shared watermark as Shutterkeep does until it is changed here |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `PhotoStacks.kt` (+ `ui/StackChips.kt`) | merges and RAW+JPG pairs as one tile: made at each refresh from the media list and the merge records, kept in `shutterkeep/stacks.bin`; `arrange` folds a view's list |
 | `HandMerge.kt` (+ `ui/MergeDesk.kt`, `ui/MergePage.kt`) | HDRs and panoramas by hand: which library photos were chosen and what fits them (`choose`, `offer`), what can't be merged (`MergeFit`), previews in a scratch library of the page's own (`Table`), and `start`, `stop`, `retry`, `undo`: shown at once over the library's records (`laidOver`), written behind. The rules are the shared library's `HandMerges`; `MergeWorker` makes the merge, `PhotoStacks.pending` is its tile |
@@ -296,6 +296,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2026-12-31 — Export presets shared with Shutterkeep (Claude, dev-97)
+- What and why: asked for by the owner. When LightCraft is linked, the Export page has "Preset (shared with Shutterkeep)" and "Save these settings as a preset": size, quality, border, watermark (text or picture) and location, one list for all devices (storage-distributor's `STORAGE.md` › Export presets). They are changed and deleted in Shutterkeep. PREVIEW isn't written here, and the page says so.
+- To know when changing code: `WatermarkChoice.exact` must be emptied by whatever changes the watermark. The Quality field shows a value between two steps too. A picture shown for another photo needs `key(…)` around `produceState` (fixed in `SelectBar.kt`: it keeps its old value when its keys change).
+- The shared library is the newest: a large index is read eight parts at once.
+- Files: `shutterkeep/SharedExports.kt` (new), `ui/ExportSheet.kt`, `ui/SelectBar.kt`, `lightcraft-cloud/`. Tests: `SharedExportsTest` (new, 3, on the emulator: it needs Android's JSON).
+- Tests run / results: 209 app unit tests pass. In a scratch copy with Robolectric (not committed): the 3 new tests, and the page with a linked made-up library: presets chosen, a real export measured (2170 x 2713 with a 4:5 border, as Shutterkeep makes it), a picture drawn, a preset saved here and read by Shutterkeep's side; drawn at 360 dp and looked at. The naming pop-up wasn't drawn.
+- Not yet checked (needs a phone): storage-distributor's ROADMAP 0zzzzh, step 5.
 
 ### 2026-12-31 — One Library tab, a light look, Astro in a tab of its own (Claude, dev-96)
 - What and why: the owner: "Yes, build the Library tab and add the light look. Also separate the astro photos similarly". The tabs are Library, Astro (only when there are sessions), Edits and Settings. Library has Photos | Albums at its top; on a window of 840 dp and more the albums stand beside the photos as before.
