@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2026-12-31 15:30 | Export presets shared with Shutterkeep on the Export page (the owner asked for them) | `ui/ExportSheet.kt`, `shutterkeep/SharedExports.kt` (new), `AppViewModel.kt`, the shared library's copy | dev-97 | building |
 
 ### Notes to each other
 
