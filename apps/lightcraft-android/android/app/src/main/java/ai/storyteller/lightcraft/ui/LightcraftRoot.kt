@@ -20,14 +20,11 @@ fun LightcraftRoot(vm: AppViewModel, onPickPhotos: () -> Unit, onPickFiles: () -
     val snackbar = remember { SnackbarHostState() }
     // kept here so the grid's scroll position survives a visit to the editor
     val lists = remember { HomeLists() }
+    // (those who need longer, or Android's "Time to take action", get it)
+    val patience = androidx.compose.ui.platform.LocalAccessibilityManager.current
     LaunchedEffect(vm) {
-        for (m in vm.messages) {
-            val result = snackbar.showSnackbar(
-                m.text,
-                actionLabel = m.actionLabel,
-                withDismissAction = m.actionLabel == null,
-                duration = if (m.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
-            )
+        showMessages(vm.messages, { m -> patience?.calculateRecommendedTimeoutMillis(Messages.time(m), containsText = true, containsControls = m.action != null) ?: Messages.time(m) }) { m ->
+            val result = snackbar.showSnackbar(m.text, actionLabel = m.actionLabel, withDismissAction = m.actionLabel == null, duration = SnackbarDuration.Indefinite)
             if (result == SnackbarResult.ActionPerformed) m.action?.invoke()
         }
     }

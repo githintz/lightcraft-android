@@ -177,13 +177,14 @@ object HandMerge {
     suspend fun choose(context: Context, photos: Collection<Long>, around: Collection<Long>): Chosen = withContext(Dispatchers.IO) {
         val chosen = shots(context, photos)
         if (chosen.size < 2) throw Refused("Choose at least 2 photos.")
-        val near = if (around.isEmpty()) emptyList() else try {
+        val how = chosen.map { it.how }
+        val fits = MergeChoice.suggest(how)
+        // (a panorama has no bracket to complete: the photos beside it aren't read, which took the longest)
+        val near = if (around.isEmpty() || fits?.kind == MergeKind.PANORAMA && fits.bracket < 2) emptyList() else try {
             shots(context, around)
         } catch (e: Refused) {
             emptyList()
         }
-        val how = chosen.map { it.how }
-        val fits = MergeChoice.suggest(how)
         CloudLibrary.reading(context) { sync ->
             val album = sync.manifest.effectiveParent(chosen.first().entry) ?: throw Refused("One of these photos is no longer in the library.")
             val book = MergeWorker.book(sync)

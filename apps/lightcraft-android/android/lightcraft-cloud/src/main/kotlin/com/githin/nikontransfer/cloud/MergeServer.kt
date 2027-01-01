@@ -28,6 +28,8 @@ data class MergeServer(
     val sets: Boolean = false,
     /** Its program knows the choices of a merge started by hand ([MergeSet.chosen], [MergeSet.replaces]). */
     val hand: Boolean = false,
+    /** The rules its program checks a suggested panorama with ([PanoramaCheck.RULES]); 0: it can't. */
+    val rules: Int = 0,
     val use: Boolean = true,
     val useAt: Long = 0,
     /** The server's own device id. */
@@ -147,6 +149,16 @@ fun ClientAlbum.serverHas(p: ClientPhoto, server: MergeServer?, now: Long): Long
     return if (server.awakeAt(now)) maxOf(until, minOf(server.awake!!, asked + MERGE_LEASE_MS)) else until
 }
 
+/**
+ * Work on [set] can be left to this server: it is on, and its program knows what the set asks for. A panorama
+ * nobody answered yet has to be checked by today's rules first: a server that can't do that would only
+ * make a preview nobody is shown.
+ */
+fun MergeServer.takes(set: MergeSet): Boolean = on && !set.onPhone &&
+    (set.auto == null || set.auto.server && sets) &&
+    (hand || !set.chosen && set.replaces.isEmpty()) &&
+    (set.kind != MergeKind.PANORAMA || set.decision != null || set.decisionAt > 0 || rules >= PanoramaCheck.RULES)
+
 /** How long a phone leaves a set to the owner's server before making it itself. */
 const val SERVER_WAIT_MS = 20L * 60 * 1000
 
@@ -157,9 +169,7 @@ const val SERVER_WAIT_MS = 20L * 60 * 1000
  * only when the album is developed there.
  */
 fun MergeState.serverHas(set: MergeSet): Long {
-    val s = server?.takeIf { it.on } ?: return 0
-    if (set.auto != null && (!set.auto.server || !s.sets)) return 0
-    if (set.onPhone || !s.hand && (set.chosen || set.replaces.isNotEmpty())) return 0
+    val s = server?.takeIf { it.takes(set) } ?: return 0
     val wait = if (set.auto != null) SERVER_DEVELOP_WAIT_MS else SERVER_WAIT_MS
     val asked = if (set.decision == MergeDecision.MERGE) set.decisionAt else maxOf(set.foundAt, set.decisionAt)
     val alive = sets.values.filter { it.workDevice == s.device }.maxOfOrNull { it.workAt } ?: 0

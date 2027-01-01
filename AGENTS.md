@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2027-01-01 22:29 | Suggested panoramas are checked without waiting for the server (owner, 2027-01-02) | `shutterkeep/MergeWorker.kt`, `lightcraft-cloud/` | dev-99 | building |
 
 ### Notes to each other
 
@@ -297,6 +296,15 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2027-01-02 — Steady colours when swiping, trying presets, the merge page, panoramas at once (Claude, dev-99)
+- What and why: the owner's two videos and their log. (1) After an edit, swiping away and back showed the photo with older colours (teal) until it opened: `vm.photos` learns of edits only when the editor closes. `asNow` keeps what the photos just left look like now, `swipeLook` asks the engine for a photo's present edits,
+  and a kept tile is named by the edits it was drawn with. (2) Presets are tried (`PresetTry`): each tap takes the place of the one before, as one history step, from the photo as it was; ✓ keeps it, ✕ takes it back (`PresetAnswer`). Leaving the tab or the photo keeps it, and one Undo takes it back. The tiles show each preset on that photo, not on
+  top of the one tried (`render_preset_thumbnail_on`). No "Preset: …" message any more. (3) Pop-ups (`Messages.kt`): 2 to 6 s by their length, 8 s with a button; a new one takes the place of the one before. (4) The merge page: a tap on Panorama or another choice while the photos were still looked at ended the look ("Keep at least 2 photos.").
+  It stays tapped now, and the page opens with the kind that its button named. Photos beside a panorama aren't read any more: they took most of the wait. (5) Suggested panoramas aren't left to a server that can't check them (shared library, `MergeServer.takes`).
+- Files: `ui/AppViewModel.kt`, `EditPanels.kt`, `EditorScreen.kt`, `LightcraftRoot.kt`, `Messages.kt` (new), `MergeDesk.kt`, `shutterkeep/HandMerge.kt`, `apps/lightcraft-android/src/lib.rs`, `lightcraft-cloud/`. Tests: `MessagesTest` (new, 4).
+- Tests run / results: the app's unit tests pass. In a scratch copy with Robolectric and the real engine (not committed): swiping after a black-and-white and a white balance edit, trying, keeping, taking back and quickly tapping presets, choosing Panorama while looking; the presets page drawn for phone and tablet and looked at.
+- Not yet checked (needs phone): ROADMAP 0zzzzm of storage-distributor.
 
 ### 2027-01-01 — Which suggested panoramas are real ones (Claude, dev-98)
 - What and why: the owner was asked to merge portraits as a panorama: photos of one background stitch, whatever they show. `crates/merge/src/pano/sweep.rs` (new) judges the cameras the alignment found, in the order the photos were taken: most shots bring something new, they go one way or row by row, together they are half a frame wider or higher than one, the lens fits the

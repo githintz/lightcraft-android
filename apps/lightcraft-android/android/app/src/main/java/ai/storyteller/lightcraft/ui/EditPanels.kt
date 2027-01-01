@@ -1035,7 +1035,12 @@ fun PresetsSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
     Column(modifier) {
         val open = group?.let { g -> groups[g]?.let { g to it } }
         if (open == null) {
-            Tabs(listOf("lightcraft" to "LightCraft", "yours" to "Yours"), ed.presetTab, centred = false, textSize = 15.5f) { ed.presetTab = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Tabs(listOf("lightcraft" to "LightCraft", "yours" to "Yours"), ed.presetTab, centred = false, textSize = 15.5f) { ed.presetTab = it }
+                }
+                PresetAnswer(vm, ed)
+            }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.panelButtonBorder))
             if (shown.isEmpty()) {
                 Text(
@@ -1058,6 +1063,7 @@ fun PresetsSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
                     LcIcon(LcIcon.Back, null, tint = Lc.panelText, size = 22.dp, weight = 1.2f)
                 }
                 Text(name, color = Lc.panelText, fontFamily = Inter, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 16.dp))
+                PresetAnswer(vm, ed)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Lc.panelButtonBorder))
             ed.lastPreset?.takeIf { p -> presets.any { it.id == p.id } }?.let { p ->
@@ -1097,6 +1103,15 @@ fun PresetsSheet(vm: AppViewModel, ed: EditorState, modifier: Modifier) {
     }
 }
 
+/** While a preset is tried on: take it back (the photo as it was before the first one), or keep it. */
+@Composable
+private fun PresetAnswer(vm: AppViewModel, ed: EditorState) {
+    if (ed.trying == null) return
+    BarButton(MdIcon.Close, "Take the preset back", size = 48.dp, tint = Lc.panelText) { vm.dropPreset() }
+    BarButton(MdIcon.Check, "Keep the preset", size = 48.dp, tint = Lc.panelText) { vm.keepPreset() }
+    Spacer(Modifier.width(4.dp))
+}
+
 /** A group of presets: a 53 dp preview, its name, how many it holds and a chevron, 59 dp high. */
 @Composable
 private fun PresetGroupRow(vm: AppViewModel, ed: EditorState, name: String, presets: List<PresetInfo>, onOpen: () -> Unit) {
@@ -1104,8 +1119,9 @@ private fun PresetGroupRow(vm: AppViewModel, ed: EditorState, name: String, pres
     Row(Modifier.fillMaxWidth().height(59.dp).clickable(role = Role.Button, onClick = onOpen), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.padding(start = 3.dp).size(53.dp).clip(RoundedCornerShape(4.dp)).background(Lc.cell)) {
             if (first != null) {
-                val key = vm.presetKey(ed.info, first.id)
-                val look by produceState(vm.peekLook(key), key) { vm.presetPreview(ed.info, first.id)?.let { value = it } }
+                val on = ed.trying
+                val key = vm.presetKey(on?.info ?: ed.info, first.id)
+                val look by produceState(vm.peekLook(key), key) { vm.presetPreview(on?.info ?: ed.info, first.id, on?.settings)?.let { value = it } }
                 look?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             }
         }
@@ -1118,8 +1134,10 @@ private fun PresetGroupRow(vm: AppViewModel, ed: EditorState, name: String, pres
 /** A preset upright, as the reference's strip: a 96 dp square of this photo with it (outlined while applied), its name under it in grey. */
 @Composable
 private fun PresetFilmTile(vm: AppViewModel, ed: EditorState, p: PresetInfo) {
-    val key = vm.presetKey(ed.info, p.id)
-    val look by produceState(vm.peekLook(key), key) { vm.presetPreview(ed.info, p.id)?.let { value = it } }
+    // (while one is tried on, the others are shown in its place)
+    val on = ed.trying
+    val key = vm.presetKey(on?.info ?: ed.info, p.id)
+    val look by produceState(vm.peekLook(key), key) { vm.presetPreview(on?.info ?: ed.info, p.id, on?.settings)?.let { value = it } }
     val selected = ed.lastPreset?.id == p.id
     val shape = RoundedCornerShape(3.dp)
     Column(
@@ -1144,8 +1162,10 @@ private fun PresetFilmTile(vm: AppViewModel, ed: EditorState, p: PresetInfo) {
 /** A preset sideways: this photo with it, its name over the tile's foot; the one applied is outlined. */
 @Composable
 private fun PresetTile(vm: AppViewModel, ed: EditorState, p: PresetInfo) {
-    val key = vm.presetKey(ed.info, p.id)
-    val look by produceState(vm.peekLook(key), key) { vm.presetPreview(ed.info, p.id)?.let { value = it } }
+    // (while one is tried on, the others are shown in its place)
+    val on = ed.trying
+    val key = vm.presetKey(on?.info ?: ed.info, p.id)
+    val look by produceState(vm.peekLook(key), key) { vm.presetPreview(on?.info ?: ed.info, p.id, on?.settings)?.let { value = it } }
     val selected = ed.lastPreset?.id == p.id
     val shape = RoundedCornerShape(4.dp)
     Box(

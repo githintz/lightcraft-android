@@ -100,6 +100,23 @@ class MergeServerTest {
     }
 
     @Test
+    fun `a suggested panorama isn't left to a server that can't check it`() {
+        val old = MergeServer(start, setAt = 1, sets = true, hand = true, device = "dev-server")
+        val found = MergeSet(MergeKind.PANORAMA, "a", listOf("1", "2", "3"), foundAt = now, work = MergeWork.FOUND, workAt = now)
+        fun left(s: MergeSet, server: MergeServer) = MergeState(mapOf("a" to s), emptyMap(), server).serverHas(s)
+        assertEquals(0, left(found, old))
+        val new = old.copy(rules = PanoramaCheck.RULES)
+        assertEquals(now + SERVER_WAIT_MS, left(found, new))
+        // what the user said yes to is merged there as before, and HDR sets don't need the check
+        assertTrue(left(found.copy(decision = MergeDecision.MERGE, decisionAt = now), old) > 0)
+        assertTrue(left(found.copy(kind = MergeKind.HDR), old) > 0)
+        // the record says it, and one without it is an older program's
+        val record = MergeRecord(MergeServer.KEY, "dev-server", "Google Cloud", server = new)
+        assertEquals(PanoramaCheck.RULES, MergeRecord.decode(record.encode())!!.server!!.rules)
+        assertEquals(0, MergeRecord.decode(record.copy(server = old).encode())!!.server!!.rules)
+    }
+
+    @Test
     fun `the server is at work while it merges a set, until its time for it is up`() {
         val server = MergeServer(start, setAt = 1, device = "dev-server")
         val set = MergeSet(MergeKind.HDR, "a", listOf("1", "2"), work = MergeWork.MERGING, workAt = now, workUntil = now + 1000, workDevice = "dev-server")

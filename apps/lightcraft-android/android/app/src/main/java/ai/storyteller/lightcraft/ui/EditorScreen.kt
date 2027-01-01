@@ -191,6 +191,8 @@ fun EditorScreen(vm: AppViewModel, ed: EditorState, snackbar: SnackbarHostState)
     val sliderDrag = remember { SliderDrag() }
     // a second finger on it: the photo shows what the slider loses
     LaunchedEffect(sliderDrag.id, sliderDrag.aided) { vm.showSliderAid(sliderDrag.id.takeIf { sliderDrag.aided }) }
+    // leaving the presets keeps the one tried on, as it keeps any other change
+    LaunchedEffect(ed.tool) { if (ed.tool != MainTool.PRESETS) ed.trying = null }
     val view = LocalView.current
     DisposableEffect(ed.immersive) {
         val window = (view.context as? Activity)?.window
@@ -1461,8 +1463,8 @@ private fun PhotoView(vm: AppViewModel, ed: EditorState, modifier: Modifier, sid
     // the neighbours a swipe brings in, shown from their thumbnails until they're open
     val next = remember(ed.photoId, vm.photos) { vm.neighbourInfo(1) }
     val previous = remember(ed.photoId, vm.photos) { vm.neighbourInfo(-1) }
-    val nextLook by produceState<ImageBitmap?>(null, next?.id) { value = next?.let { vm.thumbnail(it) } }
-    val previousLook by produceState<ImageBitmap?>(null, previous?.id) { value = previous?.let { vm.thumbnail(it) } }
+    val nextLook by produceState<ImageBitmap?>(null, next?.id) { value = next?.let { vm.swipeLook(it) } }
+    val previousLook by produceState<ImageBitmap?>(null, previous?.id) { value = previous?.let { vm.swipeLook(it) } }
     Box(
         modifier
             .background(Lc.canvas)

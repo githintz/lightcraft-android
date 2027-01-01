@@ -147,6 +147,14 @@ private const val SELECTIONS_AT_ONCE = 40
 /** The long edge of a choice's preview in the Reset and Apply from previous menus (px). */
 private const val CHOICE_EDGE = 180
 
+/**
+ * How the photo was before the first preset tried on it: the history's mark [from], its [info] and its edits [settings]
+ * (a whole develop-settings JSON; null: not known), and the preset outlined then. [top]: the mark after the one tried now.
+ */
+class PresetTry(val from: ULong, val info: PhotoInfo, val settings: String?, val before: PresetInfo?, val beforeAmount: Float) {
+    @Volatile var top: ULong = from
+}
+
 class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin? = null) {
     var info by mutableStateOf(info)
 
@@ -295,6 +303,9 @@ class EditorState(val photoId: ULong, info: PhotoInfo, val device: DeviceOrigin?
     var gradingRange by mutableStateOf("shadows")
     var lastPreset by mutableStateOf<PresetInfo?>(null)
     var presetAmount by mutableFloatStateOf(100f)
+
+    /** A preset being tried on: each one tapped takes the place of the last, until it is kept or taken back. */
+    var trying by mutableStateOf<PresetTry?>(null)
     var image by mutableStateOf<ImageBitmap?>(null)
 
     /**
@@ -1108,6 +1119,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshPhotos() {
         val e = engine ?: return
         runCatching { e.command { Triple(engineList.ifEmpty { wholeKey }, photos(), libraryOverview()) } }.also { photosLoaded = true }.onSuccess { (of, p, o) ->
+            asNow.clear()
             listFromLibrary = true
             overview = o
             if (of == wholeKey) {
@@ -1202,9 +1214,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val opened = System.currentTimeMillis() - asked
         return run {
             val render = {
+                // (named by the edits it was drawn with, which may be newer than the list's)
+                val before = runCatching { e.session.photo(photo.id) }.getOrNull()
                 runCatching { e.session.renderThumbnail(photo.id, THUMB_EDGE.toUInt()).toImageBitmap() }
                     .onFailure { android.util.Log.w("LightCraft", "no tile drawn for ${photo.id}: $it") }.getOrNull()
-                    ?.also { TileStore.write(app, photo, it) }
+                    ?.also { pic -> if (before != null && before.settingsHash == runCatching { e.session.photo(photo.id) }.getOrNull()?.settingsHash) TileStore.write(app, before, pic) }
             }
             withContext(e.thumbnails) {
                 // a Shutterkeep photo edited from its preview shows its edit; untouched, the library's preview
@@ -1514,12 +1528,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun peekLook(key: String): ImageBitmap? = looks.peek(key)
 
-    /** The edited photo with preset [preset] applied, as the preset browser shows it. */
-    suspend fun presetPreview(photo: PhotoInfo, preset: String): ImageBitmap? {
+    /** Photo [photo] with preset [preset] applied, as the preset browser shows it; [on]: on these edits of it, not today's. */
+    suspend fun presetPreview(photo: PhotoInfo, preset: String, on: String? = null): ImageBitmap? {
         val e = engine ?: return null
         return looks.load(presetKey(photo, preset)) {
             withContext(e.looks) {
-                runCatching { e.session.renderPresetThumbnail(photo.id, preset, LOOK_EDGE.toUInt()).toImageBitmap() }.getOrNull()
+                runCatching {
+                    (if (on == null) e.session.renderPresetThumbnail(photo.id, preset, LOOK_EDGE.toUInt()) else e.session.renderPresetThumbnailOn(photo.id, preset, on, LOOK_EDGE.toUInt())).toImageBitmap()
+                }.getOrNull()
             }
         }
     }
@@ -3243,6 +3259,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // stepping from photo to photo: same view, same tool and section
         editor?.let {
             leaveCloud(e, it)
+            asNow[it.photoId] = it.info
             if (it.photoId != p.id) viewModelScope.launch { discardUntouched(it) }
             ed.viewport = it.viewport
             ed.tool = it.tool.takeIf { t -> t != MainTool.CROP }
@@ -3547,7 +3564,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (ed.device != null) return null
         val i = walk.indexOf(tileOf(ed.photoId)).takeIf { it >= 0 } ?: walk.indexOf(ed.photoId)
         val id = if (i < 0) return null else walk.getOrNull(i + step) ?: return null
-        return photos.firstOrNull { it.id == id } ?: whole.firstOrNull { it.id == id }
+        return asNow[id] ?: photos.firstOrNull { it.id == id } ?: whole.firstOrNull { it.id == id }
+    }
+
+    /**
+     * Photos as the engine has them, asked since [photos] was last read: an edit is in that list only once the editor
+     * closes, and a swipe back to the photo showed it as it looked before (main thread only).
+     */
+    private val asNow = HashMap<ULong, PhotoInfo>()
+
+    /** The grid picture of [p] with the edits it has now, for the swipe that brings it in. */
+    suspend fun swipeLook(p: PhotoInfo): ImageBitmap? {
+        // (after the changes still waiting for the engine)
+        val now = engine?.let { e -> runCatching { e.command { photo(p.id) } }.getOrNull() }
+        if (now != null && now.settingsHash != p.settingsHash) asNow[p.id] = now
+        return thumbnail(now ?: p)
     }
 
     /** "3 of 9": where the open photo is among them (0 when it isn't one of them), and how many there are. */
@@ -5310,6 +5341,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 e.command {
                     block(this)
+                    // (changed otherwise meanwhile, by Undo say: what was tried on is an edit like any other)
+                    if (ed.trying?.let { historyDepth() != it.top } == true) ed.trying = null
                     snapshot(ed.photoId)
                 }
             }
@@ -5430,20 +5463,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun putPreset(ed: EditorState, preset: PresetInfo, missing: List<String> = emptyList()) {
+        if (!preset.masksOnly) return tryPreset(ed, preset, missing)
         ed.lastPreset = preset
         ed.presetAmount = 100f
-        val saved = preset.masksOnly
         edit(after = {
             if (ed.tool == MainTool.MASKING) refreshMasks()
             val gone = if (missing.isEmpty()) "" else " " + PartWords.none(missing)
-            say((if (saved) "“${preset.name}” is on. Change it as any mask." else if (gone.isEmpty()) "Preset: ${preset.name}" else "Preset: ${preset.name}.") + gone)
+            say("“${preset.name}” is on. Change it as any mask.$gone")
         }) { s ->
             s.applyPreset(preset.id, 100.0)
             // (a saved mask is the one edited next)
-            if (saved) {
-                s.masks(ed.photoId).lastOrNull()?.let { s.execute("mask.select", JSONObject().put("id", it.id.toLong()).toString()) }
-                ed.maskPart = -1
-            }
+            s.masks(ed.photoId).lastOrNull()?.let { s.execute("mask.select", JSONObject().put("id", it.id.toLong()).toString()) }
+            ed.maskPart = -1
+        }
+    }
+
+    /**
+     * [preset] on the photo in place of the one tried before it: one step in the history, however many are tried, until
+     * [keepPreset] or [dropPreset]. No message: the photo and the outlined tile say it (what wasn't found is said).
+     */
+    private fun tryPreset(ed: EditorState, preset: PresetInfo, missing: List<String>, amount: Float = 100f) {
+        val (was, wasAmount) = ed.lastPreset to ed.presetAmount
+        ed.lastPreset = preset
+        ed.presetAmount = amount
+        edit(after = {
+            if (ed.tool == MainTool.MASKING) refreshMasks()
+            if (missing.isNotEmpty()) say(PartWords.none(missing))
+        }) { s ->
+            val t = ed.trying?.takeIf { s.historyDepth() == it.top } ?: PresetTry(
+                s.historyDepth(), s.photo(ed.photoId) ?: ed.info,
+                runCatching { JSONObject(s.execute("photo.inspect", JSONObject().put("id", ed.photoId.toLong()).toString())).optJSONObject("develop")?.toString() }.getOrNull(),
+                was, wasAmount,
+            )
+            if (t.top != t.from) s.discardTo(t.from)
+            t.top = s.historyDepth()
+            s.applyPreset(preset.id, amount.toDouble())
+            t.top = s.historyDepth()
+            ed.trying = t
+        }
+    }
+
+    /** The preset tried on stays: an edit as any other, one step to undo. */
+    fun keepPreset() {
+        editor?.trying = null
+    }
+
+    /** The photo as it was before the first preset tried on it. */
+    fun dropPreset() {
+        val ed = editor ?: return
+        val t = ed.trying ?: return
+        ed.lastPreset = t.before
+        ed.presetAmount = t.beforeAmount
+        edit(after = ::refreshToolState) { s ->
+            if (s.historyDepth() == t.top) s.discardTo(t.from)
+            ed.trying = null
         }
     }
 
@@ -5466,6 +5539,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setPresetAmount(amount: Float) {
         val ed = editor ?: return
         val preset = ed.lastPreset ?: return
+        if (ed.trying != null) return tryPreset(ed, preset, emptyList(), amount)
         ed.presetAmount = amount
         edit { s ->
             if (s.history().undo == "Preset: ${preset.name}") s.undo()

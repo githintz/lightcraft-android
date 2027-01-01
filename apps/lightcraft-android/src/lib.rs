@@ -1035,6 +1035,21 @@ impl MobileSession {
         self.try_preset(id, preset, 100.0, edge)
     }
 
+    /// [`Self::render_preset_thumbnail`] on the edits the photo had before (`settings`, a whole
+    /// develop-settings JSON): while one preset is tried on, the others are shown in its place, not on top of it.
+    pub fn render_preset_thumbnail_on(&self, id: u64, preset: String, settings: String, edge: u32) -> Result<RenderedImage, MobileError> {
+        let job = {
+            let mut s = self.lock();
+            let pr = s.presets.iter().find(|p| p.id == preset).cloned().ok_or_else(|| MobileError::Command(format!("unknown preset `{preset}`")))?;
+            let d = s.develop_of(PhotoId(id)).ok_or(MobileError::NoPhoto(id))?;
+            let v: serde_json::Value = serde_json::from_str(&settings).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+            let before = d.merged(&v).map_err(|e| MobileError::Command(format!("settings: {e}")))?;
+            let look = s.preset_for(PhotoId(id), &pr).apply(&before, percent(100.0));
+            s.variant_job(PhotoId(id), &look, edge as usize).ok_or(MobileError::NoPhoto(id))?
+        };
+        self.run_variant(id, job)
+    }
+
     /// [`Self::render_preset_thumbnail`] at `amount` percent (0–200; 100 = as made).
     pub fn try_preset(&self, id: u64, preset: String, amount: f64, edge: u32) -> Result<RenderedImage, MobileError> {
         let job = {

@@ -109,6 +109,8 @@ class MergePageState(internal val table: MergeSource.Table, /** The merge that i
     /** The last look without marks, and what it is of: it goes with the merge. */
     internal var clean: Pair<String, HandMerge.Look>? = null
     internal var job: Job? = null
+    /** What was tapped while the photos were still being looked at: it stays as tapped ("want", "shape"…). */
+    internal val tapped = HashSet<String>()
 
     val used: List<HandMerge.Shot> get() = shots.filter { it.entry !in out }
     val brackets: Int get() = MergeFit.bracket(used.map { it.how })
@@ -183,14 +185,16 @@ class MergeDesk(private val vm: AppViewModel, private val scope: CoroutineScope,
     /** The page for the photos chosen in the grid. */
     fun open() {
         val list = vm.photos.filter { it.id in vm.selected }
-        open(null) { source.choose(list.map { it.id.toLong() }, around(list)) }
+        open(null, offer) { source.choose(list.map { it.id.toLong() }, around(list)) }
     }
 
     fun makeAgain(m: StackMerge) = open(m) { source.again(m.key) }
 
-    private fun open(again: StackMerge?, read: suspend () -> HandMerge.Chosen) {
+    /** [likely]: what the photos seem to make, shown until they have been looked at. */
+    private fun open(again: StackMerge?, likely: MergeChoices? = null, read: suspend () -> HandMerge.Chosen) {
         page?.let(::shut)
         val p = MergePageState(source.table(), again)
+        likely?.let { p.want = MergeFit.want(it) }
         page = p
         p.job = scope.launch {
             try {
@@ -198,10 +202,10 @@ class MergeDesk(private val vm: AppViewModel, private val scope: CoroutineScope,
                 p.shots = c.shots
                 p.missing = c.missing
                 (c.last ?: c.fits)?.let {
-                    p.want = MergeFit.want(it)
-                    p.shape = it.shape
-                    p.edges = it.edges
-                    p.movement = it.movement
+                    if ("want" !in p.tapped) p.want = MergeFit.want(it)
+                    if ("shape" !in p.tapped) p.shape = it.shape
+                    if ("edges" !in p.tapped) p.edges = it.edges
+                    if ("movement" !in p.tapped) p.movement = it.movement
                 }
                 p.chosen = c
                 refresh(p, 0)
@@ -256,11 +260,16 @@ class MergeDesk(private val vm: AppViewModel, private val scope: CoroutineScope,
         refresh(p, 400)
     }
 
-    fun want(p: MergePageState, w: MergeWant) { p.want = w; refresh(p) }
-    fun movement(p: MergePageState, m: String) { p.movement = m; refresh(p) }
-    fun showRemoved(p: MergePageState, on: Boolean) { p.showRemoved = on; refresh(p) }
-    fun shape(p: MergePageState, s: String) { p.shape = s; refresh(p) }
-    fun edges(p: MergePageState, e: String) { p.edges = e; refresh(p) }
+    fun want(p: MergePageState, w: MergeWant) { p.want = w; changed(p, "want") }
+    fun movement(p: MergePageState, m: String) { p.movement = m; changed(p, "movement") }
+    fun showRemoved(p: MergePageState, on: Boolean) { p.showRemoved = on; changed(p, "showRemoved") }
+    fun shape(p: MergePageState, s: String) { p.shape = s; changed(p, "shape") }
+    fun edges(p: MergePageState, e: String) { p.edges = e; changed(p, "edges") }
+
+    /** A choice was tapped. Before the photos are known there is nothing to preview: the look at them goes on (it was cancelled here, for good). */
+    private fun changed(p: MergePageState, what: String) {
+        if (p.chosen == null) p.tapped += what else refresh(p)
+    }
     fun onServer(p: MergePageState, on: Boolean) { p.onServer = on }
 
     /** The shots left out by mistake: with ([all]) or without them. */

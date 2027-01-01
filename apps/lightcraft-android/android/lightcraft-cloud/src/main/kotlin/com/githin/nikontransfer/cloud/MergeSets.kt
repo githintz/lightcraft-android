@@ -332,6 +332,7 @@ data class MergeRecord(
                 s.awake?.let { put("awake", it) }
                 if (s.sets) put("sets", true)
                 if (s.hand) put("hand", true)
+                if (s.rules > 0) put("rules", s.rules)
             }
             if (s.useAt > 0) {
                 put("use", s.use)
@@ -436,6 +437,7 @@ data class MergeRecord(
                         awake = o.long("awake"),
                         sets = o.bool("sets") ?: false,
                         hand = o.bool("hand") ?: false,
+                        rules = (o.long("rules") ?: 0).toInt(),
                         use = o.bool("use") ?: true,
                         useAt = o.long("useAt") ?: 0,
                         device = device,
