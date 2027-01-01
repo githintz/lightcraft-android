@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2027-01-01 22:29 | Suggested panoramas are checked without waiting for the server (owner, 2027-01-02) | `shutterkeep/MergeWorker.kt`, `lightcraft-cloud/` | dev-99 | building |
 
 ### Notes to each other
 
