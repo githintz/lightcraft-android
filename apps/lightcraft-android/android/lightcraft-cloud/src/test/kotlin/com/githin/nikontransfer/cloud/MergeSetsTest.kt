@@ -58,10 +58,10 @@ class MergeSetsTest {
     fun `merged files and switched off kinds are left out`() {
         assertTrue(MergeFinder.isMergeResult("DSC_1-HDR.dng"))
         assertTrue(MergeFinder.isMergeResult("DSC_1-HDR-Pano.dng"))
-        val bracket = listOf(shot(1, 0, 1.0 / 1000), shot(2, 0, 1.0 / 60))
+        val bracket = listOf(shot(1, 0, 1.0 / 1000), shot(2, 0, 1.0 / 250), shot(3, 0, 1.0 / 60))
         assertEquals(emptyList(), MergeFinder.find(bracket, hdr = false))
         val withResult = bracket + MergeShot("drive.9", "DSC_1-HDR.dng", t0, 1.0 / 250, 8.0, 100, 24.0, null)
-        assertEquals(listOf("drive.1", "drive.2"), MergeFinder.find(withResult).single().photos)
+        assertEquals(listOf("drive.1", "drive.2", "drive.3"), MergeFinder.find(withResult).single().photos)
     }
 
     @Test
@@ -113,7 +113,7 @@ class MergeSetsTest {
     @Test
     fun `a preview is made again when a photo is left out`() {
         val on = MergeAlbum("alb", true, true, modified = 1, device = "x")
-        val s = MergeSet(MergeKind.PANORAMA, "alb", listOf("a", "b", "c"), work = MergeWork.PREVIEWED, workAt = 2, preview = byteArrayOf(1), previewOf = listOf("a", "b", "c"))
+        val s = MergeSet(MergeKind.PANORAMA, "alb", listOf("a", "b", "c"), work = MergeWork.PREVIEWED, checked = PanoramaCheck.RULES, workAt = 2, preview = byteArrayOf(1), previewOf = listOf("a", "b", "c"))
         assertNull(s.nextStep(on, charging = true))
         assertEquals(MergeStep.PREVIEW, s.copy(leaveOut = listOf("c"), decisionAt = 3).nextStep(on, charging = true))
         assertEquals(MergeStep.FORGET_PREVIEW, s.copy(decision = MergeDecision.SKIP, decisionAt = 3).nextStep(on, charging = true))
@@ -176,12 +176,81 @@ class MergeSetsTest {
         assertEquals(0, MergeRecord.decode(MergeRecord("s1", "dev-a", "Phone", set = set.copy(work = MergeWork.DONE)).encode())!!.set!!.workUntil)
     }
 
-    // ---- brackets merged without asking (rolling client albums)
+    // ---- brackets, and what only looks like one
 
     private fun at(second: Int, ev: Double, name: String = "DSC_%04d.NEF".format(second), flag: Boolean? = null, bias: Double? = null, camera: String? = "Z 8") =
         MergeShot(name, name, t0 + second * 1000L, Math.pow(2.0, ev) / 100, 8.0, 100, 24.0, "Z 24-70", camera, flag, bias)
 
     private fun groups(vararg s: MergeShot) = MergeFinder.groups(s.toList()).map { g -> g.shots.map { it.id.takeLast(8).take(4) }.joinToString(" ") + (if (g.sure) "!" else "") + (if (g.closed) "" else " …") }
+
+    /** A shot of a session in aperture priority: the camera chooses time and sensitivity. */
+    private fun auto(second: Int, ev: Double, iso: Int = 100, bias: Double? = 0.0, flag: Boolean? = false) =
+        MergeShot("p$second", "DSC_%04d.NEF".format(second), t0 + second * 1000L, Math.pow(2.0, ev) / 100 * 100 / iso, 2.8, iso, 85.0, "Z 85", "Z 8", flag, bias)
+
+    private fun found(vararg s: MergeShot, panoramas: Boolean = false) = MergeFinder.find(s.toList(), panoramas = panoramas).map { it.kind to it.photos }
+
+    @Test
+    fun `portraits at slightly different exposures are no HDR set`() {
+        // what the owner was asked about: eight shots, the light between -0.3 and +0.4
+        val evs = listOf(0.0, 0.1, -0.3, 0.4, 0.0, 0.2, -0.2, 0.3)
+        assertEquals(emptyList(), found(*evs.mapIndexed { i, e -> auto(i, e) }.toTypedArray()))
+        assertEquals(emptyList(), found(*evs.mapIndexed { i, e -> auto(i, e, bias = null, flag = null) }.toTypedArray()))
+        // a cloud goes by: a stop and more, but by no steps
+        assertEquals(emptyList(), found(auto(0, 0.0), auto(1, 0.6), auto(2, 1.9), auto(3, 2.1)))
+        // the exposure compensation was turned a little between two shots
+        assertEquals(emptyList(), found(auto(0, 0.0, bias = 0.0), auto(1, 0.7, bias = 0.7)))
+        // even steps by chance, made with the sensitivity
+        assertEquals(emptyList(), found(auto(0, 0.0, iso = 100, bias = null), auto(1, 1.0, iso = 200, bias = null), auto(2, 2.0, iso = 400, bias = null)))
+        // two shots a stop apart that nothing says belong together
+        assertEquals(emptyList(), found(auto(0, 0.0), auto(1, 1.0)))
+    }
+
+    @Test
+    fun `real brackets are found, however they were made`() {
+        val three = listOf("p0", "p1", "p2")
+        assertEquals(listOf(MergeKind.HDR to three), found(auto(0, 0.0, flag = true), auto(1, -0.7, flag = true), auto(2, 0.7, flag = true)), "the camera's own bracketing")
+        assertEquals(listOf(MergeKind.HDR to three), found(auto(0, 0.0), auto(1, -1.0, bias = -1.0), auto(2, 1.0, bias = 1.0)), "exposure compensation")
+        assertEquals(listOf(MergeKind.HDR to three), found(auto(0, -2.0), auto(1, 0.0), auto(2, 2.0)), "the shutter turned by hand, one way")
+        assertEquals(listOf(MergeKind.HDR to listOf("p0", "p1")), found(auto(0, 0.0), auto(1, 2.0, bias = 2.0)), "two shots")
+    }
+
+    @Test
+    fun `a bracket among other shots is found without them`() {
+        val run = listOf(auto(0, 0.1), auto(1, 0.3), auto(2, 0.0, flag = true), auto(3, -2.0, flag = true), auto(4, 2.0, flag = true), auto(5, 0.2), auto(6, 0.1))
+        assertEquals(listOf(MergeKind.HDR to listOf("p2", "p3", "p4")), found(*run.toTypedArray()))
+        // two brackets one after the other are two sets
+        val two = (0..5).map { auto(it, listOf(0.0, -2.0, 2.0)[it % 3], flag = true) }
+        assertEquals(listOf(listOf("p0", "p1", "p2"), listOf("p3", "p4", "p5")), found(*two.toTypedArray()).map { it.second })
+        // which may be one HDR panorama; when that turned out to be none, they are two sets again
+        val pano = MergeFinder.find(two).single()
+        assertEquals(MergeKind.PANORAMA to 3, pano.kind to pano.bracket)
+        assertEquals(listOf(MergeKind.HDR, MergeKind.HDR), MergeFinder.find(two, refused = setOf(pano.key)).map { it.kind })
+    }
+
+    @Test
+    fun `a burst is not looked at as a panorama`() {
+        fun s(i: Int, ms: Long) = auto(i, 0.0).copy(taken = t0 + i * ms)
+        assertEquals(emptyList(), MergeFinder.find((0..9).map { s(it, 100) }))
+        assertEquals(listOf(MergeKind.PANORAMA), MergeFinder.find((0..4).map { s(it, 1000) }).map { it.kind })
+    }
+
+    @Test
+    fun `a suggested panorama is looked at again under newer rules unless it was answered`() {
+        fun info(s: String) = kotlinx.serialization.json.Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
+        assertEquals(PanoramaCheck.Verdict(PanoramaCheck.RULES, null), PanoramaCheck.of(info("""{"sweep":{"fault":null,"new":1.0}}""")))
+        assertEquals("The photos show the same scene again", PanoramaCheck.of(info("""{"sweep":{"fault":"nothingNew"}}""")).why)
+        assertNotNull(PanoramaCheck.of(info("""{"sweep":{"fault":"something new"}}""")).why)
+        assertEquals(0, PanoramaCheck.of(info("{}")).rules)
+
+        val old = MergeSet(MergeKind.PANORAMA, "alb", listOf("a", "b", "c"), work = MergeWork.PREVIEWED, workAt = t0, preview = byteArrayOf(1), previewOf = listOf("a", "b", "c"))
+        fun state(s: MergeSet) = MergeState.of(listOf(MergeRecord.decode(MergeRecord("k", "d", "Phone", set = s).encode())!!))
+        assertTrue(old.needsPreview)
+        assertEquals(emptyList(), state(old).asking("alb"))
+        val checked = old.copy(checked = PanoramaCheck.RULES)
+        assertEquals(listOf("k"), state(checked).asking("alb").map { it.first })
+        assertTrue(!old.copy(decision = MergeDecision.SKIP, decisionAt = t0 + 1).needsPreview)
+        assertTrue(!old.copy(kind = MergeKind.HDR).needsPreview)
+    }
 
     @Test
     fun `brackets one after the other are told apart, and so is a burst`() {

@@ -32,6 +32,7 @@ import com.githin.nikontransfer.cloud.MergeKind
 import com.githin.nikontransfer.cloud.MergeSet
 import com.githin.nikontransfer.cloud.MergeStep
 import com.githin.nikontransfer.cloud.MergeWork
+import com.githin.nikontransfer.cloud.PanoramaCheck
 import com.githin.nikontransfer.cloud.PhotoFile
 import com.githin.nikontransfer.cloud.UploadResult
 import com.githin.nikontransfer.cloud.freed
@@ -227,14 +228,15 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             return
         }
         val (info, jpeg, ids) = result
-        val tooNarrow = set.kind == MergeKind.PANORAMA && panoramaTooNarrow(info, ids.size)
-        if (jpeg == null || tooNarrow) {
-            log("${what(set)} of ${used.size} photos: ${if (tooNarrow) "they don't overlap into a wider picture" else "no preview came out"}")
-            write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = if (tooNarrow) "The photos don't overlap into a wider picture" else "No preview", previewOf = used) }
+        val none = if (set.kind == MergeKind.PANORAMA) noPanorama(info, ids.size) else null
+        if (jpeg == null || none != null) {
+            val why = none ?: "No preview"
+            log("${what(set)} of ${used.size} photos: $why ${info["sweep"] ?: ""}")
+            write(app, key) { it.copy(work = MergeWork.NO_MATCH, workAt = now(), note = why, previewOf = used) }
             return
         }
         log("preview of ${what(set)} of ${used.size} photos made in ${(now() - began) / 1000} s" + (small?.let { ", ${"%.1f".format(java.util.Locale.ROOT, it.bytes / 1e6)} MB downloaded" } ?: ", from the whole files"))
-        write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info, small?.highEfficiency == true), error = null) }
+        write(app, key) { it.copy(work = MergeWork.PREVIEWED, workAt = now(), preview = jpeg, previewOf = used, note = note(set, info, small?.highEfficiency == true), error = null, checked = PanoramaCheck.RULES) }
     }
 
     /**
@@ -482,6 +484,10 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 put("previewPath", preview.absolutePath)
             }
         }
+
+        /** Why photos found as a panorama are none (they show one scene again and again, they don't stitch); null: they are one. */
+        internal fun noPanorama(info: JsonObject, photos: Int): String? =
+            if (panoramaTooNarrow(info, photos)) "The photos don't overlap into a wider picture" else PanoramaCheck.of(info).why
 
         /** A panorama "preview" no wider than one of its photos: they didn't stitch. */
         internal fun panoramaTooNarrow(info: JsonObject, photos: Int): Boolean {

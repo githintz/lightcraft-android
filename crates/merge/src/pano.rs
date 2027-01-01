@@ -18,6 +18,7 @@ pub mod blend;
 pub mod camera;
 pub mod finish;
 pub mod project;
+pub mod sweep;
 
 use lightcraft_raster::{Plane, Rgb32f};
 use rayon::prelude::*;
@@ -99,6 +100,8 @@ pub struct PanoResult {
     pub metadata: lightcraft_meta::Metadata,
     pub raw: bool,
     pub baseline_exposure: f64,
+    /// Whether the photos were taken as a panorama (for suggestions).
+    pub sweep: sweep::Sweep,
 }
 
 /// Field of view (degrees) of the cameras' union, measured in the spherical projection.
@@ -281,6 +284,7 @@ pub fn stitch_with_registered(
     let (cams, rms_before, rms, pairs) = register_impl(&frames, progress, true)?;
     let used: Vec<usize> = (0..n).filter(|&i| cams[i].is_some()).collect();
     let fov = fov(&frames, &cams);
+    let sweep = sweep::judge(&frames, &cams);
     let projection = match opts.projection {
         Projection::Auto => choose_projection(&frames, &cams),
         p => p,
@@ -486,6 +490,7 @@ pub fn stitch_with_registered(
         metadata: r.metadata.clone(),
         raw: r.raw,
         baseline_exposure: r.baseline_exposure,
+        sweep,
     })
 }
 

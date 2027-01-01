@@ -219,6 +219,8 @@ fn panorama_command_with_auto_crop() {
     let r = s.execute("merge.panorama", &json!({"ids": ids, "projection": "cylindrical", "autoCrop": true, "autoSettings": false})).unwrap();
     assert_eq!(r["projection"], "cylindrical");
     assert_eq!(r["used"].as_array().unwrap().len(), 3);
+    // (apps that suggest panoramas ask whether it was a sweep)
+    assert!(r["sweep"]["fault"].is_null() && r["sweep"]["wider"][0].as_f64().unwrap() > 1.5, "{}", r["sweep"]);
     let id = lightcraft_catalog::PhotoId(r["id"].as_u64().unwrap());
     let p = s.catalog.photo(id).unwrap().clone();
     assert!(p.width > 800 && p.height > 300, "{}×{}", p.width, p.height);

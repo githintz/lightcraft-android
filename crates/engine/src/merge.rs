@@ -593,6 +593,7 @@ fn pano_info(
         "nativeMegapixels": native,
         "limit": limit,
         "memoryBound": memory_bound,
+        "sweep": r.sweep,
     });
     if let (Some(info), Some(geometry)) = (info.as_object_mut(), geometry.as_object()) {
         info.extend(geometry.clone());

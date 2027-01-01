@@ -37,6 +37,15 @@ class MergeWorkerTest {
     }
 
     @Test
+    fun `photos that stitch but show one scene again and again are no panorama`() {
+        fun info(sweep: String) = kotlinx.serialization.json.Json.parseToJsonElement("""{"used":[0,1,2],"nativeMegapixels":2.1$sweep}""") as kotlinx.serialization.json.JsonObject
+        assertEquals(null, MergeWorker.noPanorama(info(""","sweep":{"fault":null,"wider":[2.1,1.0]}"""), 3))
+        assertEquals("The photos show the same scene again", MergeWorker.noPanorama(info(""","sweep":{"fault":"nothingNew","wider":[1.6,1.2]}"""), 3))
+        assertEquals("The photos don't overlap into a wider picture", MergeWorker.noPanorama(info(""","sweep":{"fault":"notWider"}"""), 3))
+        assertEquals(null, MergeWorker.noPanorama(info(""), 3))
+    }
+
+    @Test
     fun `a merge cut off when LightCraft was closed is made again, one on another device isn't`() {
         val begun = set(MergeWork.MERGING, null).copy(workDevice = "me", decision = MergeDecision.MERGE, decisionAt = 1, workAt = 5)
         assertTrue(MergeWorker.cutOff(begun, "me"))

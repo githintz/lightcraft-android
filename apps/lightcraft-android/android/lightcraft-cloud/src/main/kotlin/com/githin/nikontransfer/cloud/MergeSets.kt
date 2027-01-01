@@ -72,11 +72,11 @@ data class FoundSet(val kind: MergeKind, val photos: List<String>, val bracket: 
 }
 
 /**
- * Finds bracket sets (as LightCraft's `Catalog::bracket_sets`: photos each starting within about a
- * second of the previous one's end, whose exposures span at least ½ EV) and panoramas (runs a few
- * seconds apart at one focal length and lens and much the same exposure). Repeating brackets at
- * several positions are an HDR panorama. Whether a panorama's photos really overlap is left to the
- * preview merge: a set that doesn't stitch is never shown.
+ * Finds bracket sets (photos each starting within about a second of the previous one's end that
+ * [MergeFinder.isBracket]) and runs that may be panoramas (a few seconds apart at one focal length
+ * and lens and much the same exposure). Repeating brackets at several positions are an HDR
+ * panorama. Whether the camera swept across a scene is for the preview merge to say
+ * ([PanoramaCheck]): a set that isn't one is never shown.
  */
 object MergeFinder {
     /** The most photos in one bracket (the cameras' own limit). */
@@ -95,43 +95,47 @@ object MergeFinder {
         return stem.endsWith("-hdr") || stem.endsWith("-pano") || stem.endsWith("-hdr-pano")
     }
 
-    fun find(shots: Collection<MergeShot>, hdr: Boolean = true, panoramas: Boolean = true): List<FoundSet> {
-        val sorted = shots.filter { !isMergeResult(it.name) }.distinctBy { it.id }.sortedWith(ORDER)
+    /**
+     * The sets in [shots]. Photos of one scene at slightly different exposures are everywhere (a portrait session, light
+     * that changes), so that only what [isBracket] is taken for an HDR set. [refused]: keys of HDR panoramas that turned
+     * out to be none; their brackets are sets of their own.
+     */
+    fun find(shots: Collection<MergeShot>, hdr: Boolean = true, panoramas: Boolean = true, refused: Set<String> = emptySet()): List<FoundSet> {
         val out = ArrayList<FoundSet>()
-        val used = HashSet<String>()
-        // bracket runs
-        val runs = ArrayList<MutableList<MergeShot>>()
-        for (s in sorted) {
-            if (s.ev == null) continue
-            val r = runs.lastOrNull()
-            val last = r?.last()
-            if (last != null && (s.taken - last.taken) / 1000.0 <= ceil(last.exposure!!) + 1.0) r.add(s) else runs.add(mutableListOf(s))
-        }
-        for (r in runs) {
-            if (r.size < 2) continue
-            val evs = r.map { it.ev!! }
-            if (evs.max() - evs.min() < 0.5) continue
-            val period = period(evs)
-            when {
-                period in 2..MAX_BRACKET && r.size / period >= 2 && r.size <= MAX_PANORAMA * period -> if (panoramas) {
-                    out += FoundSet(MergeKind.PANORAMA, r.map { it.id }, bracket = period)
-                    used += r.map { it.id }
+        val all = shots.filter { !isMergeResult(it.name) }.distinctBy { it.id }.sortedWith(ORDER)
+        for ((_, sorted) in all.groupBy { it.camera }) {
+            val used = HashSet<String>()
+            // shots each begun within about a second of the end of the one before
+            val runs = ArrayList<MutableList<MergeShot>>()
+            for (s in sorted) {
+                if (s.ev == null) continue
+                val r = runs.lastOrNull()
+                val last = r?.last()
+                if (last != null && (s.taken - last.taken) / 1000.0 <= ceil(last.exposure!!) + 1.0) r.add(s) else runs.add(mutableListOf(s))
+            }
+            for (r in runs) {
+                val period = period(r.map { it.ev!! })
+                if (panoramas && period in 2..MAX_BRACKET && r.size <= MAX_PANORAMA * period && r.chunked(period).all { isBracket(it) }) {
+                    val set = FoundSet(MergeKind.PANORAMA, r.map { it.id }, bracket = period)
+                    if (set.key !in refused) {
+                        out += set
+                        used += set.photos
+                        continue
+                    }
                 }
-                r.size <= MAX_BRACKET -> if (hdr) {
-                    out += FoundSet(MergeKind.HDR, r.map { it.id })
-                    used += r.map { it.id }
+                for (b in brackets(r)) {
+                    used += b.map { it.id }
+                    if (hdr) out += FoundSet(MergeKind.HDR, b.map { it.id })
                 }
             }
-            // a longer run that repeats no bracket (a burst at changing exposure) is no set
-        }
-        if (panoramas) {
-            val rest = sorted.filter { it.id !in used }
+            if (!panoramas) continue
             var run = ArrayList<MergeShot>()
             fun close() {
-                if (run.size in MIN_PANORAMA..MAX_PANORAMA) out += FoundSet(MergeKind.PANORAMA, run.map { it.id })
+                if (run.size in MIN_PANORAMA..MAX_PANORAMA && !burst(run)) out += FoundSet(MergeKind.PANORAMA, run.map { it.id })
                 run = ArrayList()
             }
-            for (s in rest) {
+            for (s in sorted) {
+                if (s.id in used) continue
                 val first = run.firstOrNull()
                 val last = run.lastOrNull()
                 val fits = first != null && last != null &&
@@ -143,33 +147,62 @@ object MergeFinder {
             }
             close()
         }
-        return out.sortedBy { set -> sorted.indexOfFirst { it.id == set.photos.first() } }
+        val place = all.withIndex().associate { it.value.id to it.index }
+        return out.sortedBy { place[it.photos.first()] }
     }
+
+    /** More than two shots a second: nobody turns the camera by a good part of the picture between them. */
+    private fun burst(run: List<MergeShot>) = run.size > 2 * ((run.last().taken - run.first().taken) / 1000 + 1)
+
+    /** The brackets in a run of shots: the longest first, then from the start; shots before, between and after them are left. */
+    private fun brackets(run: List<MergeShot>): List<List<MergeShot>> {
+        val free = BooleanArray(run.size) { true }
+        val out = ArrayList<List<MergeShot>>()
+        for (size in minOf(MAX_BRACKET, run.size) downTo 2) {
+            var i = 0
+            while (i + size <= run.size) {
+                val some = run.subList(i, i + size)
+                if ((i until i + size).all { free[it] } && isBracket(some)) {
+                    out += some.toList()
+                    for (k in i until i + size) free[k] = false
+                    i += size
+                } else i++
+            }
+        }
+        return out.sortedBy { run.indexOf(it.first()) }
+    }
+
+    /**
+     * Whether [shots] are one bracket the photographer took: different exposures that the camera says were bracketed, or
+     * that lie apart by even steps of exposure compensation (a stop or more in all), or, when that isn't told, by even
+     * steps of about a stop or more made with the shutter alone.
+     */
+    fun isBracket(shots: List<MergeShot>): Boolean {
+        if (shots.size !in 2..MAX_BRACKET) return false
+        val evs = shots.map { it.ev ?: return false }
+        if (evs.max() - evs.min() < 0.5 || evs.sorted().zipWithNext { a, b -> b - a }.min() < 0.25) return false
+        if (shots.any { it.bracketed == true }) return shots.all { it.bracketed == true }
+        val bias = shots.mapNotNull { it.bias }.takeIf { it.size == shots.size }
+        if (bias != null && bias.max() - bias.min() > 0.2) return bias.max() - bias.min() >= 0.99 && even(bias, least = 0.3)
+        return shots.size >= 3 && even(evs, least = 0.9) && shots.map { it.fNumber to it.iso }.distinct().size == 1
+    }
+
+    private fun even(of: List<Double>, least: Double): Boolean {
+        val steps = of.sorted().zipWithNext { a, b -> b - a }
+        return steps.min() >= least && steps.max() - steps.min() <= 0.2
+    }
+
+    /** Darker and brighter in turn, as brackets go and light that changes by itself hardly does. */
+    private fun zigzag(evs: List<Double>) = evs != evs.sorted() && evs != evs.sortedDescending()
 
     /** Shots one after another that could be one bracket: one alone, or several of different exposures. */
     data class Group(val shots: List<MergeShot>, /** Another photo of this camera was taken after them. */ val closed: Boolean) {
         /** The camera was bracketing: more shots may belong to it. */
         val bracketed: Boolean get() = shots.any { it.bracketed == true }
 
-        /**
-         * Surely a bracket the photographer took, so that it may be merged without asking: the camera
-         * says so, or its shots differ by even steps of exposure compensation, or of exposure in an order
-         * light that changes by itself hardly takes.
-         */
-        val sure: Boolean get() {
-            if (shots.size !in 2..MAX_BRACKET) return false
-            val evs = shots.map { it.ev ?: return false }
-            if (evs.max() - evs.min() < 0.5) return false
-            if (shots.all { it.bracketed == true }) return true
-            val bias = shots.mapNotNull { it.bias }
-            if (bias.size == shots.size && even(bias, least = 0.3)) return true
-            return shots.size >= 3 && even(evs, least = 0.6) && evs != evs.sorted() && evs != evs.sortedDescending()
-        }
-
-        private fun even(of: List<Double>, least: Double): Boolean {
-            val steps = of.sorted().zipWithNext { a, b -> b - a }
-            return steps.min() >= least && steps.max() - steps.min() <= 0.2
-        }
+        /** Surely a bracket the photographer took, so that it may be merged without asking: [isBracket], and its order or what the camera wrote says so too. */
+        val sure: Boolean get() = isBracket(shots) &&
+            (shots.all { it.bracketed == true } || shots.mapNotNull { it.bias }.let { it.size == shots.size && it.max() - it.min() > 0.2 } || zigzag(shots.map { it.ev!! }))
     }
 
     /**
@@ -214,6 +247,31 @@ object MergeFinder {
 
     /** A sort key giving natural order of file names ("DSC_9.NEF" before "DSC_10.NEF"). */
     private fun natural(name: String): String = name.lowercase().replace(Regex("\\d+")) { it.value.padStart(12, '0') }
+}
+
+/**
+ * Whether photos that stitch were taken as a panorama, as LightCraft's engine judges them with the preview
+ * (`sweep` in its answer): photos of one background align too, whatever they show. For suggestions only.
+ */
+object PanoramaCheck {
+    /** The rules of today. Raise it when they change: panoramas suggested by older ones and not answered are looked at again. */
+    const val RULES = 1
+
+    /** What the engine says of a preview: [rules] it went by (0: it doesn't know them), and why it is none. */
+    data class Verdict(val rules: Int, val why: String?)
+
+    fun of(info: JsonObject): Verdict {
+        val sweep = info["sweep"] as? JsonObject ?: return Verdict(0, null)
+        return Verdict(RULES, when ((sweep["fault"] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
+            null -> null
+            "tooFew" -> "Too few of the photos fit together"
+            "notWider" -> "The photos don't overlap into a wider picture"
+            "nothingNew" -> "The photos show the same scene again"
+            "notSteady" -> "The camera didn't sweep across the scene"
+            "moved" -> "Something large moved between the photos"
+            else -> "The photos don't fit together as a panorama"
+        })
+    }
 }
 
 /** Whether, and how, sets are looked for in an album (or, for [DEFAULTS], in albums made from [since] on). */
@@ -305,6 +363,7 @@ data class MergeRecord(
             s.preview?.let { put("preview", Base64.getEncoder().encodeToString(it)) }
             if (s.previewOf.isNotEmpty()) put("previewOf", buildJsonArray { s.previewOf.forEach { add(JsonPrimitive(it)) } })
             s.note?.let { put("note", it) }
+            if (s.checked > 0) put("checked", s.checked)
             s.result?.let { put("result", it) }
             s.picture?.let { put("picture", it) }
         }
@@ -359,6 +418,7 @@ data class MergeRecord(
                         preview = o.text("preview")?.let { runCatching { Base64.getMimeDecoder().decode(it) }.getOrNull() },
                         previewOf = o.texts("previewOf"),
                         note = o.text("note"),
+                        checked = (o.long("checked") ?: 0).toInt(),
                         result = o.text("result"),
                         picture = o.text("picture"),
                         workDevice = device,
@@ -494,6 +554,8 @@ data class MergeSet(
     val workDeviceName: String = "",
     /** The key of the set that has one of these photos already ([MergeState.of]); null: none. Never written. */
     val coveredBy: String? = null,
+    /** Panoramas: by which rules ([PanoramaCheck.RULES]) the merging app found that it is one; 0: only that it stitches. */
+    val checked: Int = 0,
 ) {
     /** The photos to merge: those found, less those left out. */
     val used: List<String> get() = photos.filter { it !in leaveOut }
@@ -510,8 +572,9 @@ data class MergeSet(
         auto = o?.auto, movement = o?.movement, edges = o?.edges, replaces = o?.replaces ?: emptyList(), onPhone = o?.onPhone ?: false,
     )
 
-    /** No preview of [used] yet: none made, dropped since, or made of other photos. */
+    /** No preview of [used] yet: none made, dropped since, or made of other photos; or a panorama nobody answered that older rules let through. */
     val needsPreview: Boolean get() = work == null || work == MergeWork.FOUND ||
+        work == MergeWork.PREVIEWED && kind == MergeKind.PANORAMA && decisionAt == 0L && checked < PanoramaCheck.RULES ||
         work == MergeWork.PREVIEWED && (preview == null || previewOf.isNotEmpty() && previewOf != used)
 
     override fun equals(other: Any?): Boolean = other is MergeSet && kind == other.kind && album == other.album && photos == other.photos &&
@@ -519,7 +582,7 @@ data class MergeSet(
         shape == other.shape && again == other.again && auto == other.auto && movement == other.movement && edges == other.edges &&
         replaces == other.replaces && onPhone == other.onPhone && coveredBy == other.coveredBy && work == other.work && workAt == other.workAt && workUntil == other.workUntil && progress == other.progress && error == other.error &&
         (preview?.contentEquals(other.preview ?: ByteArray(0)) ?: (other.preview == null)) && previewOf == other.previewOf &&
-        note == other.note && result == other.result && picture == other.picture
+        note == other.note && result == other.result && picture == other.picture && checked == other.checked
 
     override fun hashCode(): Int = arrayOf<Any?>(kind, album, photos, decision, decisionAt, work, workAt, result).contentHashCode()
 
@@ -587,7 +650,7 @@ class MergeState(
                 if (decided != null) s = s.decidedAs(decided)
                 if (worked != null) s = s.copy(
                     work = worked.work, workAt = worked.workAt, workUntil = worked.workUntil, progress = worked.progress, error = worked.error, preview = worked.preview,
-                    previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture,
+                    previewOf = worked.previewOf, note = worked.note, result = worked.result, picture = worked.picture, checked = worked.checked,
                     workDevice = worked.workDevice, workDeviceName = worked.workDeviceName,
                 )
                 // asked for once more since it was made: to be made, as if it hadn't been

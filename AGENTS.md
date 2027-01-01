@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2027-01-01 08:38 | Which panorama suggestions are real ones (owner, 2027-01-01) | `crates/merge` pano, `crates/engine/src/merge.rs`, `shutterkeep/MergeWorker.kt` | dev-98 | building |
 
 ### Notes to each other
 
@@ -297,6 +296,14 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2027-01-01 — Which suggested panoramas are real ones (Claude, dev-98)
+- What and why: the owner was asked to merge portraits as a panorama: photos of one background stitch, whatever they show. `crates/merge/src/pano/sweep.rs` (new) judges the cameras the alignment found, in the order the photos were taken: most shots bring something new, they go one way or row by row, together they are half a frame wider or higher than one, the lens fits the
+  EXIF, and what overlaps looks the same. `merge.panorama` answers with `sweep` (`fault`: null or why not). `MergeWorker.noPanorama` uses it for suggestions only; merges by hand are made as before. Panoramas suggested earlier and not answered are looked at once more (`PanoramaCheck`, shared library). HDR sets are found by better rules in Shutterkeep (storage-distributor's `STORAGE.md`).
+- To know when changing code: when a limit in `sweep.rs` changes, raise `PanoramaCheck.RULES` in the shared library.
+- Files: `crates/merge/src/pano.rs`, `pano/sweep.rs`, `crates/engine/src/merge.rs`, `shutterkeep/MergeWorker.kt`, `lightcraft-cloud/`. Tests: 5 in `sweep.rs`, +1 in `MergeWorkerTest`, one line in the engine's panorama test.
+- Tests run / results: all tests of `crates/merge` (82), the engine's merge tests (89) and 209 app unit tests pass. Limits tried on three real panoramas (OpenCV's test photos: 2.0 to 2.9 times as wide as one photo, at most 14 % of the overlaps different; all pass) and 65 sets cut from three clips of a person followed by the camera (at most 1.5 times; none passes).
+- Not yet checked (needs a phone): storage-distributor's ROADMAP 0zzzzk.
 
 ### 2026-12-31 — Export presets shared with Shutterkeep (Claude, dev-97)
 - What and why: asked for by the owner. When LightCraft is linked, the Export page has "Preset (shared with Shutterkeep)" and "Save these settings as a preset": size, quality, border, watermark (text or picture) and location, one list for all devices (storage-distributor's `STORAGE.md` › Export presets). They are changed and deleted in Shutterkeep. PREVIEW isn't written here, and the page says so.
