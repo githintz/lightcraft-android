@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2027-01-01 08:38 | Which panorama suggestions are real ones (owner, 2027-01-01) | `crates/merge` pano, `crates/engine/src/merge.rs`, `shutterkeep/MergeWorker.kt` | dev-98 | building |
 
 ### Notes to each other
 
