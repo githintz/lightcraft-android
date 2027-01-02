@@ -75,6 +75,7 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
+| Claude | 2027-01-02 01:40 | Merges and client album edits faster, nothing waits for anything else | `shutterkeep/*.kt`, `search/LookWorker.kt` | dev-100 | building |
 
 ### Notes to each other
 
