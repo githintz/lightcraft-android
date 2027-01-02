@@ -150,8 +150,7 @@ object BlobCrypto {
     /** Encrypt [plain] into [file], whole or not at all, a piece at a time: no encrypted copy of it in memory. */
     fun encryptTo(file: File, dataKey: Key, plain: ByteArray) {
         val sealed = EncryptingSource(dataKey, ByteArraySource(plain))
-        val tmp = File(file.parentFile, ".${file.name}.tmp")
-        tmp.outputStream().use { out ->
+        KeptFile.write(file) { out ->
             val piece = ByteArray(1 shl 18)
             var at = 0L
             while (at < sealed.size) {
@@ -161,7 +160,6 @@ object BlobCrypto {
                 at += n
             }
         }
-        DriveSync.replace(tmp, file)
     }
 
     fun decrypt(dataKey: Key, data: ByteArray, maxPlain: Long): ByteArray {

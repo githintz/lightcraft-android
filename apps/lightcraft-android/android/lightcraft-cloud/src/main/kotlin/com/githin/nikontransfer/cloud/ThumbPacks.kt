@@ -185,12 +185,7 @@ object ThumbPacks {
             if (!network) return null
             val bytes = runCatching { sync.fleet.restore(e) }.getOrNull() ?: return null
             val index = runCatching { Index.fromJson(bytes) }.getOrNull() ?: return null
-            if (kept != null) runCatching {
-                kept.parentFile?.mkdirs()
-                val tmp = File(kept.parentFile, kept.name + ".tmp")
-                tmp.writeBytes(BlobCrypto.encrypt(sync.fleet.dataKey, bytes))
-                if (!tmp.renameTo(kept)) tmp.delete()
-            }
+            if (kept != null) KeptFile.tryWrite(kept, BlobCrypto.encrypt(sync.fleet.dataKey, bytes))
             return index
         }
 

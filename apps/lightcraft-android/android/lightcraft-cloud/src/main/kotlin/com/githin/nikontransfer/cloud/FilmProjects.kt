@@ -194,11 +194,7 @@ class FilmBook(private val dir: File) {
             keep += name
             val file = File(dir, name)
             val bytes = file.takeIf { it.isFile }?.readBytes() ?: try {
-                sync.readFilmRecord(e.id).also { b ->
-                    val tmp = File(dir, "$name.tmp")
-                    tmp.writeBytes(b)
-                    tmp.renameTo(file)
-                }
+                sync.readFilmRecord(e.id).also { KeptFile.tryWrite(file, it) }
             } catch (_: CloudException) {
                 DriveSync.filmKeyOf(e.id)?.let(missing::add)
                 continue

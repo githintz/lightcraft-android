@@ -298,6 +298,11 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2027-01-02 — Shared library synced again (Claude, no build)
+- What and why: files kept on the phone are written by one thread at a time, whole or not at all (`KeptFile.kt`), so that two parts of the app saving the same file at once don't get in each other's way. Found in Shutterkeep (storage-distributor's log). Use `KeptFile` for new files this app keeps. No code of this app changed.
+- Files: `lightcraft-cloud/` (sync).
+- Tests run / results: lightcraft-cloud passes, the app compiles.
+
 ### 2027-01-02 — Shared library synced (Claude, no build)
 - What and why: the talk between Shutterkeep and FilmCraft about videos for client albums (`FilmTalk.kt`, `SealedTalk.kt`, new keys in `ClientAlbums.kt`; storage-distributor's log). `LookTalk` uses the shared sealing now; what it says is the same. Nothing in this app changed.
 - Files: `lightcraft-cloud/` (sync).

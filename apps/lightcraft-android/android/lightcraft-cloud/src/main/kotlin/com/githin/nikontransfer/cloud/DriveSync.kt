@@ -5,9 +5,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 
 /** Where uploads go in the drive and how they're stored. */
@@ -2425,19 +2422,6 @@ class DriveSync private constructor(
             return "$base (${System.currentTimeMillis()})$ext"
         }
 
-        internal fun writeAtomic(f: File, data: ByteArray) {
-            val tmp = File(f.parentFile, ".${f.name}.tmp")
-            tmp.writeBytes(data)
-            replace(tmp, f)
-        }
-
-        /** [tmp] in the place of [f], in one step. */
-        internal fun replace(tmp: File, f: File) {
-            try {
-                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        }
+        internal fun writeAtomic(f: File, data: ByteArray) = KeptFile.write(f, data)
     }
 }

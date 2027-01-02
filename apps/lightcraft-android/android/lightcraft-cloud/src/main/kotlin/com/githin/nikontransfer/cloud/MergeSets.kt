@@ -762,12 +762,7 @@ class MergeBook(internal val sync: DriveSync, private val deviceName: String, pr
 
     private fun keep(id: String, data: ByteArray) {
         val f = file(id) ?: return
-        runCatching {
-            f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeBytes(BlobCrypto.encrypt(sync.fleet.dataKey, data))
-            if (!tmp.renameTo(f)) tmp.delete()
-        }
+        KeptFile.tryWrite(f, BlobCrypto.encrypt(sync.fleet.dataKey, data))
     }
 
     fun state(): MergeState = MergeState.of(records())

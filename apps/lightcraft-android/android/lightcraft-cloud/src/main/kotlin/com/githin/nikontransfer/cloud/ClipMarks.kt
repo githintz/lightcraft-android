@@ -85,11 +85,7 @@ object ClipMarks {
             keep += name
             val file = File(dir, name)
             val bytes = file.takeIf { it.isFile }?.readBytes() ?: try {
-                sync.readClipRecord(e.id).also { b ->
-                    val tmp = File(dir, "$name.tmp")
-                    tmp.writeBytes(b)
-                    tmp.renameTo(file)
-                }
+                sync.readClipRecord(e.id).also { KeptFile.tryWrite(file, it) }
             } catch (_: CloudException) {
                 return@mapNotNull null
             }
