@@ -23,6 +23,7 @@ class LightcraftApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppLog.start(this)
+        ai.storyteller.lightcraft.shutterkeep.Awake.clearLeftOver(this)
         ai.storyteller.lightcraft.ui.Lk.load(this)
     }
 

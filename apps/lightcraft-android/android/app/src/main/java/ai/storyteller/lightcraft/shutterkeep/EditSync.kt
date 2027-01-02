@@ -1,5 +1,6 @@
 package ai.storyteller.lightcraft.shutterkeep
 
+import ai.storyteller.lightcraft.engine.AppLog
 import ai.storyteller.lightcraft.core.PhotoEdit
 import ai.storyteller.lightcraft.core.PhotoFlag
 import ai.storyteller.lightcraft.core.PhotoInfo
@@ -111,6 +112,7 @@ object EditSync {
         val wanted = (only ?: touched?.map { it.toLong() })?.toSet()
         val photos = CloudLibrary.records(app).all().values.filter { !it.removed && (wanted == null || it.photo in wanted) }
         var queued = 0
+        var marks = 0
         try {
             // a few hundred photos per call into the engine, not one each (a large library has tens of thousands)
             for (chunk in photos.chunked(COLLECT_CHUNK)) {
@@ -130,6 +132,11 @@ object EditSync {
                     val now = System.currentTimeMillis()
                     // Pick/Reject and stars also go to Shutterkeep's culling marks
                     CullSync.noteLocal(app, r.entry, fields.flag, fields.rating, now)
+                    if (fields.onlyMarks && (st == null || st.modified == 0L)) {
+                        states.put(r.entry, EditState(sig, 0))
+                        marks++
+                        continue
+                    }
                     // when the settings changed, if that is known and after what was in effect; else now
                     val modified = developModified(info)?.takeIf { fields.edited && it > (st?.modified ?: 0) && it <= now } ?: now
                     // the look shown in Shutterkeep: the main variant's
@@ -154,7 +161,7 @@ object EditSync {
             states.flush()
         }
         if (only == null) collectedAt = engine to revision
-        if (queued > 0) EditWorker.schedule(app)
+        if (queued > 0 || (marks > 0 && CullSync.waiting(app) > 0)) EditWorker.schedule(app)
         return queued
     }
 
@@ -307,7 +314,8 @@ object EditSync {
                 EditStep.Keep -> Unit
                 is EditStep.Take -> {
                     val id = r.photo.toULong()
-                    val ok = runCatching { engine.command { applyEdit(id, step.record.fields.toEdit(), "From ${step.record.deviceName}") } }
+                    val taken = step.record.fields.marked(CullSync.agreed(app, r.entry), step.record.modified)
+                    val ok = runCatching { engine.command { applyEdit(id, taken.toEdit(), "From ${step.record.deviceName}") } }
                         .onFailure { Log.w(TAG, "edit from ${step.record.device} not taken", it) }
                         .isSuccess
                     if (ok) {
@@ -366,27 +374,30 @@ object EditSync {
         repeat(5) {
             val files = outDir(context).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
             if (files.isEmpty()) return sent
-            val written = files.mapNotNull { f ->
+            val began = System.currentTimeMillis()
+            val records = files.mapNotNull { f ->
                 val id = f.name.removeSuffix(".json")
                 if (!id.startsWith(DriveSync.EDIT_PREFIX)) {
                     f.delete()
                     return@mapNotNull null
                 }
                 val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@mapNotNull null
-                // the pixels of removed objects first: a record never names what isn't there
-                val record = EditRecord.decode(bytes)
-                record?.let { KeptPixels.store(sync, it, KeptPixels.folder(context)) }
-                sync.writeEditRecord(id, bytes)
-                record?.let { r ->
-                    runCatching { KeptPixels.tidy(sync, r, File(Shutterkeep.dir(context), "removals-unused.json")) }
-                        .onFailure { Log.i(TAG, "unused pixels stay for now: $it") }
-                }
-                f to bytes
+                Triple(f, id, bytes)
+            }
+            // the pixels of removed objects first: a record never names what isn't there
+            val decoded = records.associate { (_, id, bytes) -> id to EditRecord.decode(bytes) }
+            decoded.values.forEach { r -> r?.let { KeptPixels.store(sync, it, KeptPixels.folder(context)) } }
+            val stored = sync.writeEditRecords(records.associate { (_, id, bytes) -> id to bytes })
+            for (id in stored) decoded[id]?.let { r ->
+                runCatching { KeptPixels.tidy(sync, r, File(Shutterkeep.dir(context), "removals-unused.json")) }
+                    .onFailure { Log.i(TAG, "unused pixels stay for now: $it") }
             }
             sync.save()
             // a record written again meanwhile stays for the next round
-            for ((f, bytes) in written) if (runCatching { f.readBytes() }.getOrNull()?.contentEquals(bytes) == true) f.delete()
-            sent += written.size
+            for ((f, id, bytes) in records) if (id in stored && runCatching { f.readBytes() }.getOrNull()?.contentEquals(bytes) == true) f.delete()
+            sent += stored.size
+            if (stored.size >= 10) AppLog.pictures.note("(background) ${stored.size} edits sent in ${(System.currentTimeMillis() - began) / 1000} s")
+            if (stored.size < records.size) throw CloudException.Transient("${records.size - stored.size} edits couldn't be sent just now")
         }
         return sent
     }

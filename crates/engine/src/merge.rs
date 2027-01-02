@@ -93,6 +93,17 @@ impl MergeKind {
             _ => 2,
         }
     }
+
+    /// The long edge to read `n` photos of `w` × `h` at so that this merge of them stays within `room` bytes.
+    pub(crate) fn edge_in_memory(&self, n: usize, w: usize, h: usize, room: f64) -> Option<usize> {
+        let stitched = match self {
+            MergeKind::Hdr { .. } => return edge_in_memory(n, w, h, room),
+            MergeKind::Panorama { .. } => n,
+            // its brackets are merged first, then half of the photos at most are stitched
+            MergeKind::HdrPanorama { bracket, .. } => n / (*bracket).max(2),
+        };
+        [edge_in_memory(n, w, h, room), pano_edge_in_memory(stitched, w, h, room)].into_iter().flatten().min()
+    }
 }
 
 /// Options that apply after the merge.
@@ -275,7 +286,7 @@ impl MergeJob {
             if i == 0
                 && self.preview.is_none()
                 && let Some(room) = room
-                && let Some(edge) = edge_in_memory(n, f.width(), f.height(), room as f64)
+                && let Some(edge) = self.kind.edge_in_memory(n, f.width(), f.height(), room as f64)
             {
                 held.store(edge, Relaxed);
                 found.smaller.store(true, Relaxed);
@@ -354,7 +365,11 @@ impl MergeJob {
         // rather than not at all
         let room = if self.memory.is_none() { crate::memory::room_now(self.finish.careful) } else { None };
         let memory = match room {
-            Some(_) => Memory { known: false, ..merge_room(crate::memory::total_ram(), None, crate::memory::budget()) },
+            // (joining them is held to the same room: it took all it liked, and a phone closed the app)
+            Some(room) => {
+                let all = merge_room(crate::memory::total_ram(), None, crate::memory::budget());
+                Memory { known: false, bytes: all.bytes.min(room as f64), ..all }
+            }
             None => self.memory.unwrap_or_else(Memory::of_this_computer),
         };
         // planned before anything is decoded: it runs as it is, with smaller frames (panoramas), or
@@ -669,6 +684,8 @@ pub(crate) fn size_limit(asked: f64, fit: f64, native: f64, megapixels: f64) -> 
 /// photos freed, peaks at [`PANO_BLEND_BYTES`]. Writing the DNG takes less than either.
 const PANO_TILE_BYTES: f64 = 36.0;
 const PANO_BLEND_BYTES: f64 = 68.0;
+/// How many of its photos' pixels a panorama is taken to have, before it is stitched ([`pano_edge_in_memory`]).
+const PANO_SHARE: f64 = 0.5;
 
 /// What a merge may use of the computer's memory ([`crate::memory::total_ram`]: a cgroup's memory
 /// limit when smaller): three quarters of it (the rest is the system's and the other apps'), less
@@ -699,6 +716,20 @@ pub(crate) fn edge_in_memory(n: usize, w: usize, h: usize, room: f64) -> Option<
     let merging = room / ((photos + 1.0) * 12.0 * px);
     let reading = (room - SHRINK_BYTES * px) / ((photos - 1.0).max(1.0) * 12.0 * px);
     let scale = merging.min(reading).max(0.0).sqrt().clamp(MIN_SCALE, 1.0);
+    Some((w.max(h) as f64 * scale) as usize)
+}
+
+/// As [`edge_in_memory`], for `n` photos that are stitched: beside the photos there is the panorama, taken as
+/// [`PANO_SHARE`] of their pixels (photos of a panorama overlap by a third or more; one that turns out larger is
+/// held to the memory by [`fit_decoded`]).
+pub(crate) fn pano_edge_in_memory(n: usize, w: usize, h: usize, room: f64) -> Option<usize> {
+    let px = (n * w * h) as f64;
+    let room = room - MERGE_EXTRA_BYTES;
+    let each = (FRAME_BYTES + PANO_SHARE * PANO_TILE_BYTES).max(PANO_SHARE * PANO_BLEND_BYTES);
+    if each * px <= room {
+        return None;
+    }
+    let scale = (room / (each * px)).max(0.0).sqrt().clamp(MIN_SCALE, 1.0);
     Some((w.max(h) as f64 * scale) as usize)
 }
 

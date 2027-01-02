@@ -75,7 +75,6 @@ branch on GitHub are all they share. So say what you are doing **before** you do
 
 | Agent | Since (UTC) | What | Files or parts | Version | State |
 |---|---|---|---|---|---|
-| Claude | 2027-01-02 01:40 | Merges and client album edits faster, nothing waits for anything else | `shutterkeep/*.kt`, `search/LookWorker.kt` | dev-100 | building |
 
 ### Notes to each other
 
@@ -167,6 +166,7 @@ User-facing description: `docs/shutterkeep.md`. Plan and design: storage-distrib
 | `SharedExports.kt` (+ `ui/ExportSheet.kt` `SharedPresets`) | export presets kept in the Shutterkeep library, the same on every device: chosen and saved on the Export page (`exportChoiceOf`, `copyFileOf`). `WatermarkChoice.exact` draws a shared watermark as Shutterkeep does until it is changed here |
 | `Looks.kt`, `LookDesk.kt` | presets for Shutterkeep's rolling client albums: `LookProvider` (`<package>.looks`, exported; every question and answer is sealed with a key made from the library's, `LookTalk`), `LookWorker` (downloads and develops the photos asked for, in a temporary library of its own, notification 5109), `LookDesk` (the list and the JPEGs until Shutterkeep has fetched them) |
 | `PhotoStacks.kt` (+ `ui/StackChips.kt`) | merges and RAW+JPG pairs as one tile: made at each refresh from the media list and the merge records, kept in `shutterkeep/stacks.bin`; `arrange` folds a view's list |
+| `Awake.kt` | the phone kept awake during work, the exemption from Android's battery saving, notices left behind |
 | `HandMerge.kt` (+ `ui/MergeDesk.kt`, `ui/MergePage.kt`) | HDRs and panoramas by hand: which library photos were chosen and what fits them (`choose`, `offer`), what can't be merged (`MergeFit`), previews in a scratch library of the page's own (`Table`), and `start`, `stop`, `retry`, `undo`: shown at once over the library's records (`laidOver`), written behind. The rules are the shared library's `HandMerges`; `MergeWorker` makes the merge, `PhotoStacks.pending` is its tile |
 | `EditedFiles.kt`, `BatchSaveWorker.kt` | which photos have their edit saved as a file (the Edits tab lists the others); saving several photos as files in the background, one after the other |
 | `CullSync.kt` | Pick/Reject and stars shared with Shutterkeep's Clean up through the library's culling marks (`meta.folders` › `cull`): `CullState` (kept in `shutterkeep/cull.json`: marks agreed with the library, marks waiting to be saved), sent by `EditWorker` or the refresh, taken in at each refresh; the later change wins |
@@ -297,6 +297,16 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Tests run / results:
 - Not yet checked (needs a phone):
 ```
+
+### 2027-01-02 — Merges and client album edits: nothing waits for anything else (Claude, dev-100)
+- What and why: the owner's log: a panorama of 11 photos took the night and the morning, and five edits for a client album waited behind it. What the log showed, and what is done: (1) Joining a panorama took all the memory it liked (3.9 GB with 2.7 free), and Android closed LightCraft. The engine holds the joining to what is free too, and reads the photos as large as that allows (`MergeKind::edge_in_memory`, `pano_edge_in_memory`).
+  (2) Started again with the screen off, the phone slept between two requests (one took half an hour): work runs inside `Awake.during` (a wake lock), and **Settings › Finish work with the screen off** asks Android for the exemption that gives it the network then. (3) All merge records were read again at each start, one by one (90 s): kept on the phone, encrypted (`merge-records`, wiped with the link), and read eight at once.
+  (4) Picks and stars set in Shutterkeep were sent back as one edit record for each photo (430, 8 minutes, holding the library): a photo that was never edited needs no record (`EditFields.onlyMarks`, `EditState(sig, 0)`). Records are sent six at once. (5) Files went up while holding the library: `CloudLibrary.sending` doesn't, and the DNG of a merge goes up after the next piece of work may begin.
+  (6) `ClientEditsWorker` is a line now: one photo is fetched while one is developed and one is sent, and Shutterkeep hears of each file as it comes, not of four together. (7) Notices left behind are taken away at the start (`Awake.clearLeftOver`), merges say how far they are, and photos without a small picture no longer bring up "Looking at your photos".
+- To know when changing code: never upload inside `withLibrary`; use `CloudLibrary.sending`, and note the result in `withLibrary` afterwards. `MergeWorker.runs` is for work that holds full-size photos in memory, not for sending. A long job runs inside `Awake.during`.
+- Files: `shutterkeep/Awake.kt` (new), `ClientEditsWorker.kt`, `MergeWorker.kt`, `SaveWorker.kt`, `EditWorker.kt`, `EditSync.kt`, `CloudEdits.kt`, `CullSync.kt`, `CloudLibrary.kt`, `Shutterkeep.kt`, `search/LookWorker.kt`, `ui/SettingsTab.kt`, `LightcraftApplication.kt`, `AndroidManifest.xml`, `crates/engine/src/merge.rs`, `lightcraft-cloud/` (sync). Tests: +1 in `CloudEditsTest`, +1 in the engine's merge tests.
+- Tests run / results: the app's unit tests and the engine's merge tests pass. Six photos of 24 megapixels with 2 GB allowed: 2.0 GB used (3.8 before), 26 megapixels instead of 55. In a scratch copy with Robolectric and the real engine (not committed): merging by hand, edits between two devices, two client albums waiting for the same edits, the connection lost halfway (what was sent stays, only the rest is made again), the settings row for the phone.
+- Not yet checked (needs phone): ROADMAP 0zzzzp of storage-distributor; how much quicker it is there. A very large panorama comes out smaller when the phone has little memory free.
 
 ### 2027-01-02 — Steady colours when swiping, trying presets, the merge page, panoramas at once (Claude, dev-99)
 - What and why: the owner's two videos and their log. (1) After an edit, swiping away and back showed the photo with older colours (teal) until it opened: `vm.photos` learns of edits only when the editor closes. `asNow` keeps what the photos just left look like now, `swipeLook` asks the engine for a photo's present edits,

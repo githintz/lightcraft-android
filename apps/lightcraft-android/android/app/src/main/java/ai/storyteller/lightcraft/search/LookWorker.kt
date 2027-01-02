@@ -81,6 +81,7 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.failure()
         } finally {
             PhotoSearch.update(app) { it.copy(working = false) }
+            runCatching { app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION) }
             running.unlock()
         }
     }
@@ -171,18 +172,25 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private suspend fun look(list: SeenList, of: Int, todo: List<Todo>): Boolean {
         val only = PhotoSearch.now(app).onlyCharging
         if (!may(todo.size, only)) return false
+        // those without a small picture on the phone can't be looked at (they are when it comes): nothing to show or to wait for
+        val (here, missing) = todo.partition { it.photo != null || it.entry?.let { e -> CloudLibrary.smallFile(app, e).isFile || CloudLibrary.previewFile(app, e).isFile } == true }
+        val seenBefore = of - todo.size
+        if (here.isEmpty()) {
+            tell(list, of - missing.size, seenBefore)
+            return true
+        }
         PhotoSearch.update(app) { it.copy(working = true) }
-        foreground(info("Looking at your photos", list.size.toLong(), of.toLong()))
+        foreground(info("Looking at your photos", seenBefore.toLong(), (of - missing.size).toLong()))
         val started = System.currentTimeMillis()
-        var seen = of - todo.size
-        var without = 0
+        var seen = seenBefore
+        var without = missing.size
         var looked = 0
         var told = 0L
         PictureReader(SearchFiles.file(app, SearchFiles.PICTURES), PhotoSearch.threads()).use { model ->
-            for (batch in todo.chunked(BATCH)) {
+            for (batch in here.chunked(BATCH)) {
                 coroutineContext.ensureActive()
                 if (!going()) return true
-                if (looked % (BATCH * 16) == 0 && !may(todo.size - looked - without, PhotoSearch.now(app).onlyCharging)) return false
+                if (looked % (BATCH * 16) == 0 && !may(here.size - looked, PhotoSearch.now(app).onlyCharging)) return false
                 coolDown()
                 val pictures = coroutineScope { batch.map { t -> async { t to picture(t) } }.awaitAll() }.mapNotNull { (t, p) -> p?.let { t to it } }
                 without += batch.size - pictures.size
@@ -196,8 +204,8 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 val now = System.currentTimeMillis()
                 if (now - told > 1_000) {
                     told = now
-                    PhotoSearch.update(app) { it.copy(seen = seen, of = of, waits = null) }
-                    show("Looking at your photos", seen.toLong(), of.toLong())
+                    PhotoSearch.update(app) { it.copy(seen = seen, of = of - missing.size, waits = null) }
+                    show("Looking at your photos", seen.toLong(), (of - missing.size).toLong())
                 }
                 if (looked % SHARE_MANY < pictures.size && PhotoSearch.now(app).inLibrary) quietly("keeping the list in the library") { share(list, atLeast = SHARE_MANY / 2) }
             }
@@ -240,7 +248,8 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } ?: t.photo?.let { p ->
             TileStore.read(app, p)?.asAndroidBitmap() ?: run {
                 val engine = (app as LightcraftApplication).engine.await().getOrNull() ?: return@run null
-                withContext(engine.thumbnails) { engine.session.renderThumbnail(p.id, 256u).toImageBitmap() }.asAndroidBitmap()
+                // (not behind something long the engine is at: with the next look)
+                withTimeoutOrNull(PICTURE_MS) { withContext(engine.thumbnails) { engine.session.renderThumbnail(p.id, 256u).toImageBitmap() }.asAndroidBitmap() }
             }
         } ?: return null
         val s = fit(b)
@@ -325,6 +334,7 @@ class LookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val NOTIFICATION = 5112
         private const val CHANNEL = "photo-search"
         private const val BATCH = 4
+        private const val PICTURE_MS = 30_000L
 
         /** So many new photos are looked at right away, on battery too. */
         const val FEW = 300

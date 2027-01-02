@@ -13,7 +13,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
@@ -717,10 +719,12 @@ enum class MergeStep { PREVIEW, MERGE, FORGET_PREVIEW }
 /**
  * Merge records read and written through a library session: the records already read are kept (by
  * content), so a refresh reads only the ones another device changed. [deviceName] names this phone
- * in its records ("Merged on Pixel 8").
+ * in its records ("Merged on Pixel 8"). With a folder [keep], what was read is kept there too
+ * (encrypted with the library's key), so an app that was closed doesn't read every record again:
+ * each holds a preview, and a library has hundreds of them.
  */
-class MergeBook(internal val sync: DriveSync, private val deviceName: String) {
-    private val kept = HashMap<String, Pair<ContentId, MergeRecord?>>()
+class MergeBook(internal val sync: DriveSync, private val deviceName: String, private val keep: File? = null) {
+    private val kept = ConcurrentHashMap<String, Pair<ContentId, MergeRecord?>>()
 
     val device: String get() = sync.fleet.device
 
@@ -729,7 +733,9 @@ class MergeBook(internal val sync: DriveSync, private val deviceName: String) {
     fun records(): List<MergeRecord> {
         val entries = sync.mergeRecords()
         val ids = entries.mapTo(HashSet()) { it.id }
-        kept.keys.retainAll(ids)
+        (kept.keys - ids).forEach { kept.remove(it); file(it)?.delete() }
+        // those that changed are read several at once: one by one, each takes the time of a request
+        LocalManifest.parallel(entries.filter { it.content != null && kept[it.id]?.first != it.content }, READS) { read(it) }
         return entries.mapNotNull(::read)
     }
 
@@ -737,9 +743,31 @@ class MergeBook(internal val sync: DriveSync, private val deviceName: String) {
         val content = e.content ?: return null
         val had = kept[e.id]
         if (had != null && had.first == content) return had.second
-        val r = runCatching { MergeRecord.decode(sync.readMergeRecord(e.id)) }.getOrElse { if (it is CloudException.NotFound) null else throw it }
+        val data = onPhone(e.id, content) ?: try {
+            sync.readMergeRecord(e.id).also { keep(e.id, it) }
+        } catch (x: CloudException.NotFound) {
+            null
+        }
+        val r = data?.let(MergeRecord::decode)
         kept[e.id] = content to r
         return r
+    }
+
+    private fun file(id: String): File? = keep?.let { File(it, hex(sha256(id.toByteArray(Charsets.UTF_8))).take(32) + ".enc") }
+
+    /** Record [id] as kept on the phone, when it still holds [content]. */
+    private fun onPhone(id: String, content: ContentId): ByteArray? = file(id)?.takeIf { it.isFile }?.let { f ->
+        runCatching { BlobCrypto.decrypt(sync.fleet.dataKey, f.readBytes(), DriveSync.EDIT_MAX.toLong()) }.getOrNull()?.takeIf { ContentId.of(it) == content }
+    }
+
+    private fun keep(id: String, data: ByteArray) {
+        val f = file(id) ?: return
+        runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeBytes(BlobCrypto.encrypt(sync.fleet.dataKey, data))
+            if (!tmp.renameTo(f)) tmp.delete()
+        }
     }
 
     fun state(): MergeState = MergeState.of(records())
@@ -765,7 +793,15 @@ class MergeBook(internal val sync: DriveSync, private val deviceName: String) {
 
     private fun write(r: MergeRecord) {
         val data = r.encode()
-        sync.writeMergeRecord(DriveSync.mergeRecordId(r.key, device), data)
-        synchronized(this) { kept.remove(DriveSync.mergeRecordId(r.key, device)) }
+        val id = DriveSync.mergeRecordId(r.key, device)
+        sync.writeMergeRecord(id, data)
+        // (as it was written: not read back from the accounts)
+        keep(id, data)
+        kept[id] = ContentId.of(data) to MergeRecord.decode(data)
+    }
+
+    private companion object {
+        /** Records read at once. */
+        const val READS = 8
     }
 }

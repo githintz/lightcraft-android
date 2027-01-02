@@ -34,6 +34,16 @@ data class EditFields(
     val mainAt: Long = 0,
 ) {
     /**
+     * Nothing but Pick/Reject and stars: those are in the library's own marks ([CullSync]), so a photo
+     * never edited needs no record of its own for them (a few hundred marked in Shutterkeep came back
+     * as a few hundred files, one by one).
+     */
+    val onlyMarks: Boolean get() = !edited && label == null && variants.isEmpty() && variant == null && main == null
+
+    /** These settings with the library's later [mark] of the photo (an edit record may be older than its marks). */
+    fun marked(mark: Mark?, recordAt: Long): EditFields = if (mark != null && mark.modified > recordAt) copy(rating = mark.rating, flag = mark.flag) else this
+
+    /**
      * What changes when the user changes the photo. A photo never edited counts by its rating, flag
      * and label only, so settings LightCraft gives it itself (an import's, once its original
      * arrives) are never sent as an edit.

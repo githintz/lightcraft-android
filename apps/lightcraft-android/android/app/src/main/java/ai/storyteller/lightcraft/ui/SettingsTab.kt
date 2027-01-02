@@ -3,6 +3,7 @@ package ai.storyteller.lightcraft.ui
 import ai.storyteller.lightcraft.core.rawAddOn
 import ai.storyteller.lightcraft.search.PhotoSearch
 import ai.storyteller.lightcraft.shutterkeep.BatchSaveWorker
+import ai.storyteller.lightcraft.shutterkeep.Awake
 import ai.storyteller.lightcraft.shutterkeep.CloudLibrary
 import ai.storyteller.lightcraft.shutterkeep.EditSync
 import ai.storyteller.lightcraft.shutterkeep.ImportWorker
@@ -11,6 +12,11 @@ import ai.storyteller.lightcraft.shutterkeep.LibraryWorker
 import ai.storyteller.lightcraft.shutterkeep.MergeWorker
 import ai.storyteller.lightcraft.shutterkeep.Shutterkeep
 import android.text.format.DateUtils
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -119,6 +125,17 @@ fun SettingsTab(vm: AppViewModel, page: String?, onPage: (String?) -> Unit) {
                             // sets waiting for the charger start now
                             MergeWorker.schedule(context)
                         }
+                        var free by remember { mutableStateOf(Awake.unrestricted(context)) }
+                        val ask = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { free = Awake.unrestricted(context) }
+                        LkRow(
+                            LkIcon.Phone, "Finish work with the screen off",
+                            if (free) "Allowed" else "Android may stop merges and saves halfway. Tap to allow LightCraft to finish them",
+                            chevron = !free,
+                            onClick = if (free) null else ({
+                                runCatching { ask.launch(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))) }
+                                    .onFailure { runCatching { ask.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }
+                            }),
+                        )
                     }
                     Group("How it looks") {
                         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {

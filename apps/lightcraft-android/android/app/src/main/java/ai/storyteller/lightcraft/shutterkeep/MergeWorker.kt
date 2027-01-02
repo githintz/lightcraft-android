@@ -85,9 +85,11 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val soon = !inputData.getBoolean(CHARGING, false)
         if (soon) going = true
         try {
-            return work()
+            return Awake.during(applicationContext, "merges") { work() }
         } finally {
             if (soon) going = false
+            // (one shown without Android's own, which takes its away by itself)
+            if (!going) runCatching { applicationContext.getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION) }
         }
     }
 
@@ -108,7 +110,10 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             var serverUntil = 0L
             // each set chosen and made in one turn: the run waiting for the charger and the usual one never
             // make the same one, and photos for a client are developed in between
-            while (done < MAX_PER_RUN && !isStopped && runs.withLock {
+            while (done < MAX_PER_RUN && !isStopped) {
+                // merged, only its full-size file is left to send: minutes of uploading, which keep nobody waiting
+                var toSend: Pair<String, MergeSet>? = null
+                val more = runs.withLock {
                 // looked at again before each set: the phone may have been plugged in, or run low
                 val power = power(app)
                 val anyTime = !LibrarySettings.get(app).mergeCharging
@@ -121,6 +126,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     if (done == 0) log("${state.sets.size} sets in the library: " + state.sets.values.groupingBy { it.work?.tag ?: "found" }.eachCount().entries.joinToString { "${it.value} ${it.key}" })
                     serverUntil = 0L
                     val steps = state.sets.mapNotNull { (key, found) ->
+                        if (key in sending) return@mapNotNull null
                         val s = when {
                             cutOff(found, b.device) -> found.copy(work = MergeWork.PREVIEWED)
                             triedBeforeCameraJpegs(found) -> found.copy(work = MergeWork.FOUND)
@@ -162,11 +168,14 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     MergeStep.FORGET_PREVIEW -> write(app, key) { it.copy(preview = null, previewOf = emptyList(), workAt = now()) }
                         .also { File(cacheDir(app), key).deleteRecursively() }
                     MergeStep.PREVIEW -> preview(app, key, set)
-                    MergeStep.MERGE -> merge(app, key, set)
+                    MergeStep.MERGE -> if (Made.pictured(File(cacheDir(app), key)) && sending.add(key)) toSend = key to set else merge(app, key, set)
                 }
                 done++
                 true
-            }) Unit
+                }
+                toSend?.let { (key, set) -> try { merge(app, key, set) } finally { sending -= key } }
+                if (!more) break
+            }
             if (done >= MAX_PER_RUN) schedule(app)
             if (waitingForCharger) {
                 log("sets to merge wait for the charger (battery at ${power(app).percent} %)")
@@ -267,7 +276,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + MERGING_MS, progress = 0.0, error = null, picture = null, result = null) }
         saving(app, key, name, set.auto != null) {
             val made = Made.read(File(cacheDir(app), key), set) ?: run {
-                val files = originals(app, key, used)
+                val files = originals(app, key, used) { n -> notify(app, "Getting the photos for $name", n, used.size) }
+                notify(app, "Merging $name")
                 // what an earlier try left beside them
                 files.first().parentFile?.listFiles()?.filter { it !in files }?.forEach { it.delete() }
                 log("full size: $name: its photos are here after ${(now() - began) / 1000} s")
@@ -281,16 +291,15 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 }
             }
             currentCoroutineContext().ensureActive()
+            notify(app, "Saving the picture of $name")
             if (!wanted(app, key, name, made)) return@saving
             log("full size: $name merged after ${(now() - began) / 1000} s, ${made.dng.length() / 1_000_000} MB DNG, ${made.memory ?: "?"} MB of memory at most; saving")
-            val picture = CloudLibrary.withLibrary(app) { sync ->
-                val r = sync.uploadEdited(used.first(), PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options)
+            val r = CloudLibrary.sending(app) { sync -> sync.uploadEdited(used.first(), PhotoFile(made.jpeg.name, FileSource(made.jpeg), LocalDate.now()), Shutterkeep.options) }
+            val picture = r.entryId
+            write(app, key, before = { sync ->
                 saved(sync, r, made)
-                sync.save()
-                r.entryId
-            }
-            made.pictureSaved(picture)
-            write(app, key) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + SAVING_MS, progress = 0.5, picture = picture, note = made.note) }
+                made.pictureSaved(picture)
+            }) { it.copy(work = MergeWork.MERGING, workAt = now(), workUntil = now() + SAVING_MS, progress = 0.5, picture = picture, note = made.note) }
             log("full size: $name: its picture is saved after ${(now() - began) / 1000} s")
         }
     }
@@ -300,10 +309,21 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val mb = made.dng.length() / 1_000_000
         if (!wanted(app, key, name, made)) return
         notify(app, "Saving the full-size file of $name ($mb MB)")
+        var told = 0L
+        val r = CloudLibrary.sending(app) { sync ->
+            sync.uploadMerged(used.first(), PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options, onProgress = { phase, sent, total ->
+                if (phase == "Uploading" && now() - told > 1_000) {
+                    told = now()
+                    notify(app, "Saving the full-size file of $name ($mb MB)", (sent / 1000).toInt(), (total / 1000).toInt())
+                }
+            })
+        }
         val (result, saved) = CloudLibrary.withLibrary(app) { sync ->
-            // (asked again: between two turns it may have been stopped)
-            if (HandMerge.stopped(key) || !HandMerges(book(sync)).mine(key)) return@withLibrary null
-            val r = sync.uploadMerged(used.first(), PhotoFile(made.dng.name, FileSource(made.dng), LocalDate.now()), Shutterkeep.options)
+            // (asked again: while it was sent it may have been stopped)
+            if (HandMerge.stopped(key) || !HandMerges(book(sync)).mine(key)) {
+                if (r is UploadResult.Stored) sync.trash(listOf(r.entryId))
+                return@withLibrary null
+            }
             // the DNG has no picture inside: its thumbnails come from the JPEG
             saved(sync, r, made)
             val b = book(sync)
@@ -393,7 +413,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     /** Merge [files] full size (at most [edge] long; [careful]: with no more memory than is free now), and keep the result in the set's cache until it's saved. */
     private fun makeFull(app: Context, key: String, set: MergeSet, files: List<File>, edge: Int?, careful: Boolean): Made = withSession(app, key) { session ->
         val ids = files.map { importOne(session, it) }
+        val began = now()
         val info = Json.parseToJsonElement(session.execute(command(set), params(set, ids, preview = null, maxEdge = edge, careful = careful).toString())).jsonObject
+        log("full size: ${files.size} photos joined in ${(now() - began) / 1000} s${if (info["smaller"]?.jsonPrimitive?.content == "true") ", from smaller ones" else ""}")
         val id = info["id"]?.jsonPrimitive?.longOrNull ?: error("the merge made no file")
         val path = info["path"]?.jsonPrimitive?.content ?: error("the merge made no file")
         val out = session.export(id.toULong(), """{"format":"jpeg","quality":90,"longEdge":$PICTURE_EDGE}""")
@@ -406,11 +428,13 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
     private fun what(set: MergeSet) = if (set.kind == MergeKind.HDR) "an HDR" else "a panorama"
 
-    private suspend fun write(app: Context, key: String, change: (MergeSet) -> MergeSet) {
+    /** Note [change] in this device's record of set [key], with what [before] adds to the library. */
+    private suspend fun write(app: Context, key: String, before: (com.githin.nikontransfer.cloud.DriveSync) -> Unit = {}, change: (MergeSet) -> MergeSet) {
         CloudLibrary.withLibrary(app) { sync ->
+            before(sync)
             val b = book(sync)
             // (stopped a moment ago, and not in the library yet)
-            if (HandMerge.stopped(key)) return@withLibrary
+            if (HandMerge.stopped(key)) return@withLibrary sync.save()
             b.writeSet(key, change(b.working(key) ?: return@withLibrary))
             sync.save()
             HandMerge.changed(app, sync)
@@ -432,6 +456,8 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         /** Held by whatever develops full-size photos in the background (also [ClientEditsWorker]). */
         internal val runs = Mutex()
+        /** Sets whose full-size file is being sent now, outside [runs]. */
+        private val sending: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         /** The usual run (not the one waiting for the charger) is working now. */
         @Volatile private var going = false
 
@@ -529,7 +555,7 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         @Synchronized
         internal fun book(sync: com.githin.nikontransfer.cloud.DriveSync): MergeBook =
-            books?.takeIf { it.first === sync }?.second ?: MergeBook(sync, "LightCraft on ${android.os.Build.MODEL}".take(80)).also { books = sync to it }
+            books?.takeIf { it.first === sync }?.second ?: MergeBook(sync, "LightCraft on ${android.os.Build.MODEL}".take(80), Shutterkeep.mergeRecordsDir()).also { books = sync to it }
 
         /** The library's HDR sets and panoramas as they stand (records are read once, and again when they change). */
         internal fun stateOf(sync: com.githin.nikontransfer.cloud.DriveSync): com.githin.nikontransfer.cloud.MergeState =
@@ -565,17 +591,21 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private fun scratch(context: Context, key: String) = File(File(cacheDir(context), key), "work").apply { mkdirs() }
 
         /** The originals of [photos], downloaded once into the set's cache (kept until it's merged or skipped). */
-        internal suspend fun originals(context: Context, key: String, photos: List<String>): List<File> {
+        internal suspend fun originals(context: Context, key: String, photos: List<String>, onFile: (here: Int) -> Unit = {}): List<File> {
             val dir = File(File(cacheDir(context), key), "originals").apply { mkdirs() }
             val names = CloudLibrary.withLibrary(context) { sync ->
                 photos.map { id -> sync.manifest.get(id)?.takeIf { !it.trashed }?.name ?: throw CloudException.NotFound("$id is gone") }
             }
             val turns = Semaphore(DOWNLOADS)
+            val here = java.util.concurrent.atomic.AtomicInteger()
             return coroutineScope {
                 photos.zip(names).mapIndexed { i, (id, name) ->
                     val safe = safeName(name)
                     async {
-                        File(dir, "%02d-%s".format(i, safe)).also { f -> if (!f.isFile) turns.withPermit { CloudLibrary.downloadForMerge(context, id, f) } }
+                        File(dir, "%02d-%s".format(i, safe)).also { f ->
+                            if (!f.isFile) turns.withPermit { CloudLibrary.downloadForMerge(context, id, f) }
+                            onFile(here.incrementAndGet())
+                        }
                     }
                 }.awaitAll()
             }
@@ -655,9 +685,9 @@ class MergeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             cacheDir(context).listFiles()?.filter { it.lastModified() < old }?.forEach { it.deleteRecursively() }
         }
 
-        private fun notify(context: Context, text: String) {
+        private fun notify(context: Context, text: String, done: Int = 0, total: Int = 0) {
             runCatching {
-                context.getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION, CloudLibrary.notification(context, text, 0, 0))
+                context.getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION, CloudLibrary.notification(context, text, done, total))
             }
         }
 

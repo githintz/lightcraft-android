@@ -36,6 +36,11 @@ class UrlConnectionHttp(
     private val readTimeoutMs: Int = 120_000,
     private val open: (URL) -> URLConnection = URL::openConnection,
 ) : Http {
+    private companion object {
+        /** Something only read that stays silent this long is asked for again (a lost connection looks like that; an upload may take longer to be answered). */
+        const val GET_TIMEOUT_MS = 45_000
+    }
+
     override fun send(
         method: String,
         url: String,
@@ -53,7 +58,7 @@ class UrlConnectionHttp(
         try {
             conn.instanceFollowRedirects = false
             conn.connectTimeout = connectTimeoutMs
-            conn.readTimeout = readTimeoutMs
+            conn.readTimeout = if (method == "GET") minOf(readTimeoutMs, GET_TIMEOUT_MS) else readTimeoutMs
             conn.requestMethod = method
             conn.useCaches = false
             for ((k, v) in headers) conn.setRequestProperty(k, v)

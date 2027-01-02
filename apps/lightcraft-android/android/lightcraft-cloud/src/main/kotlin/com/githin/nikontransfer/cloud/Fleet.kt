@@ -312,7 +312,8 @@ class Fleet(
      * [plain]: keep it as a plain copy at that path (folder names, then the file's) on accounts
      * that can ([Provider.plainFiles]); others get an encrypted copy. [onStored] is told each copy
      * and whether it was really sent now (not `fresh`: the account had that blob already, maybe
-     * another file's, so it isn't the caller's to delete).
+     * another file's, so it isn't the caller's to delete). [late]: a new entry is made once its first
+     * copy is stored, not before: nobody sees a file without one, whenever the manifest is saved.
      */
     fun storeFile(
         entry: Entry,
@@ -322,15 +323,20 @@ class Fleet(
         onProgress: (Long) -> Unit = {},
         onStored: (account: String, key: String, fresh: Boolean) -> Unit = { _, _, _ -> },
         plain: List<String>? = null,
+        late: Boolean = false,
     ): List<String> {
         val existing = manifest.get(entry.id)
         val replacing = existing != null && existing.content != content
+        var created = existing != null
+        fun create() {
+            if (created) return
+            created = true
+            record(OpKind.Create(entry.copy(content = content, size = data.size, replicas = emptyMap(), trashed = false)))
+            // an entry of this name deleted before comes back with the copies it had then: those files are gone
+            for (a in manifest.get(entry.id)!!.replicas.keys) record(OpKind.RemoveReplica(entry.id, a))
+        }
         when {
-            existing == null -> {
-                record(OpKind.Create(entry.copy(content = content, size = data.size, replicas = emptyMap(), trashed = false)))
-                // an entry of this name deleted before comes back with the copies it had then: those files are gone
-                for (a in manifest.get(entry.id)!!.replicas.keys) record(OpKind.RemoveReplica(entry.id, a))
-            }
+            existing == null -> if (!late) create()
             !replacing && existing.trashed -> record(OpKind.SetTrashed(entry.id, false))
         }
         // new content for an entry is recorded once a copy of it is stored: until then the entry keeps the old one
@@ -343,13 +349,13 @@ class Fleet(
             if (existing.trashed) record(OpKind.SetTrashed(entry.id, false))
             record(OpKind.SetAvailability(entry.id, entry.availability))
         }
-        val holding = if (replacing) emptyList() else manifest.get(entry.id)!!.replicas.keys.filter { account(it) != null }
+        val holding = if (replacing) emptyList() else manifest.get(entry.id)?.replicas?.keys.orEmpty().filter { account(it) != null }
         val wanted = copies.coerceIn(1, Placement.MAX_COPIES)
         if (holding.size >= wanted) return holding
         val targets = try {
             targets(data.size, entry.availability, wanted - holding.size, holding)
         } catch (e: CloudException) {
-            if (existing == null) record(OpKind.Delete(entry.id))
+            if (existing == null && created) record(OpKind.Delete(entry.id))
             throw e
         }
         val stored = ArrayList<String>()
@@ -371,6 +377,7 @@ class Fleet(
                     }
                 }
                 a.note(true)
+                create()
                 replace()
                 record(OpKind.AddReplica(entry.id, id, key))
                 onStored(id, key, fresh)
@@ -381,7 +388,7 @@ class Fleet(
             }
         }
         if (stored.isEmpty() && holding.isEmpty()) {
-            if (existing == null) record(OpKind.Delete(entry.id))
+            if (existing == null && created) record(OpKind.Delete(entry.id))
             throw firstError ?: CloudException.QuotaExceeded()
         }
         return holding + stored

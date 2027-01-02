@@ -111,6 +111,10 @@ object Shutterkeep {
     /** The lists of Shutterkeep's packed pictures, kept (encrypted) so a restart knows them at once. */
     internal fun thumbListDir(context: Context) = File(dir(context), "picture-lists")
 
+    /** The merge records read, kept (encrypted) for the same reason. Known once the app runs ([load]). */
+    @Volatile private var mergeRecords: File? = null
+    internal fun mergeRecordsDir(): File? = mergeRecords
+
     /** Sending edits' own copy of the library's index ([EditWorker]), for the same reason. */
     internal fun editsStateDir(context: Context) = File(dir(context), "edits-state")
     fun outbox(context: Context) = Outbox(File(dir(context), "outbox"))
@@ -131,6 +135,7 @@ object Shutterkeep {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
+            mergeRecords = File(dir(context), "merge-records")
             val p = prefs(context)
             state.value = LinkState(
                 linked = linkFile(context).isFile && p.contains("linkCode"),
@@ -238,6 +243,7 @@ object Shutterkeep {
         stateDir(context).deleteRecursively()
         libraryStateDir(context).deleteRecursively()
         thumbListDir(context).deleteRecursively()
+        File(dir(context), "merge-records").deleteRecursively()
         editsStateDir(context).deleteRecursively()
         CloudLibrary.forgetTrips(context)
         CullSync.clear(context)

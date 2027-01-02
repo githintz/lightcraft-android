@@ -48,6 +48,22 @@ class CloudEditsTest {
     }
 
     @Test
+    fun picksAndStarsOfAPhotoNeverEditedNeedNoRecordOfTheirOwn() {
+        assertTrue(fields(rating = 4, edited = false).copy(flag = "pick").onlyMarks)
+        assertTrue(!fields(rating = 4).onlyMarks)
+        assertTrue(!fields(edited = false).copy(label = "red").onlyMarks)
+        assertTrue(!fields(edited = false).copy(variants = listOf(VariantRecord("Edit 1", "", "{}"))).onlyMarks)
+        // what stays known of such a photo ("never edited") lets another device's edit in, however old
+        val state = EditState(fields(rating = 4, edited = false).signature(), 0)
+        val theirs = record(50)
+        assertEquals(EditStep.Take(theirs), EditPlanner.decide(content, state, false, listOf(theirs)))
+        // and the mark set after that edit stays
+        assertEquals(4 to "pick", theirs.fields.marked(Mark("pick", 4, 60), theirs.modified).let { it.rating to it.flag })
+        assertEquals(0 to "none", theirs.fields.marked(Mark("pick", 4, 40), theirs.modified).let { it.rating to it.flag })
+        assertEquals(theirs.fields, theirs.fields.marked(null, theirs.modified))
+    }
+
+    @Test
     fun theNewestRecordOfAnotherDeviceIsTaken() {
         val state = EditState(fields(0.0).signature(), 100)
         val older = record(50)

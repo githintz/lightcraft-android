@@ -26,9 +26,11 @@ class EditWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (EditSync.waiting(app) == 0 && CullSync.waiting(app) == 0) return@withContext Result.success()
         try {
             // the app's one open library: a second copy of a large library's index runs out of memory
-            val sent = CloudLibrary.withLibrary(app) { sync ->
-                if (!sync.writable) return@withLibrary 0
-                EditSync.send(app, sync).also { CloudLibrary.sendMarks(app, sync) }
+            val sent = Awake.during(app, "edits") {
+                CloudLibrary.withLibrary(app) { sync ->
+                    if (!sync.writable) return@withLibrary 0
+                    EditSync.send(app, sync).also { CloudLibrary.sendMarks(app, sync) }
+                }
             }
             Log.i(TAG, "$sent edit(s) sent")
             Result.success()

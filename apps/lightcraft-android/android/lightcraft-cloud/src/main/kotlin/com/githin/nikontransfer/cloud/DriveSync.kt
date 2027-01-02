@@ -818,7 +818,7 @@ class DriveSync private constructor(
         check(pulled) { "pull() first" }
         val content = ContentId.of(file.source) { onProgress("Checking", it, file.source.size) }
         val parent = if (folders.isNullOrEmpty()) folderFor(options, file.captured) else folderPath(folders)
-        return store(file, parent, options.level, options.copies, content, onProgress, encrypt = encrypt)
+        return store(file, parent, options.level, options.copies, content, onProgress, encrypt = encrypt, late = true)
     }
 
     /**
@@ -840,7 +840,9 @@ class DriveSync private constructor(
     /**
      * Save a merge of photos (an HDR or panorama DNG) in the album of [photoId], the first photo
      * merged, beside its originals, under a free name. Like [uploadEdited], a photo read in place
-     * gets an encrypted copy, so a folder read in place is never written to on its drive.
+     * gets an encrypted copy, so a folder read in place is never written to on its drive. Like
+     * [uploadEdited], it may be on its way while others read, change and [save] the library: it is
+     * in it once it is stored.
      */
     fun uploadMerged(
         photoId: String,
@@ -873,7 +875,7 @@ class DriveSync private constructor(
             val old = if (replace && same == null) {
                 manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && !it.trashed && it.name == clean && !readInPlace(it) }
             } else null
-            val taken = manifest.children(parent).filter { !it.trashed && it.id != same?.id && it.id != old?.id }.map { it.name }
+            val taken = manifest.children(parent).filter { !it.trashed && it.id != same?.id && it.id != old?.id }.map { it.name } + sendingInto(parent)
             val inPlace = readInPlace(photo)
             replaced = old?.id
             Triple(parent, same?.name ?: uniqueName(clean, taken), inPlace)
@@ -881,7 +883,7 @@ class DriveSync private constructor(
         // the earlier export goes to the trash first, so the new one takes its name; it comes back if this one isn't stored
         replaced?.let { trash(it) }
         val result = try {
-            store(file.copy(name = name), parent, options.level, options.copies, content, onProgress, encrypt = if (inPlace) true else null)
+            store(file.copy(name = name), parent, options.level, options.copies, content, onProgress, encrypt = if (inPlace) true else null, late = true)
         } catch (e: Exception) {
             replaced?.let { restore(listOf(it)) }
             throw e
@@ -943,6 +945,11 @@ class DriveSync private constructor(
         return store(file, parent, level, copies, content, onProgress, drive = true)
     }
 
+    /** Folder and name of files on their way that are no entries yet ([store], `late`); under [edits]. */
+    private val sending = HashSet<Pair<String?, String>>()
+
+    private fun sendingInto(parent: String?): List<String> = sending.filter { it.first == parent }.map { it.second }
+
     private fun checkFolder(parent: String?) {
         if (parent == null) return
         val f = manifest.get(parent)
@@ -971,6 +978,7 @@ class DriveSync private constructor(
         onProgress: (phase: String, done: Long, total: Long) -> Unit,
         drive: Boolean = false,
         encrypt: Boolean? = null,
+        late: Boolean = false,
     ): UploadResult {
         needRules() // where it goes, and in which form
         val name = cleanName(file.name) ?: "file"
@@ -985,10 +993,12 @@ class DriveSync private constructor(
             }
             manifest.children(parent).firstOrNull { it.kind == EntryKind.FILE && it.content == content && it.name.equals(name, ignoreCase = true) && it.replicas.isNotEmpty() }
                 ?.let { return UploadResult.AlreadyThere(it.id, manifest.path(it.id), it.trashed) }
-            val taken = manifest.children(parent).filter { it.id != id && it.id.startsWith(PREFIX) && !it.trashed }.map { it.name }
+            val taken = manifest.children(parent).filter { it.id != id && it.id.startsWith(PREFIX) && !it.trashed }.map { it.name } + sendingInto(parent)
             val entry = Entry.file(id, uniqueName(name, taken), parent, content, size, level)
             val before = manifest.get(id)
-            if (before == null) fleet.record(OpKind.Create(entry.copy(replicas = emptyMap(), trashed = false)))
+            // [late]: made once its first copy is there; the library may be saved while this is on its way, and other devices would show a file nobody has
+            if (before == null && late) sending += parent to entry.name
+            else if (before == null) fleet.record(OpKind.Create(entry.copy(replicas = emptyMap(), trashed = false)))
             entry to before
         }
         val total = BlobCrypto.encryptedLen(size)
@@ -1000,20 +1010,23 @@ class DriveSync private constructor(
                 entry, copies, source, content, { onProgress("Uploading", it, total) },
                 onStored = { a, k, fresh -> if (fresh) synchronized(keys) { keys += a to k } },
                 plain = plainPath(entry, encrypt),
+                late = late,
             ).also { source.verify() }
         } catch (e: SourceChangedException) {
             undo(id, before, content, keys)
             throw CloudException.Corrupt("${entry.name} changed while it was being uploaded. Try again once it's saved.")
         } catch (e: Exception) {
             // no account took it, it was stopped, or the file couldn't be read any more: nothing half-made is left
-            val gone = manifest.get(id) == null
+            val gone = if (late && before == null) parent != null && manifest.get(parent) == null else manifest.get(id) == null
             undo(id, before, content, keys)
             if (gone && e !is CloudException) throw CloudException.NotFound("the folder was deleted while ${entry.name} was being uploaded")
             throw e
         } finally {
+            if (late) synchronized(edits) { sending -= parent to entry.name }
             changed()
         }
         synchronized(edits) {
+            if (late && parent != null && manifest.get(parent) == null) fleet.record(OpKind.Delete(id))
             if (manifest.get(id) == null) {
                 // deleted for good while it was being sent (its folder, say): its stored copies go too
                 fleet.deleteUnused(synchronized(keys) { keys.map { (a, k) -> Triple(a, k, content) } })
@@ -1111,6 +1124,28 @@ class DriveSync private constructor(
     fun writeEditRecord(id: String, data: ByteArray) {
         require(id.startsWith(EDIT_PREFIX)) { "not an edit record: $id" }
         writeRecord(id, EDIT_NAME, data)
+    }
+
+    /**
+     * [writeEditRecord] for many at once (a preset given to a whole album): a few are sent at the
+     * same time, as one by one each takes the time of its requests. Returns the ids stored; the
+     * first thing that went wrong is thrown when none was.
+     */
+    fun writeEditRecords(records: Map<String, ByteArray>): Set<String> {
+        require(records.keys.all { it.startsWith(EDIT_PREFIX) }) { "not edit records" }
+        val stored = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val failed = java.util.concurrent.ConcurrentLinkedQueue<CloudException>()
+        LocalManifest.parallel(records.entries.toList(), RECORDS_AT_ONCE) { (id, data) ->
+            try {
+                storeRecord(id, EDIT_NAME, data, together = true)
+                stored += id
+            } catch (e: CloudException) {
+                failed += e
+            }
+        }
+        changed()
+        if (stored.isEmpty()) failed.peek()?.let { throw it }
+        return stored
     }
 
     // ---- the pixels of objects removed from a photo (`lcpatch.*`): hidden files an edit record's
@@ -1384,19 +1419,24 @@ class DriveSync private constructor(
     }
 
     private fun writeRecord(id: String, name: String, data: ByteArray) {
+        if (storeRecord(id, name, data, together = false)) changed()
+    }
+
+    /** Store record [id] on its accounts, unless they hold it like that already (false). [together]: others, never this one, are stored at the same moment. */
+    private fun storeRecord(id: String, name: String, data: ByteArray, together: Boolean): Boolean {
         checkWritable()
         check(pulled) { "pull() first" }
         require(data.size <= EDIT_MAX) { "a record of ${data.size} bytes" }
         val content = ContentId.of(data)
-        val gone = synchronized(edits) {
+        val gone = synchronized(if (together) Any() else edits) {
             val before = manifest.get(id)
-            if (before != null && before.content == content && !before.trashed && before.replicas.isNotEmpty()) return
+            if (before != null && before.content == content && !before.trashed && before.replicas.isNotEmpty()) return false
             val old = before?.content?.takeIf { it != content }?.let { c -> before.replicas.map { (a, k) -> Triple(a, k, c) } }.orEmpty()
             fleet.storeFile(Entry.file(id, name, null, content, data.size.toLong()), EDIT_COPIES, ByteArraySource(data), content)
             old
         }
         purgeLater(gone)
-        changed()
+        return true
     }
 
     /** The placement rules changed here, written over the copy read. */
@@ -2119,6 +2159,8 @@ class DriveSync private constructor(
         const val EDIT_NAME = "lightcraft edit"
         const val EDIT_MAX = 2 shl 20
         private const val EDIT_COPIES = 2
+        /** Edit records sent at the same time ([writeEditRecords]). */
+        private const val RECORDS_AT_ONCE = 6
 
         /** The pixels of objects removed from photos: `lcpatch.<photo>.<name>` ([keptPixelsPrefix]). */
         const val PIXELS_PREFIX = "lcpatch."

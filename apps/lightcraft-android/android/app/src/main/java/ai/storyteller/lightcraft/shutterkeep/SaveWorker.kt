@@ -42,7 +42,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // long uploads run as a foreground service; when Android won't allow one now, carry on anyway
         runCatching { setForeground(getForegroundInfo()) }.onFailure { Log.w(TAG, "no foreground: $it") }
         try {
-            CloudLibrary.withLibrary(app) { sync -> run(sync, outbox) }
+            Awake.during(app, "saves") { CloudLibrary.sending(app) { sync -> run(sync, outbox) } }
             Result.success()
         } catch (e: CloudException.Transient) {
             Log.w(TAG, "will retry", e)
@@ -73,7 +73,7 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return Result.failure()
     }
 
-    private fun run(sync: com.githin.nikontransfer.cloud.DriveSync, outbox: Outbox) {
+    private suspend fun run(sync: com.githin.nikontransfer.cloud.DriveSync, outbox: Outbox) {
         if (!sync.writable) throw CloudException.NeedsUpdate("A newer Shutterkeep changed the library: update LightCraft to save to it.")
         val queue = outbox.pending()
         var saved = 0
@@ -83,10 +83,14 @@ class SaveWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val sent = mutableListOf<Outbox.Item>()
         // their thumbnails (made from the phone's copy), packed for Shutterkeep and other devices
         val thumbs = ExportThumbs(sync)
-        val checkpoint = {
+        suspend fun checkpoint() {
             progress("Saving the library's index", 0, 0)
-            thumbs.flush()
-            sync.save()
+            CloudLibrary.withLibrary(app) { now ->
+                // (linked to another library meanwhile: what was sent isn't in it)
+                if (now !== sync) throw CloudException.Transient("the library changed while photos were being saved")
+                thumbs.flush()
+                sync.save()
+            }
             sent.forEach(outbox::remove)
             sent.clear()
             lastSave = System.currentTimeMillis()

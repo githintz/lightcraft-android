@@ -441,6 +441,25 @@ fn photos_are_held_to_a_phones_memory() {
     assert_eq!(edge_in_memory(9, w, h, 1e9), Some(w / 3), "never below a third of the size");
 }
 
+/// A panorama holds its photos and then itself: eleven photos of a Z 8 that were joined with no regard to what was
+/// free took twice the phone's room, and LightCraft was closed in the middle.
+#[test]
+fn a_panorama_leaves_room_for_itself_beside_its_photos() {
+    use crate::merge::{edge_in_memory, pano_edge_in_memory};
+    let (w, h) = (8256, 5504);
+    let (kind, _) = crate::merge::parse("merge.panorama", &json!({})).unwrap();
+    for (n, room) in [(11, 4e9), (11, 3e9), (6, 2e9), (3, 3e9)] {
+        let edge = kind.edge_in_memory(n, w, h, room).unwrap();
+        // (never larger than an HDR's: the last photo is read whole beside the others)
+        assert!(edge <= edge_in_memory(n, w, h, room).unwrap_or(w), "{n} photos, {room}: {edge}");
+        // the photos and a panorama of half their pixels: 30 bytes for each pixel, or 34 while it is blended
+        let px = (n * edge * (edge * h / w)) as f64;
+        assert!(34.0 * px <= room, "{n} photos, {room}: {px}");
+    }
+    assert_eq!(pano_edge_in_memory(2, 6048, 4032, 4e9), None, "two photos of a Z 6 fit as they are");
+    assert_eq!(pano_edge_in_memory(20, w, h, 1e9), Some(w / 3), "never below a third of the size");
+}
+
 #[test]
 fn a_phone_gives_a_merge_a_quarter_of_its_memory_unless_it_was_closed_before() {
     use crate::memory::room;

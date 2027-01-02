@@ -309,6 +309,13 @@ object CloudLibrary {
         }
     }
 
+    /**
+     * Run [block], which sends a large file into the library (brought up to date first), without
+     * keeping everyone else from the library meanwhile: minutes on a slow connection. What it stored
+     * is in the library for others once it is saved ([withLibrary]).
+     */
+    suspend fun <T> sending(context: Context, block: suspend (DriveSync) -> T): T = block(withLibrary(context) { it })
+
     // ------------------------------------------------------------------ trips and day albums
 
     private val albums = MutableStateFlow<SkAlbums?>(null)

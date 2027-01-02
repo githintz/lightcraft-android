@@ -159,6 +159,9 @@ object CullSync {
     private fun state(context: Context): CullState =
         stateInstance ?: synchronized(this) { stateInstance ?: CullState(file(context)).also { stateInstance = it } }
 
+    /** Photo [entry]'s mark as the library has it (null: none known). */
+    fun agreed(context: Context, entry: String): Mark? = synchronized(this) { state(context).agreed[entry] }
+
     fun waiting(context: Context): Int = synchronized(this) { state(context).out.size }
 
     /** From [EditSync.collect]: photo [entry]'s flag and stars as they are now in LightCraft. */
