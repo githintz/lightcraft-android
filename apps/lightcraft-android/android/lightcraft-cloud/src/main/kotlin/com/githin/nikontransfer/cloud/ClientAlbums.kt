@@ -37,6 +37,14 @@ data class ClientAlbum(
     val failed: Map<String, ClientMade> = emptyMap(),
     /** The library album it is filled from by itself, when it is (or was) a rolling one. */
     val rolling: ClientRolling? = null,
+    /**
+     * Videos of a rolling album, made by FilmCraft ([ClientRolling.video]), by [ClientFilm.id]; their copies by Google Drive file id ([ClientCopy.raw]:
+     * made from the RAW video), and why one couldn't be made, by [filmKey]. Apart from the photos: an app from before them
+     * would send the camera's flat video, or delete the copy of one it doesn't know.
+     */
+    val films: Map<String, ClientFilm> = emptyMap(),
+    val filmCopies: Map<String, ClientCopy> = emptyMap(),
+    val filmFailed: Map<String, ClientMade> = emptyMap(),
 ) {
     val active: Boolean get() = status.state == ClientState.ACTIVE
 
@@ -48,6 +56,56 @@ data class ClientAlbum(
 
     /** The copies clients see now. */
     val present: List<ClientCopy> get() = folder?.let { f -> copies.values.filter { !it.gone && it.folder == f.id } }.orEmpty()
+
+    // ---- videos
+
+    /** The videos in the album, in the order they came. */
+    val wantedFilms: List<ClientFilm> get() = films.values.filter { it.on }.sortedWith(compareBy({ it.order }, { it.id }))
+
+    /** The videos clients see now. */
+    val presentFilms: List<ClientCopy> get() = folder?.let { f -> filmCopies.values.filter { !it.gone && it.folder == f.id } }.orEmpty()
+
+    /** The versions made of [f], one after the other: from its ordinary file (false), from the RAW video (true). */
+    fun versionsOf(f: ClientFilm): List<Boolean> = when {
+        f.raw == null -> listOf(false)
+        f.file == null -> listOf(true)
+        else -> when (f.source) {
+            FilmSource.RAW -> listOf(true)
+            FilmSource.SMALL -> listOf(false)
+            FilmSource.BOTH -> listOf(false, true)
+        }
+    }
+
+    /** The copy of [f] as it was last asked for, made from the RAW video or ([raw] false) from its ordinary file. */
+    fun filmCopyOf(f: ClientFilm, raw: Boolean): ClientCopy? = presentFilms.firstOrNull { it.photo == f.id && it.raw == raw && it.asked >= f.at }
+
+    fun filmProblem(f: ClientFilm, raw: Boolean): String? = filmFailed[filmKey(f.id, raw)]?.takeIf { it.at >= f.at }?.error
+
+    /** Why the client has nothing of [f]; null: nothing is wrong, or a version of it is there. */
+    fun filmProblem(f: ClientFilm): String? {
+        val v = versionsOf(f)
+        if (v.any { filmCopyOf(f, it) != null }) return null
+        return v.map { filmProblem(f, it) ?: return null }.lastOrNull()
+    }
+
+    /** What is still to be made of [f]: a version better than what is there. */
+    fun filmsLeft(f: ClientFilm): List<Boolean> {
+        val v = versionsOf(f)
+        return v.drop(v.indexOfLast { filmCopyOf(f, it) != null } + 1).filter { filmProblem(f, it) == null }
+    }
+
+    /** Whether nothing more is made of [f]. */
+    fun filmDone(f: ClientFilm): Boolean = filmsLeft(f).isEmpty()
+
+    /** The videos to be made now on [device], in order, the quick versions of all first. */
+    fun filmsToMake(now: Long, device: String): List<Pair<ClientFilm, Boolean>> {
+        val v = rolling?.video ?: return emptyList()
+        if (v.device != device || !active || rolls && rolling.paused || trouble != null || settings.end?.let { it <= now } == true) return emptyList()
+        val left = wantedFilms.filter { it.print == v.print }.flatMap { f -> filmsLeft(f).map { f to it } }
+        return left.filter { !it.second } + left.filter { it.second }
+    }
+
+    // ---- photos
 
     /** What [p]'s copy is made from: the file chosen, or the one LightCraft saved for it; null: LightCraft has it to do. */
     fun sourceOf(p: ClientPhoto): String? = p.source ?: made[p.id]?.takeIf { it.at >= p.at }?.entry
@@ -95,7 +153,7 @@ data class ClientAlbum(
     val rolls: Boolean get() = active && rolling?.on == true
 
     /** When it last got a photo by itself (ms); 0: never. */
-    val lastRolled: Long get() = photos.values.maxOfOrNull { it.rolled ?: 0 } ?: 0
+    val lastRolled: Long get() = maxOf(photos.values.maxOfOrNull { it.rolled ?: 0 } ?: 0, films.values.maxOfOrNull { it.rolled } ?: 0)
 
     /** When rolling turns off: its days after the last photo that came in, or after it was turned on, whichever is later; null: it isn't on. */
     val rollingOff: Long? get() = rolling?.takeIf { rolls }?.offAfter(lastRolled)
@@ -115,7 +173,10 @@ data class ClientAlbum(
             made = join(made, other.made) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.entry != null }, { it.toString() })) },
             failed = join(failed, other.failed) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.toString() })) },
             // (an app from before rolling albums has none: that says nothing). Off and paused win a tie
-            rolling = listOfNotNull(rolling, other.rolling).maxWithOrNull(compareBy({ it.at }, { !it.on }, { it.paused }, { it.finish != null }, { it.again ?: 0 }, { it.toString() })),
+            rolling = listOfNotNull(rolling, other.rolling).maxWithOrNull(compareBy({ it.at }, { !it.on }, { it.paused }, { it.finish != null }, { it.again ?: 0 }, { it.video != null }, { it.toString() })),
+            films = join(films, other.films) { a, b -> maxOf(a, b, compareBy({ it.at }, { !it.on }, { it.toString() })).copy(raw = a.raw ?: b.raw, file = a.file ?: b.file, now = a.now || b.now) },
+            filmCopies = join(filmCopies, other.filmCopies) { a, b -> maxOf(a, b, compareBy({ it.asked }, { it.toString() })).copy(gone = a.gone || b.gone) },
+            filmFailed = join(filmFailed, other.filmFailed) { a, b -> maxOf(a, b, compareBy({ it.at }, { it.toString() })) },
         )
     }
 
@@ -141,6 +202,9 @@ data class ClientAlbum(
         if (made.isNotEmpty()) put("made", buildJsonArray { made.values.forEach { add(it.toJson()) } })
         if (failed.isNotEmpty()) put("failed", buildJsonArray { failed.values.forEach { add(it.toJson()) } })
         rolling?.let { put("rolling", it.toJson()) }
+        if (films.isNotEmpty()) put("films", buildJsonArray { films.values.forEach { add(it.toJson()) } })
+        if (filmCopies.isNotEmpty()) put("filmCopies", buildJsonArray { filmCopies.values.filter { folders[it.folder]?.gone != true }.forEach { add(it.toJson()) } })
+        if (filmFailed.isNotEmpty()) put("filmFailed", buildJsonArray { filmFailed.values.forEach { add(it.toJson()) } })
     }.toString().encodeToByteArray()
 
     companion object {
@@ -149,6 +213,12 @@ data class ClientAlbum(
 
         /** The most photos an album holds (its record stays well under [DriveSync.EDIT_MAX]). */
         const val MAX_PHOTOS = 1500
+
+        /** The most videos a rolling album takes. */
+        const val MAX_FILMS = 300
+
+        /** What [ClientAlbum.filmFailed] goes by: a video, and which version of it. */
+        fun filmKey(film: String, raw: Boolean): String = if (raw) "$film raw" else film
 
         /** A record as stored; null when it isn't one this version reads. */
         fun decode(bytes: ByteArray): ClientAlbum? = runCatching {
@@ -165,6 +235,9 @@ data class ClientAlbum(
                 made = o.objects("made").mapNotNull(ClientMade::from).associateBy { it.photo },
                 failed = o.objects("failed").mapNotNull(ClientMade::from).associateBy { it.photo },
                 rolling = (o["rolling"] as? JsonObject)?.let(ClientRolling::from),
+                films = o.objects("films").mapNotNull(ClientFilm::from).associateBy { it.id },
+                filmCopies = o.objects("filmCopies").mapNotNull(ClientCopy::from).associateBy { it.id },
+                filmFailed = o.objects("filmFailed").mapNotNull(ClientMade::from).associateBy { it.photo },
             )
         }.getOrNull()
 
@@ -219,6 +292,8 @@ data class ClientRolling(
     val finish: CopyFinish? = null,
     /** Copies asked for before then are made again (another size, border or watermark for all of them); null: only new ones get what was changed. */
     val again: Long? = null,
+    /** Videos go too, made by FilmCraft as this says; null: they stay in the library. */
+    val video: ClientVideo? = null,
     val at: Long = since,
 ) {
     /** What a photo developed for it is known by: another look, strength or size gives another one; null: no look. */
@@ -261,6 +336,7 @@ data class ClientRolling(
         hdr?.let { put("hdr", it.toJson()) }
         finish?.let { put("finish", it.toJson()) }
         again?.let { put("again", it) }
+        video?.let { put("video", it.toJson()) }
         put("at", at)
     }
 
@@ -276,7 +352,114 @@ data class ClientRolling(
                 o.text("album") ?: return null, o.bool("on") ?: false, since, o.long("from") ?: since, o.bool("paused") ?: false, o.bool("picked") ?: false,
                 (o.long("days") ?: 3).toInt().coerceIn(1, 365), o.long("until"), o.long("edge")?.toInt()?.takeIf { it > 0 }, o.long("quality")?.toInt()?.coerceIn(1, 100),
                 o.bool("mark") ?: false, (o["look"] as? JsonObject)?.let(ClientLook::from), o.long("redo"), o.bool("server") ?: false, (o["hdr"] as? JsonObject)?.let(ClientHdr::from),
-                (o["finish"] as? JsonObject)?.let(CopyFinish::from), o.long("again"), o.long("at") ?: since,
+                (o["finish"] as? JsonObject)?.let(CopyFinish::from), o.long("again"), (o["video"] as? JsonObject)?.let(ClientVideo::from), o.long("at") ?: since,
+            )
+        }
+    }
+}
+
+/** What the videos of a rolling album are made from, when there are a RAW video and the small copy the camera saved with it. */
+enum class FilmSource(val tag: String) {
+    /** From the small copy at once, and from the RAW in its place later. */
+    BOTH("both"),
+    RAW("raw"),
+    SMALL("small");
+
+    companion object {
+        fun of(tag: String?): FilmSource = entries.firstOrNull { it.tag == tag } ?: BOTH
+    }
+}
+
+/** How the videos of a rolling client album are made, by FilmCraft on the phone it was set up on. */
+data class ClientVideo(
+    val look: FilmLook,
+    /** The phone that makes them ([DriveSync]'s id of it), and what it is called: only it has the look. */
+    val device: String,
+    val deviceName: String,
+    /** Videos added to the album from this time on; 0: those that were there already too. */
+    val from: Long,
+    val source: FilmSource = FilmSource.BOTH,
+    /** The short side of the picture at most (1080, 2160): none is made larger than it was filmed. */
+    val size: Int = HD,
+    /** Only the best part of each: what was marked in FilmCraft, else the best seconds it finds. */
+    val best: Boolean = false,
+    val sound: Boolean = true,
+    /** Versions from RAW videos are made only while the phone charges. */
+    val charging: Boolean = true,
+    /** Videos sent otherwise before then are made again; null: only new ones are made as this says. */
+    val redo: Long? = null,
+) {
+    /** What a video made for it is known by: another look, strength, size or length gives another one. */
+    val print: String get() = hex(sha256(listOf("film", look.id, look.strength, size, best, sound).joinToString("\n").encodeToByteArray())).take(16)
+
+    val recipe: FilmRecipe get() = FilmRecipe(look, size, best, sound)
+
+    internal fun toJson() = buildJsonObject {
+        put("look", look.toJson())
+        put("device", device)
+        put("deviceName", deviceName)
+        put("from", from)
+        put("source", source.tag)
+        put("size", size)
+        if (best) put("best", true)
+        if (!sound) put("sound", false)
+        if (!charging) put("charging", false)
+        redo?.let { put("redo", it) }
+    }
+
+    companion object {
+        const val HD = 1080
+        const val UHD = 2160
+
+        internal fun from(o: JsonObject): ClientVideo? = with(ClientAlbum) {
+            ClientVideo(
+                (o["look"] as? JsonObject)?.let(FilmLook::from) ?: return null, o.text("device") ?: return null, o.text("deviceName").orEmpty(), o.long("from") ?: 0,
+                FilmSource.of(o.text("source")), (o.long("size") ?: HD.toLong()).toInt().coerceIn(240, 4320), o.bool("best") ?: false, o.bool("sound") ?: true, o.bool("charging") ?: true, o.long("redo"),
+            )
+        }
+    }
+}
+
+/** A video of a rolling client album. */
+data class ClientFilm(
+    /** The library entry it was first seen as, its ordinary file or the RAW video: either may come first. */
+    val id: String,
+    /** When it was (last) asked for, or taken out. */
+    val at: Long,
+    /** When it came into the library album. */
+    val rolled: Long,
+    /** The entry of the RAW video, and of the ordinary file (the small copy beside a RAW, or the video itself). */
+    val raw: String? = null,
+    val file: String? = null,
+    val on: Boolean = true,
+    val order: Int = 0,
+    /** How it is made ([ClientVideo.print]), and from what. */
+    val print: String,
+    val source: FilmSource = FilmSource.BOTH,
+    /** "Now": its RAW version doesn't wait for the charger. */
+    val now: Boolean = false,
+    /** A person took it out: it stays out whatever its marks say. */
+    val hand: Boolean = false,
+) {
+    internal fun toJson() = buildJsonObject {
+        put("id", id)
+        put("at", at)
+        put("rolled", rolled)
+        raw?.let { put("raw", it) }
+        file?.let { put("file", it) }
+        if (!on) put("on", false)
+        put("order", order)
+        put("print", print)
+        put("source", source.tag)
+        if (now) put("now", true)
+        if (hand) put("hand", true)
+    }
+
+    companion object {
+        internal fun from(o: JsonObject): ClientFilm? = with(ClientAlbum) {
+            ClientFilm(
+                o.text("id") ?: return null, o.long("at") ?: 0, o.long("rolled") ?: 0, o.text("raw"), o.text("file"), o.bool("on") ?: true,
+                o["order"]?.jsonPrimitive?.intOrNull ?: 0, o.text("print") ?: return null, FilmSource.of(o.text("source")), o.bool("now") ?: false, o.bool("hand") ?: false,
             )
         }
     }

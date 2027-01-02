@@ -1,6 +1,5 @@
 package com.githin.nikontransfer.cloud
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,12 +7,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.security.SecureRandom
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * How Shutterkeep asks LightCraft on the same phone for its presets, how a picture looks with them,
@@ -37,36 +32,17 @@ object LookTalk {
     const val NOT_LINKED = "not linked"
     const val OTHER_LIBRARY = "other library"
 
-    private const val ASK = "shutterkeep looks 1 ask"
-    private const val TELL = "shutterkeep looks 1 tell"
-    private const val NONCE = 12
-    private val random = SecureRandom()
+    private val sealed = SealedTalk("looks")
 
-    private fun key(dataKey: Key): ByteArray = Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(dataKey.bytes, "HmacSHA256"))
-        doFinal("shutterkeep looks".encodeToByteArray())
-    }
-
-    private fun seal(key: ByteArray, aad: ByteArray, body: String): ByteArray {
-        val nonce = ByteArray(NONCE).also(random::nextBytes)
-        return nonce + Gcm.seal(key, nonce, aad, body.encodeToByteArray())
-    }
-
-    private fun open(key: ByteArray, aad: ByteArray, sealed: ByteArray): String? =
-        if (sealed.size < NONCE + Gcm.TAG_LEN) null else Gcm.open(key, sealed.copyOf(NONCE), aad, sealed, NONCE, sealed.size - NONCE)?.decodeToString()
-
-    /** An answer belongs to its question: one kept from before doesn't pass for a new one. */
-    private fun told(question: ByteArray) = TELL.encodeToByteArray() + question.copyOf(NONCE)
-
-    fun ask(dataKey: Key, q: LookQuestion): ByteArray = seal(key(dataKey), ASK.encodeToByteArray(), q.toJson().toString())
+    fun ask(dataKey: Key, q: LookQuestion): ByteArray = sealed.ask(dataKey, q.toJson())
 
     /** What [sealed] asks; null: it isn't from an app of this library, or asks what this version doesn't know. */
-    fun hear(dataKey: Key, sealed: ByteArray): LookQuestion? = open(key(dataKey), ASK.encodeToByteArray(), sealed)?.let { t -> runCatching { LookQuestion.from(Json.parseToJsonElement(t).jsonObject) }.getOrNull() }
+    fun hear(dataKey: Key, sealed: ByteArray): LookQuestion? = this.sealed.hear(dataKey, sealed)?.let { o -> runCatching { LookQuestion.from(o) }.getOrNull() }
 
-    fun tell(dataKey: Key, question: ByteArray, a: LookAnswer): ByteArray = seal(key(dataKey), told(question), a.toJson().toString())
+    fun tell(dataKey: Key, question: ByteArray, a: LookAnswer): ByteArray = sealed.tell(dataKey, question, a.toJson())
 
     /** The answer to [question] in [sealed]; null: it isn't one. */
-    fun read(dataKey: Key, question: ByteArray, sealed: ByteArray): LookAnswer? = open(key(dataKey), told(question), sealed)?.let { t -> runCatching { LookAnswer.from(Json.parseToJsonElement(t).jsonObject) }.getOrNull() }
+    fun read(dataKey: Key, question: ByteArray, sealed: ByteArray): LookAnswer? = this.sealed.read(dataKey, question, sealed)?.let { o -> runCatching { LookAnswer.from(o) }.getOrNull() }
 
     internal fun JsonObject.text(k: String): String? = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
     internal fun JsonObject.long(k: String): Long? = (this[k] as? JsonPrimitive)?.longOrNull

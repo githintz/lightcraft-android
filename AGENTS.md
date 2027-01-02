@@ -298,6 +298,11 @@ Newest first. **Every agent appends an entry here for each change, in the same c
 - Not yet checked (needs a phone):
 ```
 
+### 2027-01-02 — Shared library synced (Claude, no build)
+- What and why: the talk between Shutterkeep and FilmCraft about videos for client albums (`FilmTalk.kt`, `SealedTalk.kt`, new keys in `ClientAlbums.kt`; storage-distributor's log). `LookTalk` uses the shared sealing now; what it says is the same. Nothing in this app changed.
+- Files: `lightcraft-cloud/` (sync).
+- Tests run / results: lightcraft-cloud passes, the app compiles.
+
 ### 2027-01-02 — Merges and client album edits: nothing waits for anything else (Claude, dev-100)
 - What and why: the owner's log: a panorama of 11 photos took the night and the morning, and five edits for a client album waited behind it. What the log showed, and what is done: (1) Joining a panorama took all the memory it liked (3.9 GB with 2.7 free), and Android closed LightCraft. The engine holds the joining to what is free too, and reads the photos as large as that allows (`MergeKind::edge_in_memory`, `pano_edge_in_memory`).
   (2) Started again with the screen off, the phone slept between two requests (one took half an hour): work runs inside `Awake.during` (a wake lock), and **Settings › Finish work with the screen off** asks Android for the exemption that gives it the network then. (3) All merge records were read again at each start, one by one (90 s): kept on the phone, encrypted (`merge-records`, wiped with the link), and read eight at once.

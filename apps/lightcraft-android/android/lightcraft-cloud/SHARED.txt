@@ -2,5 +2,5 @@ This module is a copy of the shared storage library. Don't edit it here: its sou
 githintz/storage-distributor, android/lightcraft-cloud. Change it there, then copy it again with
 android/tools/shared-library/sync.sh. CI runs check-shared.sh, which fails if a file here differs.
 source: githintz/storage-distributor android/lightcraft-cloud
-commit: 9448406adfe9ba8bdc937cdf4b96ef084c9c60e0
-tree: 9b3a0fa0aaa1f66f728d78b2012ec99150d39cc2f4a956b6e34bc7deac3bfae0
+commit: 80f7ac53a9bacff55d01d10ae069d292483ea4ec
+tree: 87b0b1f78d7488ea3407f7113fa534c3386f96aeff0fd2c3179e6952614f5b24
